@@ -32,8 +32,11 @@ pub fn end_dir(p: &Project, e: &End) -> Option<[f64; 2]> {
 
 /// A process-type line with an end on an instrument bubble (or a thermowell) is the instrument's connection to the
 /// process (an impulse line), not a pipeline: it has no line number and is not in the line list.
+/// A line that is not a pipeline though drawn as one: an instrument's impulse line, or (0.11.9) a
+/// motor's drive to the machine it turns (a shaft, not a pipe): no number, no hydraulics, not in
+/// the line list.
 pub fn instrument_connection(p: &Project, l: &Line) -> bool {
-    [&l.a, &l.b].iter().any(|e| e.item().and_then(|(i, _)| p.item(i)).and_then(|i| symbols::get(&i.sym)).is_some_and(|s| s.cat == Cat::Instrument || (s.cat == Cat::Primary && !s.inline)))
+    [&l.a, &l.b].iter().any(|e| e.item().and_then(|(i, _)| p.item(i)).and_then(|i| symbols::get(&i.sym)).is_some_and(|s| s.cat == Cat::Instrument || (s.cat == Cat::Primary && !s.inline) || s.key == "motor"))
 }
 
 /// The formatted line number of a line ("" for signal lines and lines with nothing filled in).
@@ -56,10 +59,16 @@ pub fn obj_number(p: &Project, obj: u32) -> String {
     if size.is_empty() && fluid.is_empty() && seq.is_empty() && class.is_empty() {
         return String::new();
     }
-    let size = if size.is_empty() { "?".into() } else { format!("{}\"", size.trim_end_matches('"')) };
-    let or = |s: String| if s.is_empty() { "?".to_string() } else { s };
+    // Only what is known (0.11.9): a number still being filled in shows its sequence alone
+    // ("1001"), not question marks for the parts not given yet.
+    let f = &p.settings.line_format;
+    let wants = |t: &str, v: &str| f.contains(t) && v.is_empty();
+    if wants("<size>", &size) || wants("<fluid>", &fluid) || wants("<seq>", &seq) || wants("<class>", &class) {
+        return seq;
+    }
+    let size = format!("{}\"", size.trim_end_matches('"'));
     let (ins, trace) = (crate::insulation::tag(data), crate::insulation::trace(data));
-    let out = p.settings.line_format.replace("<size>", &size).replace("<fluid>", &or(fluid)).replace("<seq>", &or(seq)).replace("<class>", &or(class)).replace("<unit>", &p.title.unit).replace("<ins>", &ins).replace("<trace>", &trace);
+    let out = p.settings.line_format.replace("<size>", &size).replace("<fluid>", &fluid).replace("<seq>", &seq).replace("<class>", &class).replace("<unit>", &p.title.unit).replace("<ins>", &ins).replace("<trace>", &trace);
     // An empty insulation or tracing token leaves no dangling separator.
     let out = out.trim_end_matches(['-', ' ', '/']).to_string();
     out.replace("--", "-")
@@ -292,4 +301,34 @@ pub fn lonely_connectors(p: &Project) -> Vec<u32> {
 /// The direction vector of a port on the sheet.
 pub fn port_dir(it: &Item, k: u8) -> Option<[f64; 2]> {
     port_pos(it, k).map(|x| dir_vec(x.1))
+}
+
+#[cfg(test)]
+mod number_tests {
+    use crate::model::Val;
+    #[test]
+    fn a_motor_drive_is_not_a_pipeline() {
+        use crate::doc::{Doc, Op};
+        use crate::model::{End, Item, Kind, Line};
+        let mut d = Doc::new(crate::model::Project::new());
+        let s = d.p.sheets[0].id;
+        let m = d.apply(Op::AddItem { item: Item { sheet: s, sym: "motor".into(), x: 50.0, y: 50.0, scale: 1.0, ..Item::default() }, on: None, tag: String::new(), obj: None }).unwrap()[0];
+        let k = d.apply(Op::AddItem { item: Item { sheet: s, sym: "comp_cent".into(), x: 100.0, y: 50.0, scale: 1.0, ..Item::default() }, on: None, tag: String::new(), obj: None }).unwrap()[0];
+        let l = d.apply(Op::AddLine { line: Line { sheet: s, kind: Kind::Major, a: End::Port { item: m, port: 0 }, b: End::Port { item: k, port: 0 }, ..Line::default() } }).unwrap()[0];
+        let line = d.p.lines.iter().find(|x| x.id == l).unwrap();
+        assert!(super::instrument_connection(&d.p, line));
+        assert_eq!(super::number(&d.p, line), "");
+        assert!(crate::lists::build(&d.p, "lines").unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn a_number_being_filled_in_shows_only_what_is_known() {
+        let mut p = crate::examples::get("pump").unwrap();
+        let o = p.objects.iter().find(|o| o.class == crate::model::LINE_CLASS).unwrap().id;
+        let full = super::obj_number(&p, o);
+        assert!(full.contains('"') && !full.contains('?'), "{full}");
+        let seq = p.data_of(o).get("seq").map(|v| v.text()).unwrap();
+        p.objects.iter_mut().find(|x| x.id == o).unwrap().data.insert("class".into(), Val::Text(String::new()));
+        assert_eq!(super::obj_number(&p, o), seq);
+    }
 }

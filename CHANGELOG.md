@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.11.9 — 2026-11-29
+
+Calm and clear: nothing moves or opens unless you ask, and every button says what it does.
+
+**Nothing jumps.**
+- **The Selection tab is always there**, at the end of the ribbon's tabs, always called Selection; with nothing picked it says what it is for. It no longer appears and disappears, changes colour and name, glows, or switches the ribbon back to another tab.
+- **The quick bar comes after a click on the sheet**, not after a pick from a list or Find, and stays while you use it.
+- **A double-click on a ribbon tab no longer folds the ribbon** (it surprised more than it helped); Ctrl+F1 and ⌃ still do.
+
+**Nothing opens on its own.** The drawer under the drawing starts folded every time and when you open another project; it opens by itself only when a project opens with errors (and the error count turns red). With nothing to report it takes one line, not its whole height. A blank sheet's tip is a short message that goes at your first action, not a card over the sheet.
+
+**Messages where you look.** They appear for a moment at the bottom centre, over the status bar. A window that needs something (Accept needs a reason, Find needs words, a new symbol needs a name) says so by the field and keeps its button greyed until it has it, instead of a message from the corner.
+
+**A ribbon you can read.**
+- **Lists** has four large buttons (Line list, Equipment, Instruments, Valves, each with its own icon) and the rest in labelled groups: Process, Instruments, Records, Reports.
+- **No button ever loses its words:** on a narrow window a group that does not fit becomes one button with its name and ▾ that opens its commands.
+- **The theme moved to View**, so the title bar has room.
+
+**On the drawing.**
+- **A line number shows only what is known**: "1001", not "?-?-1001-?", until its size, fluid and class are given.
+- **A motor's drive to its machine is not a pipeline**: no line number, no hydraulics, not in the line list.
+- **An instrument on a vessel no longer shows the vessel's size as its line size** on its datasheet.
+
+**Fixed:** the drawer could stretch to a third of the window when a list had been shown in it; the ribbon showed over the File page.
+
 ## 0.11.8 — 2026-11-28
 
 Speed and keyboard, and a fix to the safety check.

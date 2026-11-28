@@ -4,8 +4,8 @@
 import { MODES, ColourMode } from "./colours";
 import { ribbonFolded, ribbonPeek, setRibbonPeek, toggleRibbon, quickBar, setQuickBar, followPick, setFollowPick } from "./store";
 import { screenMode, setScreenMode, printMode, setPrintMode } from "./store";
-import { For, Show, JSX, createSignal, createMemo, createEffect, on, onMount, onCleanup } from "solid-js";
-import { selKind, selTab, selActions } from "./selbar";
+import { For, Show, JSX, createSignal, createMemo, onMount, onCleanup } from "solid-js";
+import { selActions } from "./selbar";
 import { call, out, proj, tab, setTab, setBackstage, openMenu, openDialog, closeDialog, theme, setTheme, sel, tool, setTool, lib, derived, hidden, opts, setOpts, itemOf, lineOf, act, sheet, showIssues, setShowIssues } from "./store";
 import { C, ALL_CMDS, exampleMenu } from "./cmds";
 import * as D from "./dialogs";
@@ -24,8 +24,7 @@ const GH = "https://github.com/Edgar-Mendonca/Datum-Schema";
 /** The keyboard back to the drawing, unless a window, a tab or a field has it now. */
 export const backToSheet = () => { const a = document.activeElement; if (document.querySelector(".ov") || a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || a instanceof HTMLSelectElement) return; const c = document.querySelector<HTMLElement>(".canvhold .canvas"); if (c && c.offsetParent !== null) c.focus({ preventScroll: true }); };
 /** A ribbon tab picked: folded, it shows the ribbon over the drawing for a moment. */
-let before = "home";
-export const pickTab = (k: string) => { if (ribbonFolded()) setRibbonPeek(!(ribbonPeek() && tab() === k)); if (k === "format" && tab() !== "format") before = tab(); setTab(k); setTimeout(backToSheet, 0); };
+export const pickTab = (k: string) => { if (ribbonFolded()) setRibbonPeek(!(ribbonPeek() && tab() === k)); else setRibbonPeek(false); setTab(k); setTimeout(backToSheet, 0); };
 
 export const B = (p: { i: string; l: string; run?: (e: MouseEvent) => void; big?: boolean; on?: boolean; off?: boolean; dd?: (e: MouseEvent) => void; title?: string }) => p.big && p.run && p.dd ? (
   <div class="rbw big splitbig" classList={{ on: p.on }}>
@@ -38,7 +37,9 @@ export const B = (p: { i: string; l: string; run?: (e: MouseEvent) => void; big?
     {p.run && p.dd && <button class="rb split" onClick={e => p.dd!(e)}>▾</button>}
   </div>
 );
-export const G = (p: { l: string; h?: string; children: JSX.Element }) => <div class="grp"><div class="items">{p.children}</div><div class="cap">{p.l}{p.h && <Help k={p.h} />}</div></div>;
+export const G = (p: { l: string; h?: string; children: JSX.Element }) => <div class="grp" data-cap={p.l} classList={{ open: openCap === p.l }}>
+  <button class="rb big gfold" title={`${p.l}: its commands`} onClick={e => { const g = e.currentTarget.parentElement!; closeFolds(g); openCap = g.classList.toggle("open") ? p.l : ""; }}><Icon n="chev" /><span>{p.l} ▾</span></button>
+  <div class="items">{p.children}</div><div class="cap">{p.l}{p.h && <Help k={p.h} />}</div></div>;
 export const S = (p: { children: JSX.Element }) => <div class="stack">{p.children}</div>;
 
 /** Tell Me / command search (Ctrl+K). */
@@ -62,12 +63,6 @@ export const palette = () => openDialog(() => {
 export const TABS: [string, string][] = [["home", "Home"], ["draw", "Draw"], ["symbols", "Symbols"], ["lines", "Lines"], ["instruments", "Instruments"], ["check", "Check"], ["lists", "Lists"], ["sheets", "Sheets"], ["view", "View"], ["help", "Help"]];
 
 export const TitleBar = (p: { update: string | null }) => {
-  // The Selection tab glows for a moment when something is first picked, so it is seen.
-  const [glow, setGlow] = createSignal(false);
-  let t = 0;
-  createEffect(on(() => selKind() !== "", (on_, was) => { if (on_ && !was) { setGlow(true); clearTimeout(t); t = window.setTimeout(() => setGlow(false), 1600); } }, { defer: true }));
-  // Let go of everything with the Selection tab open: back to the tab before it.
-  createEffect(on(() => sel().length, n => { if (!n && tab() === "format") setTab(before); }, { defer: true }));
   return (
   <header class="top">
     <div class="bar">
@@ -81,12 +76,12 @@ export const TitleBar = (p: { update: string | null }) => {
       <div class="title">{out() ? `${out()!.p.name}${out()!.dirty ? " •" : ""} — Datum Schema` : "Datum Schema"}</div>
       <button class="search" onClick={palette} title="Tell me what you want to do (Ctrl+K)"><Icon n="search" /><span>Tell me what you want to do</span><kbd>Ctrl+K</kbd></button>
       <Show when={p.update}><button class="upd" onClick={() => setBackstage("about")}>Update {p.update} available</button></Show>
-      <button class="theme" title="Theme: Auto follows Windows" onClick={() => setTheme(theme() === "auto" ? "light" : theme() === "light" ? "dark" : "auto")}>Theme · {theme()}</button>
     </div>
     <nav class="tabs">
       <button class="file" onClick={() => setBackstage("home")}>File</button>
-      <For each={TABS}>{([k, l]) => <button classList={{ on: tab() === k && !(ribbonFolded() && !ribbonPeek()) }} onClick={() => pickTab(k)} onDblClick={toggleRibbon}>{l}</button>}</For>
-      <div class="ctxgrp" classList={{ [`k-${selKind()}`]: true, glow: glow() }} style={{ visibility: sel().length ? "visible" : "hidden" }} title="Everything you can do with what is picked"><small>{selTab()[1]}</small><button classList={{ on: tab() === "format" && !(ribbonFolded() && !ribbonPeek()) }} onClick={() => pickTab("format")} onDblClick={toggleRibbon}>{selTab()[0]}</button></div>
+      <For each={TABS}>{([k, l]) => <button classList={{ on: tab() === k && !(ribbonFolded() && !ribbonPeek()) }} onClick={() => pickTab(k)}>{l}</button>}</For>
+      {/* The Selection tab (0.11.9): always there, always the same; only what it holds follows the pick. */}
+      <button class="seltab" classList={{ on: tab() === "format" && !(ribbonFolded() && !ribbonPeek()) }} title="Everything you can do with what is picked" onClick={() => pickTab("format")}>Selection</button>
       <span class="grow" />
       <button class="rfold" title={ribbonFolded() ? "Keep the ribbon open (Ctrl+F1)" : "Fold the ribbon to its tabs, for more drawing room (Ctrl+F1)"} onClick={toggleRibbon}>{ribbonFolded() ? "⌄" : "⌃"}</button>
     </nav>
@@ -94,19 +89,26 @@ export const TitleBar = (p: { update: string | null }) => {
   );
 };
 
-/** Shrinks the ribbon in steps instead of scrolling sideways (FAMILY §6). */
+/** Fits the ribbon without scrolling sideways (FAMILY §6): first tighter, then whole groups fold,
+ *  from the right, into one button that opens them (0.11.9: a button never loses its words). */
 const fitRibbon = (el: HTMLElement) => {
   const fit = () => {
     const gs = [...el.querySelectorAll<HTMLElement>(":scope > .grp")];
-    el.dataset.fit = "0"; gs.forEach(g => delete g.dataset.fit);
+    el.dataset.fit = "0"; gs.forEach(g => { delete g.dataset.fold; g.classList.remove("open"); });
     const over = () => el.scrollWidth > el.clientWidth + 1;
     if (!over()) return;
     el.dataset.fit = "1";
-    for (const lvl of ["2", "3"]) for (let i = gs.length - 1; i >= 0 && over(); i--) gs[i].dataset.fit = lvl;
+    for (let i = gs.length - 1; i >= 0 && over(); i--) gs[i].dataset.fold = "1";
+    gs.forEach(g => g.dataset.fold && g.dataset.cap === openCap && g.classList.add("open"));
   };
   new ResizeObserver(fit).observe(el);
   new MutationObserver(() => requestAnimationFrame(fit)).observe(el, { childList: true, subtree: false });
 };
+/** Folded groups open one at a time, and close again on a click elsewhere or after a command. */
+// The open one is kept by its name: the ribbon draws its groups again when the project changes
+// (the check counts…) and fits again; the group stays open through that.
+let openCap = "";
+const closeFolds = (but?: Element | null) => { document.querySelectorAll<HTMLElement>(".ribbon .grp.open").forEach(g => g !== but && g.classList.remove("open")); if (!but) openCap = ""; };
 
 /** A menu of the symbols in one or more categories (click to place). */
 const symMenu = (cats: Cat[]) => (e: MouseEvent) => openMenu(e, (lib()?.symbols ?? []).filter(s => cats.includes(s.cat) && s.key !== "unknown").map(s => ({ label: s.name, run: () => C.placeTool(s.key) })));
@@ -126,11 +128,11 @@ export const Ribbon = () => {
   const selItem = () => (one() !== null ? itemOf(one()!) : undefined);
   const selLine = () => (one() !== null ? lineOf(one()!) : undefined);
   // Folded, a peek closes when a command runs or the user clicks outside the ribbon and its tabs.
-  const away = (e: PointerEvent) => { const t = e.target as HTMLElement; if (ribbonPeek() && !t.closest(".ribbon, .tabs, .menu")) setRibbonPeek(false); };
+  const away = (e: PointerEvent) => { const t = e.target as HTMLElement; if (!t.closest(".grp.open, .menu")) closeFolds(); if (ribbonPeek() && !t.closest(".ribbon, .tabs, .menu")) setRibbonPeek(false); };
   onMount(() => document.addEventListener("pointerdown", away, true));
   onCleanup(() => document.removeEventListener("pointerdown", away, true));
   // A command run from the ribbon gives the keyboard back to the drawing (R, M, Del, Esc work at once).
-  const ran = (e: MouseEvent) => { const b = (e.target as HTMLElement).closest(".rb"); if (!b || b.querySelector(".car") || b.matches(".split, .bot") || / ▾$/.test(b.textContent ?? "")) return; if (ribbonFolded()) setTimeout(() => setRibbonPeek(false), 0); setTimeout(backToSheet, 0); };
+  const ran = (e: MouseEvent) => { const b = (e.target as HTMLElement).closest(".rb"); if (!b || b.matches(".gfold") || b.querySelector(".car") || b.matches(".split, .bot") || / ▾$/.test(b.textContent ?? "")) return; closeFolds(); if (ribbonFolded()) setTimeout(() => setRibbonPeek(false), 0); setTimeout(backToSheet, 0); };
   return (
     <div class="rhold" classList={{ folded: ribbonFolded(), peek: ribbonFolded() && ribbonPeek() }}>
     <section class="ribbon" ref={fitRibbon} onClick={ran}>
@@ -181,7 +183,11 @@ export const Ribbon = () => {
         <G l="Review" h="review"><B big i="note" l="Comment" on={tool().k === "comment"} title="Pin a review comment to the sheet (select what it is about first)" run={() => setTool({ k: "comment" })} /><S><B i="list" l="Comments" run={() => C.panel("comments")} /><B i="import" l="Import Review…" title="Take in the comments, replies and resolutions of a reviewer's copy of this project" run={() => import("./review").then(m => m.importComments())} /></S></G>
       </Show>
       <Show when={tab() === "lists"}>
-        <G l="Lists" h="lists"><B big i="list" l="Line List" run={() => C.panel("lines")} /><B big i="list" l="Equipment" run={() => C.panel("equipment")} /><B big i="list" l="Instruments" run={() => C.panel("instruments")} /><B big i="list" l="I/O Summary" title="Inputs and outputs per control system, with 20% spare" run={() => C.panel("io")} /><B big i="sig" l="Wiring" title="Junction boxes, the cable schedule and the I/O allocation" dd={e => openMenu(e, [{ label: "Junction boxes", run: () => C.panel("jbs") }, { label: "Cable schedule", run: () => C.panel("cables") }, { label: "I/O allocation", run: () => C.panel("ioalloc") }])} /><B big i="list" l="Valves" run={() => C.panel("valves")} /><B big i="list" l="Take-off" title="Valves and fittings counted by type, size, pipe class and rating" run={() => C.panel("takeoff")} /><B big i="list" l="Datasheets" run={() => C.panel("datasheets")} /><B big i="gauge" l="Loads" title="The electrical load list: every motor-driven or electrically heated piece of equipment, its power, voltage and operation, and the total" run={() => C.panel("loads")} /><B big i="list" l="Completeness" title="How complete each class's data is, and what is most often empty" run={() => C.panel("completeness")} /><B big i="check" l="Safety" title="The safety analysis: what each piece of equipment needs and what provides it" run={() => C.panel("safety")} /><B big i="tag" l="Tag Register" title="Every tag, drawn or not yet; add tags before drawing them" run={() => C.panel("register")} /><B big i="sig" l="Loop Diagrams" run={() => openLoops()} /><B big i="table" l="Cause & Effect" title="The cause-and-effect matrix of the interlocks" run={openCause} /><B big i="import" l="Import Excel" title="Import datasheet values from an Excel workbook, with a preview first" run={importDatasheets} /><B big i="table" l="New Report" title="Design a report: a list or every object of a class, its columns, filters and grouping, saved in the project" run={() => designReport({ source: "equipment", name: "" })} /></G>
+        <G l="Lists" h="lists"><B big i="line" l="Line List" run={() => C.panel("lines")} /><B big i="vessel" l="Equipment" run={() => C.panel("equipment")} /><B big i="inst" l="Instruments" run={() => C.panel("instruments")} /><B big i="valve" l="Valves" run={() => C.panel("valves")} /></G>
+        <G l="Process" h="lists"><S><B i="fitting" l="Take-off" title="Valves and fittings counted by type, size, pipe class and rating" run={() => C.panel("takeoff")} /><B i="pump" l="Loads" title="The electrical load list: every motor-driven or electrically heated piece of equipment, its power, voltage and operation, and the total" run={() => C.panel("loads")} /><B i="check" l="Safety" title="The safety analysis: what each piece of equipment needs and what provides it" run={() => C.panel("safety")} /></S></G>
+        <G l="Instruments" h="lists"><S><B i="sig" l="I/O Summary" title="Inputs and outputs per control system, with 20% spare" run={() => C.panel("io")} /><B i="link" l="Wiring" title="Junction boxes, the cable schedule and the I/O allocation" dd={e => openMenu(e, [{ label: "Junction boxes", run: () => C.panel("jbs") }, { label: "Cable schedule", run: () => C.panel("cables") }, { label: "I/O allocation", run: () => C.panel("ioalloc") }])} /><B i="meter" l="Loop Diagrams" run={() => openLoops()} /></S><S><B i="table" l="Cause & Effect" title="The cause-and-effect matrix of the interlocks" run={openCause} /></S></G>
+        <G l="Records" h="lists"><S><B i="report" l="Datasheets" run={() => C.panel("datasheets")} /><B i="tag" l="Tag Register" title="Every tag, drawn or not yet; add tags before drawing them" run={() => C.panel("register")} /><B i="list" l="Completeness" title="How complete each class's data is, and what is most often empty" run={() => C.panel("completeness")} /></S></G>
+        <G l="Reports" h="reports"><S><B i="plus" l="New Report" title="Design a report: a list or every object of a class, its columns, filters and grouping, saved in the project" run={() => designReport({ source: "equipment", name: "" })} /><B i="import" l="Import Excel" title="Import datasheet values from an Excel workbook, with a preview first" run={importDatasheets} /></S></G>
         <G l="Export" h="export"><B big i="xlsx" l="Excel" dd={e => openMenu(e, [...[["lines", "Line list"], ["equipment", "Equipment list"], ["instruments", "Instrument index"], ["valves", "Valve list"], ["datasheets", "Datasheet index"]].map(([k, l]) => ({ label: l, run: () => C.exportList(k, "xlsx") })), "-", { label: "Datasheets (one worksheet each)", run: C.exportDatasheets }, { label: "Cause-and-effect matrix", run: C.exportCause }])} /><B big i="csv" l="CSV" dd={e => openMenu(e, [["lines", "Line list"], ["equipment", "Equipment list"], ["instruments", "Instrument index"], ["valves", "Valve list"], ["datasheets", "Datasheet index"]].map(([k, l]) => ({ label: l, run: () => C.exportList(k, "csv") })))} /><B big i="print" l="Print" run={C.print} /></G>
       </Show>
       <Show when={tab() === "sheets"}>
@@ -195,6 +201,7 @@ export const Ribbon = () => {
         <G l="Layers" h="layers"><S>{layer("process", "Process")}{layer("utility", "Utility")}</S><S>{layer("instrument", "Instruments")}{layer("notes", "Notes and marks")}</S></G>
         <G l="Select" h="select"><B big i="select" l="By Type" dd={e => openMenu(e, [...(["vessel", "rotating", "heat", "valve", "control", "fitting", "instrument", "primary", "mark", "connector"] as Cat[]).map(c => ({ label: lib()?.symbols.find(s => s.cat === c)?.cat_name ?? c, run: () => C.selectType(c) })), "-" as const, ...(lib()?.kinds ?? []).map(k => ({ label: `${k[1]} lines`, run: () => C.selectType(`line:${k[0]}`) }))])} /><B big i="line" l="By Line Number" dd={numberMenu} /></G>
         <G l="Colours" h="colours"><S><label class="ccol">On the screen <select onChange={e => setScreenMode(e.currentTarget.value as ColourMode)}><For each={MODES}>{([k, l]) => <option value={k} selected={screenMode() === k}>{l}</option>}</For></select></label><label class="ccol">In print <select onChange={e => setPrintMode(e.currentTarget.value as ColourMode)}><For each={MODES}>{([k, l]) => <option value={k} selected={printMode() === k}>{l}</option>}</For></select></label></S></G>
+        <G l="Theme" h="view"><S><label class="ccol vtheme" title="Auto follows Windows">Window <select onChange={e => setTheme(e.currentTarget.value as "auto" | "light" | "dark")}><For each={[["auto", "Auto (as Windows)"], ["light", "Light"], ["dark", "Dark"]]}>{([k, l]) => <option value={k} selected={theme() === k}>{l}</option>}</For></select></label></S></G>
         <G l="Selection" h="view"><S><label class="chk" title="A small bar of buttons by what you pick: rotate, mirror, reverse the flow, its datasheet…"><input type="checkbox" checked={quickBar()} onChange={e => setQuickBar(e.currentTarget.checked)} />Quick bar by the selection</label><label class="chk" title="Show the Inspector beside the drawing when you pick something (placing symbols keeps the Symbols panel)"><input type="checkbox" checked={followPick()} onChange={e => setFollowPick(e.currentTarget.checked)} />Inspector on a pick</label></S></G>
         <G l="Show" h="view"><S><label class="chk"><input type="checkbox" checked={opts().grid} onChange={e => setOpts({ ...opts(), grid: e.currentTarget.checked })} />Grid</label><label class="chk"><input type="checkbox" checked={showIssues()} onChange={e => setShowIssues(e.currentTarget.checked)} />Problems on the sheet</label></S></G>
       </Show>

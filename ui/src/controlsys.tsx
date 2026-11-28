@@ -23,7 +23,7 @@ export const addVirtual = () => openDialog(() => {
     return true;
   };
   return (
-    <Dialog title="Virtual instrument" ok={ok} okText="Add" help="virtual">
+    <Dialog title="Virtual instrument" ok={ok} okOff={() => (tag().trim() ? "" : "Give it a tag first")} okText="Add" help="virtual">
       <div class="form">
         <label>Tag</label><input class="vtag" value={tag()} placeholder="FY-101" onInput={e => setTag(e.currentTarget.value)} />
         <label>Kind</label><select value={kind()} onChange={e => setKind(e.currentTarget.value)}><For each={KINDS}>{([k, l]) => <option value={k}>{l}</option>}</For></select>

@@ -1,7 +1,7 @@
 // Window state: the open project, the open sheet, what the engine works out from it (the sheet's
 // drawing, the checks, the hydraulics), the selection, the drawing tool, menus, dialogs and messages.
 import type { ColourMode } from "./colours";
-import { createSignal, createMemo, batch, JSX } from "solid-js";
+import { on, createEffect, createRoot, createSignal, createMemo, batch, JSX } from "solid-js";
 import { invoke, Out, Options, Project, Derived, Library, SymInfo, Kind, NoteKind, Item, Line, Obj, LibView, SymLibrary } from "./api";
 
 export const [out, setOutRaw] = createSignal<Out | null>(null);
@@ -132,6 +132,13 @@ export const [followPick, setFollowPick] = boolPref("ds.follow");
 let quiet = false;
 export const quietPick = () => { quiet = true; };
 export const takeQuiet = () => { const q = quiet; quiet = false; return q; };
+/** The selection was made by a click (or a box) on the sheet (0.11.9): only then does the quick bar
+ *  appear by it; a pick from a list, Find or the app's own selection shows no bar. */
+let clicked = false;
+export const [byClick, setByClick] = createSignal(false);
+export const markClick = () => { clicked = true; if (sel().length) setByClick(true); };
+// The same items again (an edit applied keeps them picked) keep the bar as it was.
+createRoot(() => createEffect(on(sel, (s, prev) => { if (!clicked && prev && s.length === prev.length && s.every((x, i) => x === prev[i])) return; setByClick(clicked && s.length > 0); clicked = false; }, { defer: true })));
 /** The line number highlighted on every sheet (Select › By line number). */
 export const [hiNumber, setHiNumber] = createSignal("");
 /** The drawer under the drawing (0.11.5): one area, one row of tabs, one table shown: the checks,
@@ -145,10 +152,11 @@ export const [listKey, setListKey] = createSignal(prefKeep("ds.lists.key", "line
 export const [bottomKey, setBottomKey] = createSignal("checks");
 /** Which kind of table the drawer shows: a list, or one of the others (checks, to-do…). */
 export const [area, setArea] = createSignal<"lists" | "bottom">("bottom");
-// Folded unless the user opened it (kept) or a project opens with errors (0.11.4: notes alone no
-// longer take a fifth of a small screen).
-export const [drawerOpen, setDrawerOpenRaw] = createSignal(prefKeep("ds.bottom.open", "0") === "1");
-export const setDrawerOpen = (v: boolean) => { setDrawerOpenRaw(v); prefSave("ds.bottom.open", v ? "1" : "0"); queueMicrotask(() => window.dispatchEvent(new Event("resize"))); };
+// 0.11.9: always folded at start (no longer remembered): nothing opens on its own, except for a
+// project that opens with errors.
+try { localStorage.removeItem("ds.bottom.open"); } catch { /* private window */ }
+export const [drawerOpen, setDrawerOpenRaw] = createSignal(false);
+export const setDrawerOpen = (v: boolean) => { setDrawerOpenRaw(v); queueMicrotask(() => window.dispatchEvent(new Event("resize"))); };
 /** The lists in the drawer, open. */
 export const listOpen = () => drawerOpen() && area() === "lists" && !listsInTab();
 export const setListOpen = (v: boolean) => { if (v) { setArea("lists"); if (listsInTab()) setActiveDoc(LISTS_TAB); else setDrawerOpen(true); } else if (area() === "lists") setDrawerOpen(false); };
@@ -217,8 +225,10 @@ export const loadOut = async (cmd: string, args?: object) => {
 };
 
 // ---------- messages, menus, dialogs ----------
-export const [msg, setMsg] = createSignal<{ text: string; ok: boolean } | null>(null);
+export const [msg, setMsg] = createSignal<{ text: string; ok: boolean; hint?: boolean } | null>(null);
 let timer = 0;
+/** A tip (0.11.9): shown a little longer, gone at the first action on the sheet; not kept in Messages. */
+export const hint = (text: string) => { setMsg({ text, ok: true, hint: true }); clearTimeout(timer); timer = window.setTimeout(() => setMsg(m => (m?.hint ? null : m)), 9000); };
 export const toast = (text: string, ok = false) => { setMsg({ text, ok }); setMessages(v => [...v.slice(-199), { time: Date.now(), text, ok }]); clearTimeout(timer); timer = window.setTimeout(() => setMsg(null), ok ? 3000 : 7000); };
 export type MenuItem = { label: string; run?: () => void; keys?: string; off?: boolean; on?: boolean; sub?: MenuItem[]; icon?: string } | "-";
 export type Item_ = MenuItem;

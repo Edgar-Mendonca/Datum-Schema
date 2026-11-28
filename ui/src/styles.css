@@ -584,9 +584,6 @@ tr.behind td { background: var(--err-bg); }
 
 /* Ribbon fitting: 1 = tighter, 2 = small buttons show icons only, 3 = big buttons too */
 .ribbon[data-fit="1"] .grp { padding: 0 2px; }
-.ribbon .grp[data-fit] .stack .rb span { display: none; }
-.ribbon .grp[data-fit="3"] .rb.big span, .ribbon .grp[data-fit="3"] .splitbig .bot span { font-size: 0; }
-.ribbon .grp[data-fit="3"] .rb.big, .ribbon .grp[data-fit="3"] .splitbig .rb { min-width: 40px; max-width: 48px; }
 .ribbon .grp .cap { overflow: hidden; text-overflow: ellipsis; }
 
 /* Project Setup as a page */
@@ -932,7 +929,7 @@ tr.behind td { background: var(--err-bg); }
 .lists .egrid tr.bad td:first-child { box-shadow: inset 3px 0 var(--crit); }
 .lists .egrid tr.grow td { background: var(--panel); padding: 4px 8px; }
 .status .sbtn { font: 11px var(--mono); padding: 0 6px; color: var(--ok-fg); }
-.status .sbtn.bad { color: var(--err-fg); background: var(--err-bg); }
+.status .sbtn.bad { color: var(--err-fg); background: var(--err-bg); font-weight: 600; }
 .status .sbtn.warn { color: var(--warn-fg); background: var(--warn-bg); }
 .rcount { font: 11px var(--mono); padding: 3px 6px; color: var(--muted); display: block; }
 .rcount.err { color: var(--err-fg); }
@@ -1425,7 +1422,7 @@ tr.behind td { background: var(--err-bg); }
   .rail .rextra svg { width: 18px; height: 18px; }
   .rail .rcap { padding: 3px 0 1px; }
   .bs aside button { flex-direction: row; justify-content: flex-start; gap: 10px; padding: 7px 16px; }
-  .bs aside .back { padding: 6px 0 8px; }
+  .bs aside .back { padding: 8px 16px; justify-content: flex-start; }
   .tile .pic { height: 64px; }
   .dlg { max-height: 96vh; }
   .dlg header { padding-top: 8px; }
@@ -1488,3 +1485,22 @@ tr.behind td { background: var(--err-bg); }
 .symsizes label { display: flex; align-items: center; gap: 4px; font-size: 12px; }
 .symsizes input { width: 72px; }
 .symsizes input.wide { width: 140px; }
+
+/* 0.11.9: messages at the bottom centre, over the status bar, near where you work. */
+#toast { left: 50%; right: auto; transform: translateX(-50%); bottom: 30px; max-width: min(620px, 80vw); animation: toastin .18s ease-out; }
+#toast.hint { border-left-color: var(--blue); }
+@keyframes toastin { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.tabs .seltab { margin-left: 6px; border-left: 1px solid var(--line); }
+.fieldnote { color: var(--blue); margin: 2px 0 6px; }
+.dlg footer .btn.pri:disabled { opacity: .45; cursor: not-allowed; }
+/* 0.11.9: a group that does not fit folds into one button; its commands open under it, words and all. */
+.grp { position: relative; }
+.ribbon .gfold { display: none; }
+.ribbon .grp[data-fold] .gfold { display: flex; }
+.ribbon .grp[data-fold] > .items { display: none; }
+.ribbon .grp[data-fold].open > .items { display: flex; position: absolute; top: 100%; left: 0; z-index: 35; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 8px 22px rgba(20, 30, 60, .18); padding: 6px; gap: 4px; }
+.ribbon .grp[data-fold] > .cap { display: none; }
+.ribbon { overflow: visible; }
+/* Above the drawing and panels (a folded group opens over them), under the File page (10) and windows. */
+.rhold:not(.folded) { position: relative; z-index: 9; }
+.rhold.folded { z-index: 9; }

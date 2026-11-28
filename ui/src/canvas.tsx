@@ -4,7 +4,7 @@
 // dropped on a line goes into it). Everything drawn comes from the engine (view.rs): this file
 // draws it and sends edits.
 import { screenCss } from "./colours";
-import { loads, toast, itemOf, quietPick, screenMode } from "./store";
+import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode } from "./store";
 import { createRoot, For, Show, JSX, createSignal, createMemo, createEffect, onMount, onCleanup, batch, on } from "solid-js";
 import { Pt, Prim, ItemView, LineView, End, Kind, Item, Line, Note } from "./api";
 import { derived, sel, setSel, act, proj, sheet, opts, tool, setTool, symOf, lib, openMenu, MenuItem, hiNumber, hidden, setSheetId, lineOf, onFit, bgs, loadBg, setPanel, setPanelOpen, showIssues } from "./store";
@@ -195,6 +195,7 @@ export const Canvas = () => {
   };
 
   const down = (e: MouseEvent) => {
+    if (msg()?.hint) setMsg(null);
     if (!v()) return;
     (e.currentTarget as HTMLElement).focus?.();
     const p = toSheet(e.clientX, e.clientY);
@@ -225,14 +226,14 @@ export const Canvas = () => {
       let ids = sel();
       if (add) ids = selSet().has(it.id) ? ids.filter(x => x !== it.id) : [...ids, it.id];
       else if (!selSet().has(it.id)) ids = [it.id];
-      setSel(ids);
+      markClick(); setSel(ids);
       if (ids.includes(it.id)) setDrag({ k: "move", ids, a: p, dx: 0, dy: 0 });
       return;
     }
     const nt = noteAt(p);
     if (nt) {
       const ids = add ? [...sel(), nt.id] : selSet().has(nt.id) ? sel() : [nt.id];
-      setSel(ids); setDrag({ k: "move", ids, a: p, dx: 0, dy: 0 }); return;
+      markClick(); setSel(ids); setDrag({ k: "move", ids, a: p, dx: 0, dy: 0 }); return;
     }
     const ln = lineAt(p, lines(), tol());
     if (ln) {
@@ -240,7 +241,7 @@ export const Canvas = () => {
       // Dragging a selected line's open end moves the end.
       const l = lineOf(id);
       if (l && selSet().has(id)) for (const w of ["a", "b"] as const) { const e2 = l[w]; if (e2.at !== "port" && Math.hypot(e2.x - p[0], e2.y - p[1]) < tol() * 1.5) { setDrag({ k: "end", id, which: w, b: p }); return; } }
-      setSel(add ? (selSet().has(id) ? sel().filter(x => x !== id) : [...sel(), id]) : [id]);
+      markClick(); setSel(add ? (selSet().has(id) ? sel().filter(x => x !== id) : [...sel(), id]) : [id]);
       setDrag({ k: "bend", id, a: p, b: p, seg: ln.seg });
       return;
     }
@@ -293,7 +294,7 @@ export const Canvas = () => {
       const inside = (b: number[]) => b[0] >= x0 && b[2] <= x1 && b[1] >= y0 && b[3] <= y1;
       const ids = [...items().filter(i => inside(i.bbox)).map(i => i.id), ...notes().filter(i => inside(i.bbox)).map(i => i.id),
         ...lines().filter(l => l.path.every(q => q[0] >= x0 && q[0] <= x1 && q[1] >= y0 && q[1] <= y1)).map(l => l.id)];
-      setSel(d.add ? [...new Set([...sel(), ...ids])] : ids);
+      markClick(); setSel(d.add ? [...new Set([...sel(), ...ids])] : ids);
     }
   };
 
@@ -353,6 +354,10 @@ export const Canvas = () => {
   onMount(() => { addEventListener("mousemove", move); addEventListener("mouseup", up); addEventListener("keyup", keyup); });
   onCleanup(() => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); removeEventListener("keyup", keyup); });
 
+  // A blank sheet (0.11.9): a short message that fades, not a card over the sheet.
+  let hinted = 0;
+  createEffect(on(loads, () => { hinted = 0; }));
+  createEffect(() => { const w = v(); if (w && !w.items.length && !w.lines.length && !w.legend && hinted !== w.id) { hinted = w.id; hint("A blank sheet: drag a symbol from Symbols (or double-click the sheet and type its name), then drag from port to port to draw lines. File › Examples has finished drawings."); } });
   const ctx = (e: MouseEvent) => {
     e.preventDefault();
     if (drag()?.k === "wire") { setDrag(null); return; }
@@ -473,10 +478,6 @@ export const Canvas = () => {
           <Show when={tool().k === "place" && mouse()}>{m => { const t = tool() as { k: "place"; sym: string }; return <g transform={`translate(${snap(m()[0])} ${snap(m()[1])})`} class="ghost"><use href={`#s-${t.sym}`} /></g>; }}</Show>
         </g>}</Show>
       </svg>
-      <Show when={v() && !v()!.items.length && !v()!.lines.length && !v()!.legend}>
-        <div class="empty"><b>A blank sheet</b><span>Drag a symbol from the palette on the left (or double-click the sheet and type its name). Then drag from a port (the small circles on a symbol) to another to draw a line. Every symbol and line carries its data; the lists and checks below follow the drawing.</span>
-          <span><button class="btn sm" onClick={() => C.examples()}>Open an example</button></span></div>
-      </Show>
       <div class="zoomctl"><Show when={backStack().length}><button class="zback" title="Back to where you were before the last jump (Alt+←)" onClick={goBack}>← Back</button></Show><button title="Zoom out" onClick={() => zoomBy(1 / 1.25)}>−</button><span>{Math.round(zoom() / 3.78 * 100)}%</span><button title="Zoom in" onClick={() => zoomBy(1.25)}>+</button><button title="Fit the drawing in the window (F)" onClick={fit}>Fit</button><button title="The whole sheet (Shift+F)" onClick={fitSheet}>Sheet</button></div>
       <Show when={mouse()}>{m => <div class="coords">{v() && sheet() ? zoneOf(m()) : ""} · {Math.round(m()[0])}, {Math.round(m()[1])} mm</div>}</Show>
       <Show when={tool().k !== "select"}><div class="toolbadge" onClick={() => setTool({ k: "select" })}>{toolText()} · Esc to stop</div></Show>

@@ -365,7 +365,7 @@ const SymbolEditor = (props: { start: CustomSym | null; done: (c: CustomSym) => 
   const vb = () => { const v = view(); return `${v.x - v.half} ${v.y - v.half} ${2 * v.half} ${2 * v.half}`; };
   const fs = () => 11 * mmPerPx();
   return (
-    <Dialog title={start ? `Symbol · ${start.name}` : "New symbol"} wide help="symboleditor" ok={ok} okText="Use this symbol">
+    <Dialog title={start ? `Symbol · ${start.name}` : "New symbol"} wide help="symboleditor" ok={ok} okOff={() => (!c().name.trim() ? "Give the symbol a name (on the right)" : !draw().trim() ? "Draw the symbol first" : "")} okText="Use this symbol">
       <div class="symed">
         <div class="symtools">
           <For each={tools}>{([k, l, t]) => <button class="btn sm" data-t={k} classList={{ on: tool() === k }} title={t} onClick={() => setTool(k)}>{l}</button>}</For>

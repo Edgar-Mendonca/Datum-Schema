@@ -27,7 +27,7 @@
   ],
   "highlights": [
     "About 80 symbols of our own, following ISO 10628-2 and ISA-5.1",
-    "A Selection tab and a quick bar with everything for what you pick; the ribbon folds on a laptop screen",
+    "A Selection tab and a quick bar with everything for what you pick; nothing opens or moves unless you ask",
     "Process flow diagrams: streams in diamonds, a stream table on the sheet, heat and mass balance checks",
     "A client's legend (DXF, DWG or PDF) becomes a symbol library, kept in one project or for all; draw a project to their standard and back, or draw the symbols that are missing",
     "Old drawings (DXF) behind a sheet to trace over; revision clouds round what changed since an issue",
@@ -163,8 +163,9 @@
         "0.11.6: drawing feel: the target named before a line joins it, recently placed symbols, Locate and Back (done)",
         "0.11.7: the symbol editor as a full tab with guides, typed sizes and lines that chain (done)",
         "0.11.8: speed and keyboard (done)",
-        "0.11.9: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
-        "0.11.10: recorded steps replayed, and design variants: a working copy compared and merged back"
+        "0.11.9: calm and clear: nothing opens or moves unless you ask, messages that come and go, a ribbon where every button says what it does (done)",
+        "0.11.10: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
+        "0.11.11: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]
     },
     {

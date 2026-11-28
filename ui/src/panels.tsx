@@ -179,11 +179,13 @@ export const Drawer = () => {
   const [h, resize] = useHeight("ds.drawer.h", 220);
   const badge = (k: string) => { if (k === "todo") { const n = todos()?.length ?? 0; return n ? ` (${n})` : ""; } if (k === "comments") { const n = (proj()?.comments ?? []).filter(c => !c.resolved).length; return n ? ` (${n})` : ""; } if (k !== "checks") return ""; const i = derived()?.issues ?? []; const e = i.filter(x => x.level === "error").length, w = i.filter(x => x.level === "warning").length; return e + w ? ` (${e + w})` : ""; };
   const tabs = createMemo((): [string, string][] => [["checks", "Checks"], ["todo", "To do"], ["comments", "Comments"], ...(listsInTab() ? [] : [["|", ""] as [string, string], ...LIST_TABS()]), ["|", ""], ["messages", "Messages"], ["log", "Log"]]);
-  const cur = () => (area() === "lists" && listsInTab() ? "" : panel());
+  const cur = () => { if (area() === "lists" && listsInTab()) return ""; return panel() || "checks"; };
+  // Nothing to report: the drawer takes one line, not its whole height (0.11.9).
+  const slim = () => cur() === "checks" && !(derived()?.issues.length ?? 0);
   const open = () => drawerOpen() && cur() !== "";
   const pick = (k: string) => { setPanel(k); if (BOTTOM_KEYS.includes(k)) setBottomOpen(true); else setListOpen(true); };
   return (
-    <section class="bottom drawer" classList={{ lists: area() === "lists" }} style={{ height: open() ? `${h()}px` : "30px" }}>
+    <section class="bottom drawer" classList={{ onlists: area() === "lists" }} style={{ height: open() ? (slim() ? "120px" : `${h()}px`) : "30px" }}>
       <Show when={open()}><div class="bhandle" onMouseDown={resize} /></Show>
       <TabRow tabs={tabs()} cur={cur()} open={open()} pick={pick} badge={badge}>
         <Show when={open() && area() === "lists"}><button class="bcollapse bdoc" title="Move the lists, all of them, to a tab of their own over the sheet (for working through them); the tab stays until you close it" onClick={() => openListsTab(listKey())}>⧉ Lists in a tab</button></Show>

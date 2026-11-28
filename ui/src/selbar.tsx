@@ -3,7 +3,7 @@
 // the selection (View › Quick bar, on by default) holds the common ones, so Rotate, Mirror, Reverse
 // flow or the datasheet are one click away without looking for them.
 import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
-import { sel, itemOf, lineOf, symOf, tool, act, activeDoc, backstage, setSide, setPanel, setListOpen, dialogs, quickBar } from "./store";
+import { sel, itemOf, lineOf, symOf, tool, act, activeDoc, backstage, setSide, setPanel, setListOpen, dialogs, quickBar, byClick, ribbonPeek, ribbonFolded } from "./store";
 import { C } from "./cmds";
 import { Icon } from "./ui";
 import { openDatasheet } from "./datasheet";
@@ -65,7 +65,9 @@ export const QuickBar = () => {
   let raf = 0, el: HTMLDivElement | undefined;
   const md = (e: PointerEvent) => { if (!(e.target as HTMLElement).closest(".qbar")) setDown(true); };
   const mu = () => setDown(false);
-  const show = () => quickBar() && tool().k === "select" && !down() && !activeDoc() && !backstage() && !dialogs().length && sel().length > 0 && sel().length <= 40;
+  // A release that never arrived (a window or a tab took it) must not hide the bar for good.
+  const mv = (e: PointerEvent) => { if (down() && e.buttons === 0) setDown(false); };
+  const show = () => quickBar() && byClick() && !(ribbonFolded() && ribbonPeek()) && tool().k === "select" && !down() && !activeDoc() && !backstage() && !dialogs().length && sel().length > 0 && sel().length <= 40;
   const place = () => {
     raf = requestAnimationFrame(place);
     if (!show()) { if (at()) setAt(null); return; }
@@ -79,8 +81,8 @@ export const QuickBar = () => {
     const x = Math.min(Math.max((l + r) / 2 - w / 2, canvas.left + 4), canvas.right - w - 4);
     const cur = at(); if (!cur || Math.abs(cur.x - x) > 0.5 || Math.abs(cur.y - y) > 0.5) setAt({ x, y });
   };
-  onMount(() => { document.addEventListener("pointerdown", md, true); document.addEventListener("pointerup", mu, true); raf = requestAnimationFrame(place); });
-  onCleanup(() => { document.removeEventListener("pointerdown", md, true); document.removeEventListener("pointerup", mu, true); cancelAnimationFrame(raf); });
+  onMount(() => { document.addEventListener("pointerdown", md, true); document.addEventListener("pointerup", mu, true); document.addEventListener("pointercancel", mu, true); document.addEventListener("pointermove", mv, true); window.addEventListener("blur", mu); raf = requestAnimationFrame(place); });
+  onCleanup(() => { document.removeEventListener("pointerdown", md, true); document.removeEventListener("pointerup", mu, true); document.removeEventListener("pointercancel", mu, true); document.removeEventListener("pointermove", mv, true); window.removeEventListener("blur", mu); cancelAnimationFrame(raf); });
   return (
     <Show when={at()}>{p => (
       <div class="qbar" ref={el} style={{ left: `${p().x}px`, top: `${p().y}px` }} onMouseDown={e => e.stopPropagation()}>

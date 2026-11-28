@@ -366,7 +366,13 @@ fn sheet(p: &Project, net: &Net, id: u32, us: bool) -> Result<Datasheet, String>
     let mut process = vec![];
     if let Some((lo, src)) = &source {
         let d = p.data_of(*lo);
+        // The line's own fields (size, schedule, class) only from a line: an instrument on a vessel
+        // does not take the vessel's dimensions as a line size (0.11.9).
+        let from_line = p.obj(*lo).is_some_and(|x| x.class == crate::model::LINE_CLASS);
         for (k, label, q) in [("service", "Fluid / service", ""), ("fluid", "Fluid code", ""), ("phase", "Phase", ""), ("flow", "Flow, normal", "flow"), ("mflow", "Mass flow, normal", "mflow"), ("density", "Density", "density"), ("viscosity", "Viscosity", "visc"), ("oper_p", "Operating pressure", "press"), ("oper_t", "Operating temperature", "temp"), ("design_p", "Design pressure", "press"), ("design_t", "Design temperature", "temp"), ("size", "Line size (NPS)", ""), ("sched", "Schedule", ""), ("class", "Pipe class", "")] {
+            if !from_line && ["size", "sched", "class"].contains(&k) {
+                continue;
+            }
             let (v, u) = show(d.get(k), q, us);
             if !v.is_empty() {
                 process.push(derived(label, v, u, src));
@@ -634,6 +640,16 @@ pub fn xlsx(p: &Project) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_instrument_on_a_vessel_has_no_line_size() {
+        // LIC-101 takes V-101's conditions; the vessel's size is not a line size.
+        let p = crate::examples::get("pump").unwrap();
+        let o = p.objects.iter().find(|o| o.tag == "LIC-101").unwrap();
+        let d = build(&p, o.id).unwrap();
+        let pc = d.sections.iter().find(|s| s.title == "Process conditions").unwrap();
+        assert!(pc.rows.iter().any(|r| r.label == "Design pressure") && !pc.rows.iter().any(|r| r.label == "Line size (NPS)"), "{:?}", pc.rows);
+    }
 
     #[test]
     fn instrument_datasheets_read_their_line() {

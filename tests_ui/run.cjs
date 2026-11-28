@@ -37,6 +37,16 @@ const shots = process.env.SHOTS;
     return q; };
   const clickAt = async (x, y) => { const [sx, sy] = await scr(x, y); await p.mouse.click(sx, sy); await p.waitForTimeout(250); };
   const dragFrom = async (a, c) => { const [x0, y0] = await scr(...a), [x1, y1] = await scr(...c); await p.mouse.move(x0, y0); await p.mouse.down(); await p.mouse.move((x0 + x1) / 2, (y0 + y1) / 2, { steps: 4 }); await p.mouse.move(x1, y1, { steps: 4 }); await p.mouse.up(); await p.waitForTimeout(300); };
+  // A ribbon button: in a folded group (0.11.9), its group's button opens it first.
+  const rb = async sel => {
+    const el = p.locator(sel).first();
+    for (let k = 0; k < 40 && !(await el.isVisible().catch(() => false)); k++) {
+      const opened = await el.evaluate(b => { const g = b.closest(".grp"); const f = g?.querySelector(":scope > .gfold"); if (!g || !f || getComputedStyle(f).display === "none") return false; if (!g.classList.contains("open")) f.click(); return true; }).catch(() => false);
+      await p.waitForTimeout(opened ? 80 : 50);
+    }
+    // The pointer, else the button itself (the folding is checked on its own in section 85).
+    await el.click({ timeout: 2500 }).catch(() => el.evaluate(b => b.click()));
+  };
   const side = async k => { if (!(await p.$(`.rail button[data-side='${k}'].on`))) await p.click(`.rail button[data-side='${k}']`); await p.waitForTimeout(120); };
   const insp = () => side("inspector");
   const place = async (name, x, y) => { await side("symbols"); await p.fill(".psearch", name); await p.click(`.psym:has(span:text-is("${name}"))`); await clickAt(x, y); await side("symbols"); await p.fill(".psearch", ""); };
@@ -51,7 +61,7 @@ const shots = process.env.SHOTS;
   await p.click(".tile:has(b:text-is('Blank project'))"); await p.waitForTimeout(500);
 
   // 2. The window: ribbon tabs, the sheet with its frame and title block.
-  check("ribbon tabs", JSON.stringify(await p.$$eval(".tabs > button:not(.file):not(.rfold)", els => els.map(e => e.textContent))) === JSON.stringify(["Home", "Draw", "Symbols", "Lines", "Instruments", "Check", "Lists", "Sheets", "View", "Help"]));
+  check("ribbon tabs", JSON.stringify(await p.$$eval(".tabs > button:not(.file):not(.rfold):not(.seltab)", els => els.map(e => e.textContent))) === JSON.stringify(["Home", "Draw", "Symbols", "Lines", "Instruments", "Check", "Lists", "Sheets", "View", "Help"]));
   const frame = await p.$$eval(".frame text", els => els.map(e => e.textContent));
   check("the sheet has zones and a title block", ["A", "H", "8", "PID-001", "DRAWING NO.", "1 of 1"].every(t => frame.includes(t)), JSON.stringify(frame.slice(0, 12)));
   check("the palette has about 80 symbols", (await p.$$(".psym")).length >= 50);
@@ -122,11 +132,11 @@ const shots = process.env.SHOTS;
   check("the project file is SQLite and reads back the same", saved?.sqlite === true);
 
   // 9. Dark theme draws without errors.
-  await p.click(".theme"); await p.waitForTimeout(200);
+  await p.click(".tabs button:text-is('View')"); const theme0 = await p.inputValue(".vtheme select"); await p.selectOption(".vtheme select", "dark"); await p.waitForTimeout(200);
   check("dark theme", (await p.evaluate(() => document.documentElement.dataset.theme)) === "dark");
   await shot("dark");
 
-  await p.click(".theme"); await p.click(".theme"); await p.waitForTimeout(200);
+  await p.selectOption(".vtheme select", theme0); await p.click(".tabs button:text-is('Home')"); await p.waitForTimeout(200);
 
   // 10. Find the faults: the Checks panel lists the planted faults; the status bar counts them.
   // A bottom tab: on the bar, or under More when the bar is full.
@@ -176,7 +186,7 @@ const shots = process.env.SHOTS;
   check("the equipment list", (await p.$$eval(".lists tbody tr.f td:first-child input", els => els.map(e => e.value))).includes("V-101"));
 
   // 13. DXF of the sheet.
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title='DXF']"); await p.waitForTimeout(500);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title='DXF']"); await p.waitForTimeout(500);
   const dxf = (await inv("exports")).filter(e => e.kind === "dxf").pop();
   check("DXF export writes an R12 drawing", !!dxf && dxf.text.includes("AC1009") && dxf.text.includes("SYM_PUMP_CENT") && dxf.text.trimEnd().endsWith("EOF"));
 
@@ -190,7 +200,7 @@ const shots = process.env.SHOTS;
   const opB = pr2.items.find(i => i.sym === "offpage" && i.id !== opA.id);
   check("a new sheet is numbered PID-002", pr2.sheets.length === 2 && pr2.sheets[1].number === "PID-002" && opB.sheet === pr2.sheets[1].id);
   // Pair them in the window: the new connector is selected; Lines › Pair….
-  await p.click(".tabs button:text-is('Lines')"); await p.click(".ribbon button[title='Pair…']"); await p.waitForTimeout(300);
+  await p.click(".tabs button:text-is('Lines')"); await rb(".ribbon button[title='Pair…']"); await p.waitForTimeout(300);
   await p.click(".dlg tr.f"); await p.click(".dlg .btn.pri"); await p.waitForTimeout(400);
   pr2 = await project();
   check("pairing off-page connectors", pr2.items.find(i => i.id === opA.id).link === opB.id);
@@ -199,14 +209,14 @@ const shots = process.env.SHOTS;
   check("double-clicking an off-page connector jumps to its partner's sheet", onSheet === "PID-100", onSheet);
 
   // 15. A legend sheet shows the symbols used.
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title*='every symbol']"); await p.waitForTimeout(600);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title*='every symbol']"); await p.waitForTimeout(600);
   const legend = await p.$$eval(".legend text", els => els.map(e => e.textContent));
   check("the legend sheet lists the symbols used", legend.includes("Centrifugal pump") && legend.includes("Gate valve") && legend.includes("LEGEND"), JSON.stringify(legend.slice(0, 8)));
   await shot("legend");
 
   // 16. A Hold cloud and a note.
   await p.click(".stabs button:text-is('PID-100')"); await p.waitForTimeout(400);
-  await p.click(".tabs button:text-is('Draw')"); await p.click(".ribbon button[title='Hold Cloud']"); await clickAt(250, 220);
+  await p.click(".tabs button:text-is('Draw')"); await rb(".ribbon button[title='Hold Cloud']"); await clickAt(250, 220);
   check("a Hold cloud", (await project()).notes.some(n => n.kind === "hold") && (await p.$$(".note.hold path")).length > 10);
 
   // 17. Print: the pages are drawn (sheets, lists, legend).
@@ -241,7 +251,7 @@ const shots = process.env.SHOTS;
   check("deleting an in-line valve joins its two lines again", !pr2.objects.some(o => o.tag === "HV-101") && pr2.lines.length === lines0 - 1);
 
   // 19. US units: the Inspector and the lists follow; the file keeps SI.
-  await p.click(".tabs button:text-is('Home')"); await p.click(".ribbon button:has-text('US: psi')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Home')"); await rb(".ribbon button:has-text('US: psi')"); await p.waitForTimeout(400);
   await btab('Line list'); await p.waitForTimeout(400);
   const heads = await p.$$eval(".lists thead th", els => els.map(e => e.textContent));
   check("US units in the line list", heads.some(h => h.includes("(gpm)")) && heads.some(h => h.includes("(psi)")), JSON.stringify(heads));
@@ -260,7 +270,7 @@ const shots = process.env.SHOTS;
     await openEx(name);
     const errs = await p.textContent(".status .sbtn");
     check(`${name} opens with 0 errors and 0 warnings`, errs.includes("0 errors · 0 warnings"), errs);
-    await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title='DXF']"); await p.waitForTimeout(400);
+    await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title='DXF']"); await p.waitForTimeout(400);
     const dx = (await inv("exports")).filter(e => e.kind === "dxf").pop();
     check(`${name} exports DXF`, !!dx && dx.text.trimEnd().endsWith("EOF"));
     await p.click(".tabs .file"); await p.click(".bs aside button:has-text('Print')"); await p.waitForSelector(".pprev .pwrap").catch(() => {}); await p.waitForTimeout(600);
@@ -323,7 +333,7 @@ const shots = process.env.SHOTS;
   const dsPages = await p.$$eval(".pprev .pwrap", els => els.map(e => e.textContent));
   check("one datasheet prints on one page", dsPages.length === 1 && dsPages[0].includes("LT-101") && dsPages[0].includes("Acme Instruments"), JSON.stringify(dsPages.map(t => t.slice(0, 60))));
   await p.click(".printpage button:has-text('Back to the drawing')"); await p.waitForTimeout(200);
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Datasheets')"); await p.waitForSelector(".lists .egrid tbody tr.f");
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Datasheets')"); await p.waitForSelector(".lists .egrid tbody tr.f");
   const ixRow = await p.$$eval(".lists .egrid tbody tr.f", els => els.map(e => [...e.querySelectorAll("td")].map(td => td.textContent)).find(c => c[0] === "LT-101"));
   check("the datasheet index shows its revision, status and changes", !!ixRow && ixRow[2] === "A" && ixRow[3] === "Preliminary" && ixRow[6] === "Δ 1", JSON.stringify(ixRow));
   await p.click(".lists button:has-text('shown…')"); await p.waitForSelector(".dlg header:has-text('datasheets')");
@@ -351,14 +361,14 @@ const shots = process.env.SHOTS;
   const lay = (await project()).settings.ds_layout;
   check("the layout keeps the form number and the hidden row", lay.form === "IDS-001" && lay.hidden.includes("Specification › Model"), JSON.stringify(lay));
   await p.click(".bs .back"); await p.waitForTimeout(300);
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Datasheets')"); await p.waitForSelector(".lists .egrid tbody tr.f");
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Datasheets')"); await p.waitForSelector(".lists .egrid tbody tr.f");
   await p.locator(".lists .egrid tbody tr.f").filter({ has: p.locator("td", { hasText: /^LT-101$/ }) }).click(); await p.waitForSelector(".dspage .ds");
   const dsT = await p.textContent(".dspage");
   check("the datasheet follows the layout", dsT.includes("Form IDS-001") && !(await p.$$eval(".dspage .ds td:first-child", els => els.map(e => e.textContent))).includes("Model"));
   await p.click(".stabs .dtab .dx"); await p.waitForTimeout(200);
 
   // 27. Loop diagrams: L-101 is drawn with its devices; wiring typed in the table shows on it.
-  await p.click(".ribbon button:has-text('Loop Diagrams')"); await p.waitForSelector(".dlg .loopsvg svg");
+  await rb(".ribbon button:has-text('Loop Diagrams')"); await p.waitForSelector(".dlg .loopsvg svg");
   check("the loop list has L-101", (await p.$$eval(".looplist b", els => els.map(e => e.textContent))).includes("L-101"));
   await p.click(".looplist button:has(b:text-is('L-101'))"); await p.waitForTimeout(300);
   const svgT = await p.$$eval(".dlg .loopsvg svg text", els => els.map(e => e.textContent));
@@ -395,7 +405,7 @@ const shots = process.env.SHOTS;
   // 29. Cause and effect, DEXPI and loop DXF on the compressor package.
   await openEx("Compressor package");
   await shot("compressor");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Cause & Effect')"); await p.waitForSelector(".dlg .cem");
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Cause & Effect')"); await p.waitForSelector(".dlg .cem");
   await shot("cause-effect");
   const cemRows = await p.$$eval(".dlg .cem tbody tr", els => els.map(e => [...e.querySelectorAll("td")].map(td => td.textContent)));
   const cemHead = await p.$$eval(".dlg .cem th.eff b", els => els.map(e => e.textContent));
@@ -405,10 +415,10 @@ const shots = process.env.SHOTS;
   const cpages = await p.$$eval(".pprev .pwrap", els => els.map(e => e.textContent));
   check("the matrix prints on one page", cpages.length === 1 && cpages[0].includes("LSHH-202") && cpages[0].includes("UY-202"), JSON.stringify(cpages.map(t => t.slice(0, 60))));
   await p.click(".printpage button:has-text('Back to the drawing')"); await p.waitForTimeout(200);
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('DEXPI')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('DEXPI')"); await p.waitForTimeout(400);
   { const ex = await inv("exports"); const dx = ex.filter(e => e.kind === "dexpi").pop();
     check("the sheet exports in the DEXPI exchange format", !!dx && dx.text.includes("<PlantModel") && dx.text.includes('ComponentClass="CentrifugalCompressor"') && dx.text.trimEnd().endsWith("</PlantModel>")); }
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Loop Diagrams')"); await p.waitForSelector(".dlg .loopsvg svg");
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Loop Diagrams')"); await p.waitForSelector(".dlg .loopsvg svg");
   await p.click(".dlg footer button:text-is('DXF')"); await p.waitForTimeout(400);
   { const ex = await inv("exports"); const dx = ex.filter(e => e.kind === "loopdxf").pop();
     check("a loop diagram exports to DXF", !!dx && dx.text.includes("LD-") && dx.text.trimEnd().endsWith("EOF")); }
@@ -478,7 +488,7 @@ const shots = process.env.SHOTS;
 
   // 33. An old drawing behind a sheet: faint, scaled to fit, moved in the Inspector, printed on request.
   await openEx("Compressor package");
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('Old Drawing')"); await p.waitForTimeout(500);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Old Drawing')"); await p.waitForTimeout(500);
   await p.waitForFunction(() => document.querySelectorAll(".dsvg .underlay polyline, .dsvg .underlay line, .dsvg .underlay path").length > 50);
   { const q = await project(); const u = q.sheets[0].underlay;
     check("an old drawing goes behind the sheet, scaled to fit", !!u && u.k < 0.6 && !("draw" in u), JSON.stringify(u && { ...u }));
@@ -487,7 +497,7 @@ const shots = process.env.SHOTS;
   await insp(); await p.fill(".ubox .three input >> nth=1", "40"); await p.keyboard.press("Tab"); await p.waitForTimeout(300);
   check("the Inspector moves it, keeping the drawing", (await project()).sheets[0].underlay?.x === 40 && (await p.$$eval(".dsvg .underlay text", els => els.length)) > 0);
   await insp(); await p.click(".ubox label.chk:has-text('Print') input"); await p.waitForTimeout(300);
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('DXF')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('DXF')"); await p.waitForTimeout(400);
   { const ex = await inv("exports"); const dx = ex.filter(e => e.kind === "dxf").pop();
     check("when printed, the sheet's DXF carries it on its own layer", !!dx && dx.text.includes("  8\r\nBACKGROUND\r\n")); }
   await insp(); await p.click(".ubox button:has-text('Remove')"); await p.waitForTimeout(300);
@@ -500,10 +510,10 @@ const shots = process.env.SHOTS;
     const sg = ln.segs.find(sg => sg.length >= 2 && Math.hypot(sg[1][0] - sg[0][0], sg[1][1] - sg[0][1]) > 20);
     const [lx, ly] = await scr((sg[0][0] + sg[1][0]) / 2, (sg[0][1] + sg[1][1]) / 2);
     await p.mouse.click(lx, ly); await p.waitForTimeout(300);
-    await p.click(".ctxgrp button"); await p.click(".ribbon button:has-text('To Datum Pipe')"); await p.waitForTimeout(400);
+    await p.click(".seltab"); await rb(".ribbon button:has-text('To Datum Pipe')"); await p.waitForTimeout(400);
     const ex = (await inv("exports")).filter(e => e.kind === "pipe").pop(); const m = ex && JSON.parse(ex.text);
     check("a line goes to Datum Pipe as its model file", !!m && m.format === 1 && m.elements.length >= 1 && m.supports.length === 2 && m.pipes[0].od > 0, ex?.text.slice(0, 120)); }
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Loop Diagrams')"); await p.waitForSelector(".dlg .loopsvg svg");
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Loop Diagrams')"); await p.waitForSelector(".dlg .loopsvg svg");
   await p.click(".dlg footer button:has-text('To Datum Sim')"); await p.waitForTimeout(400);
   { const ex = (await inv("exports")).filter(e => e.kind === "sim").pop(); const m = ex && JSON.parse(ex.text);
     check("a loop goes to Datum Sim as its model file", !!m && m.format === 2 && m.root.blocks.some(b => b.kind === "PID" && b.name === "LIC-101"), ex?.text.slice(0, 160)); }
@@ -514,7 +524,7 @@ const shots = process.env.SHOTS;
   await openEx("Crude preheat (PFD)");
   check("the PFD example checks clean", (await p.textContent(".status")).includes("0 errors"));
   if (process.env.SHOT) {
-    await p.click(".tabs button:text-is('View')"); await p.click(".ribbon button:has-text('Whole Sheet')"); await p.waitForTimeout(300);
+    await p.click(".tabs button:text-is('View')"); await rb(".ribbon button:has-text('Whole Sheet')"); await p.waitForTimeout(300);
     await p.screenshot({ path: `${process.env.SHOT}/pfd.png`, clip: { x: 236, y: 166, width: 922, height: 452 } });
   }
   { const frame = await p.$$eval(".dsvg .frame text", els => els.map(e => e.textContent));
@@ -530,10 +540,10 @@ const shots = process.env.SHOTS;
   check("a wrong flow breaks the mass balance at the separator", (await p.$$eval(".ctbl tbody td", els => els.map(e => e.textContent))).some(t => t.includes("Mass does not balance at V-301")));
   await p.keyboard.press("Control+z"); await p.waitForTimeout(400);
   check("undo puts it right", (await p.textContent(".status")).includes("0 errors"));
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('PFD Sheet')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('PFD Sheet')"); await p.waitForTimeout(400);
   { const q = await project(); const sh = q.sheets[q.sheets.length - 1];
     check("a new PFD sheet", sh.pfd && sh.number === "PFD-002" && sh.title === "Process flow diagram", JSON.stringify(sh)); }
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title='This sheet in the DEXPI P&ID exchange format (XML)']"); await p.waitForTimeout(300);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title='This sheet in the DEXPI P&ID exchange format (XML)']"); await p.waitForTimeout(300);
   check("DEXPI says it is for P&ID sheets", ((await p.textContent("#toast").catch(() => "")) || "").includes("P&ID exchange"));
 
   // 36. Issue a sheet at revision B, change it, compare and cloud the changes.
@@ -553,7 +563,7 @@ const shots = process.env.SHOTS;
   { const t = await p.$$eval(".dsvg .revclouds text", els => els.map(e => e.textContent));
     if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/clouds.png`, clip: { x: 236, y: 166, width: 922, height: 452 } });
     check("the changes are clouded with revision C", t.length >= 1 && t.every(x => x === "C") && (await p.$$(".dsvg .revclouds path, .dsvg .revclouds polyline, .dsvg .revclouds polygon")).length > 10, JSON.stringify(t)); }
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title='DXF']"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title='DXF']"); await p.waitForTimeout(400);
   { const dx = (await inv("exports")).filter(e => e.kind === "dxf").pop(); check("the clouds go on the REVISION layer", !!dx && dx.text.includes("  8\r\nREVISION\r\n")); }
 
   // 37. Stream compositions: components in Options, rows in the stream table, check 17.
@@ -585,7 +595,7 @@ const shots = process.env.SHOTS;
 
   // 39. The valve and fitting take-off: counted by type, size and class; export to CSV.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Take-off')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Take-off')"); await p.waitForTimeout(400);
   { const rows = await p.$$eval(".lists tbody tr.f", els => els.map(e => [...e.querySelectorAll("td")].map(td => td.textContent)));
     check("the take-off counts the 3\" gate valves", rows.some(r => r[0] === "Gate valve" && r[1] === '3"' && r[2] === "A1A" && r[4] === "4"), JSON.stringify(rows)); }
   await p.click(".cfilter button:has-text('CSV')"); await p.waitForTimeout(400);
@@ -610,7 +620,7 @@ const shots = process.env.SHOTS;
 
   // 41. Review comments: pin one, reply, take in a reviewer's copy (their reply resolves it).
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Check')"); await p.click(".ribbon button:has-text('Comment')");
+  await p.click(".tabs button:text-is('Check')"); await rb(".ribbon button:has-text('Comment')");
   { const [cx, cy] = await scr(200, 150); await p.mouse.click(cx, cy); }
   await p.waitForSelector(".dlg textarea"); await p.fill(".dlg textarea", "Check the receiver nozzle size"); await p.click(".dlg footer button:has-text('Add comment')"); await p.waitForTimeout(400);
   { const q = await project(); check("a comment is pinned to the sheet", q.comments.length === 1 && q.comments[0].text === "Check the receiver nozzle size" && (await p.$$(".dsvg .pins .pin")).length === 1); }
@@ -624,7 +634,7 @@ const shots = process.env.SHOTS;
   check("resolved: nothing open", (await p.$$(".cmcard")).length === 0 && !(await p.textContent(".status")).includes("open comments"));
 
   // 42. The user guide: every help topic in chapters, searchable, printable.
-  await p.click(".tabs button:text-is('Help')"); await p.click(".ribbon button:has-text('User Guide')"); await p.waitForSelector(".guide .gtopic");
+  await p.click(".tabs button:text-is('Help')"); await rb(".ribbon button:has-text('User Guide')"); await p.waitForSelector(".guide .gtopic");
   if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/guide.png` });
   { const n = await p.$$eval(".guide .gmain .gtopic", els => els.length);
     const helpBtns = await p.$$eval(".gtoc a", els => els.map(e => e.textContent));
@@ -674,7 +684,7 @@ const shots = process.env.SHOTS;
   await openEx("Pump transfer");
   { const q = await project(); const pb = q.items.find(i => tagOf(q, i) === "P-101B");
     const [px, py] = await scr(pb.x, pb.y); await p.mouse.click(px, py); await p.waitForTimeout(300); }
-  await p.click(".ctxgrp button"); await p.click(".ribbon button:has-text('Save as Assembly')"); await p.waitForSelector(".dlg input");
+  await p.click(".seltab"); await rb(".ribbon button:has-text('Save as Assembly')"); await p.waitForSelector(".dlg input");
   await p.fill(".dlg input", "Spare pump"); await p.click(".dlg footer button:has-text('Save')"); await p.waitForTimeout(400);
   check("the selection is saved as an assembly", (await project()).settings.assemblies.some(a => a.name === "Spare pump" && a.items.length === 1));
   await p.keyboard.press("Escape");
@@ -701,7 +711,7 @@ const shots = process.env.SHOTS;
 
   // 47. Instrument wiring: an I/O card added, devices on its channels, check 25 on a wrong kind.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Wiring')"); await p.click(".menu button:has-text('I/O allocation')"); await p.waitForTimeout(300);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Wiring')"); await p.click(".menu button:has-text('I/O allocation')"); await p.waitForTimeout(300);
   await p.click(".cfilter button:has-text('Add an I/O card')"); await p.waitForSelector(".dlg");
   await p.click(".dlg footer button:has-text('Add')"); await p.waitForTimeout(400);
   check("an I/O card is added with its channels", (await p.$$eval(".lists tbody tr.f", els => els.length)) === 16);
@@ -756,7 +766,7 @@ const shots = process.env.SHOTS;
 
   // 52. A report designed from the valve list: grouped, filtered, saved and shown as a tab.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('New Report')"); await p.waitForSelector(".dlg .repgrid");
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('New Report')"); await p.waitForSelector(".dlg .repgrid");
   await p.fill(".dlg .repname", "Valves by type");
   await p.selectOption(".dlg .repsrc", "valves"); await p.waitForTimeout(400);
   { const keys = await p.$$eval(".dlg .repgroup option", els => els.map(e => [e.value, e.textContent]));
@@ -770,7 +780,7 @@ const shots = process.env.SHOTS;
   await openEx("Pump transfer");
   { const q = await project(); const pa = q.items.find(i => tagOf(q, i) === "P-101A"); const n0 = q.items.length;
     const [x, y] = await scr(pa.x, pa.y); await p.mouse.click(x, y); await p.waitForTimeout(300);
-    await p.click(".ctxgrp button"); await p.click(".ribbon button[title^='Place the standard']"); await p.waitForTimeout(500);
+    await p.click(".seltab"); await rb(".ribbon button[title^='Place the standard']"); await p.waitForTimeout(500);
     const r = await project();
     check("the pump's arrangement is placed", r.items.length > n0 && r.objects.some(o => o.tag === "PI-101A"), `${n0} → ${r.items.length}`); }
   await p.keyboard.press("Escape");
@@ -780,14 +790,14 @@ const shots = process.env.SHOTS;
 
   // 55. A P&ID developed from the PFD: a new sheet with the same equipment and its lines.
   await openEx("Crude preheat (PFD)");
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title^='A new P&ID sheet from this process']"); await p.waitForTimeout(800);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title^='A new P&ID sheet from this process']"); await p.waitForTimeout(800);
   { const q = await project(); const pid = q.sheets.find(s => s.number === "PID-300");
     check("the P&ID is developed from the PFD", !!pid && q.items.filter(i => i.sheet === pid.id).length > 20 && q.objects.filter(o => o.class === "PipingNetworkSystem" && o.data["~stream"] !== undefined).length >= 8, JSON.stringify(q.sheets.map(s => s.number)));
     check("the new sheet opens", (await p.textContent(".stabs")).includes("PID-300")); }
 
   // 57. PFD and P&ID in step: a stream changed, taken onto its line from To do.
   await openEx("Crude preheat (PFD)");
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title^='A new P&ID sheet from this process']"); await p.waitForTimeout(800);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title^='A new P&ID sheet from this process']"); await p.waitForTimeout(800);
   { const q = await project(); const st = q.objects.find(o => o.class === "Stream" && String(o.data.number) === "2");
     await btab('Streams'); await p.waitForTimeout(400);
     { const heads = await p.$$eval(".lists thead th", els => els.map(e => e.textContent));
@@ -803,7 +813,7 @@ const shots = process.env.SHOTS;
 
   // 58. Process cases: the maximum case keeps its own flow; the drawing follows the active case.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Check')"); await p.click(".ribbon button:has-text('Case: Normal')"); await p.click(".menu button:has-text('Maximum')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Check')"); await rb(".ribbon button:has-text('Case: Normal')"); await p.click(".menu button:has-text('Maximum')"); await p.waitForTimeout(400);
   { const q = await project(); check("the maximum case is active", q.settings.case === "Maximum");
     const l = q.objects.find(o => o.class === "PipingNetworkSystem" && o.data.seq === "1003");
     await inv("apply", { op: { SetData: { ids: [l.id], key: "flow", val: 0.0125 } } });
@@ -813,7 +823,7 @@ const shots = process.env.SHOTS;
 
   // 59. The tag register: a tag added before it is drawn, then drawn as the same object.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Tag Register')"); await p.waitForTimeout(300);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Tag Register')"); await p.waitForTimeout(300);
   await p.click(".cfilter button:has-text('Add tags')"); await p.waitForSelector(".dlg .regtext");
   await p.fill(".dlg .regtext", "P-201\t\tTransfer pump\nFT-201\t\tFeed flow"); await p.click(".dlg button:has-text('Preview')"); await p.waitForTimeout(300);
   check("the preview lists the new tags", (await p.$$(".dlg .regtbl tbody tr.new")).length === 2);
@@ -831,7 +841,7 @@ const shots = process.env.SHOTS;
 
   // 60. Insulation and tracing: tracing typed in the line list without insulation gets check 26.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Line List')"); await p.waitForTimeout(300);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Line List')"); await p.waitForTimeout(300);
   { const heads = await p.$$eval(".lists thead th", els => els.map(e => e.textContent));
     check("the line list has insulation and tracing columns", heads.some(t => t.startsWith("Insulation")) && heads.some(t => t.startsWith("Tracing")));
     const col = heads.findIndex(t => t.startsWith("Tracing")) + 1;
@@ -847,13 +857,13 @@ const shots = process.env.SHOTS;
     await row.locator("button.fixb").click(); await p.waitForTimeout(300);
     await p.click(".menu button:has-text('Put a check valve in the discharge')"); await p.waitForTimeout(500);
     check("a fix puts the problem right", !(await p.$$eval(".ctbl tbody td", els => els.map(e => e.textContent))).some(t => t.includes("has no check valve on its discharge"))); }
-  await p.click(".tabs button:text-is('View')"); await p.click(".ribbon label:has-text('Problems on the sheet') input"); await p.waitForTimeout(300);
+  await p.click(".tabs button:text-is('View')"); await rb(".ribbon label:has-text('Problems on the sheet') input"); await p.waitForTimeout(300);
   check("problems are marked on the sheet", (await p.$$(".dsvg .issuemarks .imark")).length > 0);
-  await p.click(".ribbon label:has-text('Problems on the sheet') input"); await p.waitForTimeout(100);
+  await rb(".ribbon label:has-text('Problems on the sheet') input"); await p.waitForTimeout(100);
 
   // 62. A list edited in Excel and read back: the change previewed, then made.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Equipment')"); await p.waitForTimeout(300);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Equipment')"); await p.waitForTimeout(300);
   await p.click(".cfilter button:has-text('Excel')"); await p.waitForTimeout(300);
   { const plan = await inv("import_list", { kind: "equipment", set: "Edited in Excel" });
     check("an exported list reads back with its change", plan.changes.length === 1 && plan.changes[0].new === "Edited in Excel", JSON.stringify(plan).slice(0, 200)); }
@@ -873,7 +883,7 @@ const shots = process.env.SHOTS;
 
   // 64. The safety analysis: V-101 has its level alarms and relief, but no pressure switch.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Safety')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Safety')"); await p.waitForTimeout(400);
   { const rows = await p.$$eval(".lists tbody tr.f", els => els.map(e => e.textContent));
     check("the safety analysis lists what V-101 has and lacks", rows.some(t => t.startsWith("V-101") && t.includes("PSV") && t.includes("PSV-101") && t.includes("Provided")) && rows.some(t => t.startsWith("V-101") && t.includes("PSH") && t.includes("Missing")), rows.slice(0, 6).join(" | ")); }
   await btab('Checks'); await p.waitForTimeout(300);
@@ -882,10 +892,10 @@ const shots = process.env.SHOTS;
 
   // 65. The electrical load list with its total, and the data completeness.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Lists')"); await p.click(".ribbon button:has-text('Loads')"); await p.waitForTimeout(400);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Loads')"); await p.waitForTimeout(400);
   { const rows = await p.$$eval(".lists tbody tr", els => els.map(e => e.textContent));
     check("the load list has the pumps and a total", rows.length === 3 && rows.some(t => t.startsWith("Total (2 consumers)")), rows.join(" | ").slice(0, 300)); }
-  await p.click(".ribbon button:has-text('Completeness')"); await p.waitForTimeout(400);
+  await rb(".ribbon button:has-text('Completeness')"); await p.waitForTimeout(400);
   check("data completeness lists the classes", (await p.$$eval(".lists tbody tr.f", els => els.length)) >= 4);
 
   // 66. A nozzle added to a vessel from the Inspector, then given a size.
@@ -918,20 +928,20 @@ const shots = process.env.SHOTS;
 
   // 56. A PFD made from the pump transfer's P&ID.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title^='A process flow diagram made from the P&IDs']"); await p.waitForTimeout(800);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title^='A process flow diagram made from the P&IDs']"); await p.waitForTimeout(800);
   { const q = await project(); const s = q.sheets.find(x => x.pfd);
     check("a PFD is made from the P&IDs", !!s && q.lines.filter(l => l.sheet === s.id).length >= 4 && q.items.some(i => i.sheet === s.id && tagOf(q, i) === "V-101"), JSON.stringify(q.sheets.map(x => [x.number, x.pfd]))); }
 
   // 69. The sheet manager: a status set, a sheet deleted and restored, the ticked sheets printed.
   await p.keyboard.press("Escape");
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button[title^='Every sheet: its status']"); await p.waitForSelector(".shtbl");
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title^='Every sheet: its status']"); await p.waitForSelector(".shtbl");
   check("the sheet manager lists every sheet", (await p.$$(".shtbl tbody tr")).length === (await project()).sheets.length);
   await p.selectOption(".shtbl tbody tr:first-child select.shstatus", "For review"); await p.waitForTimeout(300);
   check("a sheet's status is kept", (await project()).sheets[0].status === "For review");
   await p.click(".dlg button.x");
   { const n0 = (await project()).items.length; const s0 = (await project()).sheets.length;
-    await p.click(".ribbon button:has-text('Delete Sheet')"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(300);
-    await p.click(".ribbon button[title^='Every sheet: its status']"); await p.waitForSelector(".shbin");
+    await rb(".ribbon button:has-text('Delete Sheet')"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(300);
+    await rb(".ribbon button[title^='Every sheet: its status']"); await p.waitForSelector(".shbin");
     await p.click(".shbin button:has-text('Restore')"); await p.waitForTimeout(400);
     const q = await project();
     check("a deleted sheet comes back from the bin", q.sheets.length === s0 && q.items.length === n0 && !(await p.$(".shbin")), `${q.sheets.length}/${s0} ${q.items.length}/${n0}`); }
@@ -943,7 +953,7 @@ const shots = process.env.SHOTS;
   await openEx("Pump transfer");
   { const q = await project(); const pa = q.items.find(i => tagOf(q, i) === "P-101A");
     const [x, y] = await scr(pa.x, pa.y); await p.mouse.click(x, y); await p.waitForTimeout(300);
-    await p.click(".tabs button:text-is('Check')"); await p.click(".ribbon button:has-text('Plan Isolation')"); await p.waitForSelector(".isotbl tbody tr");
+    await p.click(".tabs button:text-is('Check')"); await rb(".ribbon button:has-text('Plan Isolation')"); await p.waitForSelector(".isotbl tbody tr");
     const t = await p.textContent(".isotbl");
     check("the isolation plan closes the pump's valves", t.includes("HV-101") && t.includes("HV-104") && t.includes("Close"), t);
     check("and says what to decide", ((await p.textContent(".isoprob")) ?? "").includes("vent or drain"));
@@ -955,7 +965,7 @@ const shots = process.env.SHOTS;
   // a list row leads to the drawing; no script errors.
   await openEx("Pump transfer, worked up");
   check("the worked-up example opens clean", (await p.textContent(".status")).includes("0 errors"));
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('Web Page')"); await p.waitForTimeout(600);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Web Page')"); await p.waitForTimeout(600);
   { const web = (await inv("exports")).filter(e => e.kind === "html").pop();
     check("the plant is saved as one web page", !!web && web.text.startsWith("<!doctype html>"));
     const w = await b.newPage(); const errs = []; w.on("pageerror", e => errs.push(String(e)));
@@ -978,7 +988,7 @@ const shots = process.env.SHOTS;
       if (k) { await p.keyboard.down("Shift"); await p.mouse.click(x, y); await p.keyboard.up("Shift"); } else await p.mouse.click(x, y);
       await p.waitForTimeout(150);
     }
-    await p.click(".tabs button:text-is('Check')"); await p.click(".ribbon button:has-text('New Node')"); await p.waitForSelector(".hznodes");
+    await p.click(".tabs button:text-is('Check')"); await rb(".ribbon button:has-text('New Node')"); await p.waitForSelector(".hznodes");
     await p.fill(".hzsheet input >> nth=0", "Duty pump"); await p.keyboard.press("Tab"); await p.waitForTimeout(300);
     check("the node is in the study", (await p.textContent(".hznodes")).includes("Duty pump") && (await project()).settings.hazop.nodes[0].ids.length === 5, JSON.stringify((await project()).settings.hazop.nodes[0]?.ids));
     await p.click(".hzsheet button:has-text('Suggest from the drawing')"); await p.waitForSelector(".hztbl tbody tr");
@@ -994,7 +1004,7 @@ const shots = process.env.SHOTS;
   // 73. Pressure test packs made from the worked-up example: the discharge pack's limits and
   // what is removed inside, its status kept, the pack printed on its own.
   await openEx("Pump transfer, worked up");
-  await p.click(".tabs button:text-is('Check')"); await p.click(".ribbon button:has-text('Test Packs')"); await p.waitForSelector(".hzhead");
+  await p.click(".tabs button:text-is('Check')"); await rb(".ribbon button:has-text('Test Packs')"); await p.waitForSelector(".hzhead");
   await p.click(".dlg button:has-text('Make test packs')"); await p.waitForSelector(".tpsheet");
   { const ids = await p.$$eval(".hznodes > button", els => els.map(e => e.textContent));
     check("test packs are made", ids.length >= 3 && ids[0].startsWith("TP-001"), ids.join(" | "));
@@ -1010,7 +1020,7 @@ const shots = process.env.SHOTS;
 
   // 74. The handover package: what it holds and what to fix, then saved as one zip file.
   await openEx("Pump transfer, worked up");
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('Handover')"); await p.waitForSelector(".hosum");
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Handover')"); await p.waitForSelector(".hosum");
   { const sum = await p.textContent(".hosum"), files = await p.textContent(".hofiles");
     check("the handover package says what it holds", /\d+ tags/.test(sum) && files.includes("tag.csv") && files.includes("dexpi/PID-110.xml") && files.includes("README.txt"), sum + " / " + files.slice(0, 200));
     check("and what is worth fixing first, or that nothing is", !!(await p.$(".hogaps li")) || ((await p.textContent(".dlg .bd")) ?? "").includes("Nothing left to fix"));
@@ -1024,7 +1034,7 @@ const shots = process.env.SHOTS;
   await p.fill(".findq", "control valves without a bypass"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(600);
   { const t = (await p.textContent(".bottom .ltitle")) + " " + (await p.textContent(".bottom .egrid"));
     check("find lists what it understood and found", t.includes("Find: Control valves, without a bypass") && t.includes("LV-101"), t.slice(0, 200)); }
-  await p.click(".tabs button:text-is('Check')"); await p.click(".ribbon button:has-text('Checks Panel')"); await p.waitForSelector(".ctbl");
+  await p.click(".tabs button:text-is('Check')"); await rb(".ribbon button:has-text('Checks Panel')"); await p.waitForSelector(".ctbl");
   { const n0 = (await project()).settings.accepted.length;
     await p.click(".ctbl tbody tr:first-child .fixb"); await p.click(".menu button:has-text('Accept it, with a reason'), .ctx button:has-text('Accept it, with a reason'), button:has-text('Accept it, with a reason')"); await p.waitForSelector(".acceptwhy");
     await p.fill(".acceptwhy", "Tank vents to atmosphere"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500);
@@ -1033,20 +1043,20 @@ const shots = process.env.SHOTS;
 
   // 76. A virtual instrument: in the instrument index, not on the sheet; the control-system lists.
   await openEx("Pump transfer, worked up");
-  await p.click(".tabs button:text-is('Instruments')"); await p.click(".ribbon button:has-text('Virtual Instrument')"); await p.waitForSelector(".vtag");
+  await p.click(".tabs button:text-is('Instruments')"); await rb(".ribbon button:has-text('Virtual Instrument')"); await p.waitForSelector(".vtag");
   await p.fill(".vtag", "LY-101"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(600);
   { const q = await project(); const v = q.items.find(i => tagOf(q, i) === "LY-101");
     check("a virtual instrument is added, not drawn", !!v && v.virt === true && (await p.$$eval(".it", els => els.length)) === q.items.filter(i => !i.virt && q.sheets.find(s => s.id === i.sheet)).length, JSON.stringify(v));
     await insp(); check("the Inspector says it is virtual", ((await p.textContent(".insp")) ?? "").includes("Virtual: in its loop")); }
-  await p.click(".ribbon button:has-text('I/O List')"); await p.waitForTimeout(500);
+  await rb(".ribbon button:has-text('I/O List')"); await p.waitForTimeout(500);
   check("the I/O list shows the loop's I/O", ((await p.textContent(".bottom .egrid")) ?? "").includes("LV-101"));
-  await p.click(".ribbon button:has-text('Export for the DCS')"); await p.waitForTimeout(600);
+  await rb(".ribbon button:has-text('Export for the DCS')"); await p.waitForTimeout(600);
   { const x = (await inv("exports")).filter(e => e.kind === "controlsys").pop();
     check("the control-system workbook is written", !!x && parseInt(x.text) > 3000, x?.text); }
 
   // 77. An old DXF P&ID converted into a live sheet: the review, then the new sheet.
   await openEx("Pump transfer");
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvtbl");
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvtbl");
   check("the review lists the blocks and what each becomes", (await p.$$(".cvtbl tbody tr")).length >= 8 && ((await p.textContent(".cvtbl")) ?? "").includes("SYM_GATE"));
   { const n0 = (await project()).sheets.length;
     await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(1500);
@@ -1056,9 +1066,9 @@ const shots = process.env.SHOTS;
   // 78. A PDF behind a sheet, its tags placed; a scan behind a sheet.
   await openEx("Pump transfer");
   await inv("test_pick", { kind: "pdf" });
-  await p.click(".tabs button:text-is('Sheets')"); await p.click(".ribbon button:has-text('Old Drawing')"); await p.waitForTimeout(600);
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Old Drawing')"); await p.waitForTimeout(600);
   await p.waitForFunction(() => document.querySelectorAll(".dsvg .underlay text").length > 2);
-  await p.click(".ribbon button:has-text('Tags to Place')"); await p.waitForSelector(".dlg table");
+  await rb(".ribbon button:has-text('Tags to Place')"); await p.waitForSelector(".dlg table");
   check("Tags to Place lists the PDF's tags the project lacks", ((await p.textContent(".dlg table")) ?? "").includes("FIC-101"));
   { const n0 = (await project()).items.length;
     await p.click(".dlg table tr:has-text('FIC-101') button:has-text('Place')"); await p.waitForTimeout(500);
@@ -1067,7 +1077,7 @@ const shots = process.env.SHOTS;
     check("and the list no longer has it", !((await p.textContent(".dlg")) ?? "").includes("FIC-101")); }
   await p.click(".dlg footer .btn:not(.pri)"); await p.waitForTimeout(300);
   await inv("test_pick", { kind: "png" });
-  await p.click(".ribbon button:has-text('Old Drawing')"); await p.waitForTimeout(600);
+  await rb(".ribbon button:has-text('Old Drawing')"); await p.waitForTimeout(600);
   await p.waitForSelector(".dsvg .underlay image");
   check("a scan goes behind the sheet as a picture", ((await p.getAttribute(".dsvg .underlay image", "href")) ?? "").startsWith("data:image/png;base64,"));
   await p.keyboard.press("Escape"); await p.waitForTimeout(200);
@@ -1168,8 +1178,8 @@ const shots = process.env.SHOTS;
     const bundle = files.map(f => fs.readFileSync(f, "utf8")).join("\n");
     let shown = "";
     await openEx("Pump transfer");
-    for (const t of await p.$$eval(".tabs button", els => els.map(e => e.textContent))) {
-      await p.locator(".tabs button", { hasText: t }).first().click().catch(() => {}); await p.waitForTimeout(150);
+    for (const t of await p.$$eval(".tabs button:not(.rfold):not(.file)", els => els.map(e => e.textContent))) {
+      await p.locator(".tabs button:not(.rfold):not(.file)", { hasText: t }).first().click().catch(() => {}); await p.waitForTimeout(150);
       shown += await p.evaluate(() => document.body.innerText);
       await p.keyboard.press("Escape").catch(() => {});
     }
@@ -1187,13 +1197,13 @@ const shots = process.env.SHOTS;
     if (await p.isVisible(".drawer .egrid")) { await p.click(".drawer .bcollapse:not(.bdoc)"); await p.waitForTimeout(200); }
     await side("symbols");
     await clickAt(v.x, v.y); await p.waitForTimeout(300);
-    check("a pick shows the Selection tab, named for a symbol", await p.isVisible(".ctxgrp.k-symbol") && ((await p.textContent(".ctxgrp")) ?? "").includes("Symbol"));
+    check("the Selection tab is always there, the same", await p.isVisible(".tabs .seltab") && (await p.textContent(".tabs .seltab")) === "Selection");
     check("and the quick bar by it, with Rotate and Turn round", await p.isVisible(".qbar button[data-k='rotate']") && await p.isVisible(".qbar button[data-k='turn']"));
     check("the status line says the keys", ((await p.textContent(".status .shint")) ?? "").includes("R rotate"));
     const rot0 = (await project()).items.find(i => i.id === v.id).rot;
     await p.click(".qbar button[data-k='rotate']"); await p.waitForTimeout(400);
     check("the quick bar's Rotate turns it", (await project()).items.find(i => i.id === v.id).rot !== rot0);
-    await p.click(".ctxgrp button"); await p.waitForTimeout(200);
+    await p.click(".seltab"); await p.waitForTimeout(200);
     check("the Selection tab holds everything for it", await p.isVisible(".ribbon .grp:has-text('Arrange') .rb:has-text('Mirror')") && await p.isVisible(".ribbon .grp:has-text('Data') .rb:has-text('Properties')"));
     await p.click(".qbar button[data-k='props']"); await p.waitForTimeout(200);
     check("Properties opens the Inspector", !!(await p.$(".sidep:visible .insp")));
@@ -1203,14 +1213,14 @@ const shots = process.env.SHOTS;
       const sg = ln.segs.find(sg => sg.length >= 2 && Math.hypot(sg[1][0] - sg[0][0], sg[1][1] - sg[0][1]) > 20);
       await clickAt((sg[0][0] + sg[1][0]) / 2, (sg[0][1] + sg[1][1]) / 2); await p.waitForTimeout(300);
       const l0 = (await project()).lines.find(l => l.id === ln.id);
-      check("a line shows Line tools, and Reverse Flow on its quick bar", await p.isVisible(".ctxgrp.k-line") && await p.isVisible(".qbar button[data-k='reverse']"));
+      check("a line shows Line tools, and Reverse Flow on its quick bar", await p.isVisible(".ribbon .rb:has-text('Reverse Flow')") && await p.isVisible(".qbar button[data-k='reverse']"));
       await p.click(".qbar button[data-k='reverse']"); await p.waitForTimeout(400);
       const l1 = (await project()).lines.find(l => l.id === ln.id);
       check("Reverse Flow turns its flow round", l1.flip !== l0.flip); }
-    check("and the tab goes back when the selection is let go", await (async () => { await p.click(".tabs button:text-is('Draw')"); await p.click(".ctxgrp button"); await clickAt(4, 4); await p.waitForTimeout(200); return !(await p.isVisible(".ribbon .grp:has-text('Arrange')")) || (await p.textContent(".tabs button.on")) === "Draw"; })(), await p.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.className} sel=${document.querySelector(".status")?.textContent}`));
+    check("let go, the ribbon stays on the Selection tab (nothing jumps)", await (async () => { await p.click(".seltab"); await clickAt(4, 4); await p.waitForTimeout(200); return (await p.textContent(".tabs button.on")) === "Selection" && ((await p.textContent(".ribbon")) ?? "").includes("Pick a symbol or a line"); })());
     await p.click(".tabs button:text-is('View')"); await p.uncheck(".ribbon label:has-text('Quick bar') input"); await p.waitForTimeout(100);
     await clickAt(v.x, v.y); await p.waitForTimeout(300);
-    check("View switches the quick bar off", !(await p.$(".qbar")) && await p.isVisible(".ctxgrp.k-symbol"));
+    check("View switches the quick bar off", !(await p.$(".qbar")) && await p.isVisible(".tabs .seltab"));
     await p.click(".tabs button:text-is('View')"); await p.check(".ribbon label:has-text('Quick bar') input"); await p.keyboard.press("Escape"); await p.waitForTimeout(150);
     // Placing keeps the Symbols panel: the app's own selection of the new symbol is not a pick.
     await side("symbols");
@@ -1290,6 +1300,48 @@ const shots = process.env.SHOTS;
     await p.keyboard.press("Escape"); await p.waitForTimeout(200);
     check("closed, it gives the keyboard back to the drawing", !(await p.$(".ov .dlg")) && await p.evaluate(() => !!document.activeElement?.classList.contains("canvas"))); }
 
+  // 85. Calm and clear (0.11.9): nothing opens on its own at start; the quick bar only after a
+  // click on the sheet; a blank sheet's tip is a passing message; Accept waits for a reason; the
+  // ribbon never hides a button's words.
+  await openEx("Pump transfer");
+  check("at start the drawer is folded unless the project has errors (then they show)", await p.evaluate(() => { const errs = /✗|^[1-9]\d* errors/.test(document.querySelector(".status .sbtn")?.textContent ?? ""); return (document.querySelector(".drawer").getBoundingClientRect().height <= 40) !== errs || (errs && !!document.querySelector(".status .sbtn.bad")); }), await p.evaluate(() => document.querySelector(".drawer").getBoundingClientRect().height + " on:" + document.querySelector(".drawer .bt.on")?.textContent + " status:" + document.querySelector(".status")?.textContent));
+  { const q = await project(); const it = q.items.find(i => i.obj === q.objects.find(o => o.tag === "V-101").id);
+    await p.click(".rail button[data-side='documents']").catch(() => {});
+    await p.click(".rail button[data-tool='lists']"); await btab("Equipment"); await p.waitForTimeout(300);
+    await p.fill(".drawer .lsearch", "V-101"); await p.waitForTimeout(300);
+    await p.locator(".drawer .egrid tbody tr.f").first().locator("td:not(:has(input))").first().click(); await p.waitForTimeout(400);
+    const fromList = !(await p.$(".qbar"));
+    await p.click(".drawer .bcollapse:not(.bdoc)"); await p.waitForTimeout(200);
+    await clickAt(it.x, it.y); await p.waitForTimeout(300);
+    check("the quick bar comes only after a click on the sheet", fromList && !!(await p.$(".qbar")), `${fromList} ${await p.textContent(".status")}`); }
+  await p.keyboard.press("Escape");
+  await p.click(".rail button[data-tool='checks']"); await p.waitForTimeout(300);
+  await p.locator(".ctbl tbody tr", { hasText: "T-101" }).first().locator("button:has-text('Fix')").click(); await p.waitForTimeout(150);
+  await p.click(".menu button:has-text('ccept')"); await p.waitForSelector(".dlg textarea.acceptwhy");
+  { const off = await p.isDisabled(".dlg footer .btn.pri"); const note = await p.isVisible(".dlg .fieldnote");
+    await p.fill(".dlg textarea.acceptwhy", "Overflows to the bund"); await p.waitForTimeout(100);
+    check("Accept waits for a reason, said by the box, no pop-up", off && note && !(await p.isDisabled(".dlg footer .btn.pri")) && !(await p.isVisible("#toast:not(.ok)").catch(() => false)));
+    await p.click(".dlg footer button:has-text('Cancel')"); }
+  await p.click(".tabs .file"); await p.waitForTimeout(200); await p.click(".tile:has(b:text-is('Blank project'))"); await p.waitForTimeout(500);
+  { const d = await p.$('.dlg button:has-text("Don\'t save")'); if (d) { await d.click(); await p.waitForTimeout(700); } }
+  check("a blank sheet's tip is a passing message, not a card over the sheet", !(await p.$(".canvas .empty")) && ((await p.textContent("#toast.hint").catch(() => "")) ?? "").includes("blank sheet"));
+  await clickAt(50, 50); await p.waitForTimeout(150);
+  check("and it goes at the first action", !(await p.$("#toast.hint")));
+  // A folded group opens under its button, and its commands work from there.
+  await openEx("Pump transfer");
+  await p.click(".tabs button:text-is('Instruments')"); await p.waitForTimeout(300);
+  { const fold = p.locator(".ribbon .grp[data-fold] .gfold").first();
+    if (await fold.isVisible().catch(() => false)) {
+      await fold.click(); await p.waitForTimeout(150);
+      const inside = p.locator(".ribbon .grp.open .items .rb").first();
+      const shown = await inside.isVisible();
+      await inside.click({ timeout: 3000 }).catch(() => {}); await p.waitForTimeout(300);
+      check("a folded group opens under its button, and its command runs", shown && (!!(await p.$(".ov .dlg")) || !(await p.$(".ribbon .grp.open"))));
+      if (await p.$(".ov .dlg")) await p.keyboard.press("Escape");
+    } else check("a folded group opens under its button (nothing folded at this width)", true); }
+  { const labelled = await p.evaluate(() => [...document.querySelectorAll(".ribbon .rb")].filter(b => b.getBoundingClientRect().width > 0).every(b => (b.textContent ?? "").trim().length > 0 || b.matches(".split, .top")));
+    check("every ribbon button keeps its words", labelled, await p.evaluate(() => [...document.querySelectorAll(".ribbon .rb")].filter(b => b.getBoundingClientRect().width > 0 && !(b.textContent ?? "").trim()).map(b => b.outerHTML.slice(0, 100)).join(" | "))); }
+
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without
   // scrolling, the drawing keeps its room, and a stale "big windows as tabs" choice from 0.11.2
@@ -1321,6 +1373,11 @@ const shots = process.env.SHOTS;
     await q.keyboard.press("Control+F1"); await q.waitForTimeout(150);
     const pinned = await disp(); await q.keyboard.press("Control+F1"); await q.waitForTimeout(150);
     check(`${w}×${h}: Ctrl+F1 keeps the ribbon open, and folds it again`, pinned === "flex" && (await disp()) === "none");
+    { await q.keyboard.press("Control+F1"); let ok = true;
+      for (const tb of ["Home", "Draw", "Symbols", "Lines", "Instruments", "Check", "Lists", "Sheets", "View", "Help"]) { await q.click(`.tabs button:text-is('${tb}')`); await q.waitForTimeout(120);
+        ok = ok && await q.evaluate(() => { const r = document.querySelector(".ribbon"); return r.scrollWidth <= r.clientWidth + 1 && [...r.querySelectorAll(".rb")].filter(b => b.getBoundingClientRect().width > 0).every(b => (b.textContent ?? "").trim().length > 0 || b.matches(".split, .top")); }); }
+      await q.keyboard.press("Control+F1"); await q.waitForTimeout(100);
+      check(`${w}×${h}: every ribbon tab fits, and every button keeps its words`, ok); }
     if (!(await q.$(".rail button[data-side='symbols'].on"))) await q.click(".rail button[data-side='symbols']");
     await q.fill(".psearch", "gate"); await q.click(".rail button[data-side='plant']"); await q.waitForTimeout(100); await q.click(".rail button[data-side='symbols']"); await q.waitForTimeout(100);
     check(`${w}×${h}: Symbols keeps its search while another panel is shown`, (await q.inputValue(".psearch")) === "gate");

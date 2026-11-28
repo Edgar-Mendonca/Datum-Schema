@@ -11,7 +11,7 @@ import "@fontsource/ibm-plex-mono/latin-500.css";
 import "@fontsource/ibm-plex-mono/latin-600.css";
 import "./styles.css";
 import { invoke, listen, Out, Options, Shown } from "./api";
-import { symOf, itemOf, lineOf, LISTS_TAB, listsTabKept, openListsTab, listKey, loads, setBottomOpen, toggleRibbon, ribbonPeek, setRibbonPeek, out, setOut, backstage, setBackstage, setOpts, opts, dialogs, toast, loadOut, setThemeRaw, applyTheme, sel, proj, sheet, setSheetId, refreshLibs, derived, tool, setTool, openMenu, hidden, docTabs, activeDoc, setActiveDoc, closeDoc, setPanel } from "./store";
+import { setDrawerOpen, symOf, itemOf, lineOf, LISTS_TAB, listsTabKept, openListsTab, listKey, loads, setBottomOpen, toggleRibbon, ribbonPeek, setRibbonPeek, out, setOut, backstage, setBackstage, setOpts, opts, dialogs, toast, loadOut, setThemeRaw, applyTheme, sel, proj, sheet, setSheetId, refreshLibs, derived, tool, setTool, openMenu, hidden, docTabs, activeDoc, setActiveDoc, closeDoc, setPanel } from "./store";
 import { C, setFit, setCentre, setCopy, setViewCentre } from "./cmds";
 import { TitleBar, Ribbon, palette } from "./ribbon";
 import { Backstage, update, checkUpdate } from "./backstage";
@@ -90,7 +90,7 @@ const App = () => {
   followSelection();
   // A project that opens with errors opens the Checks pane; notes and warnings alone leave it folded.
   let fresh = false;
-  createEffect(on(loads, () => { fresh = true; if (listsTabKept() && !docTabs().some(t => t.id === LISTS_TAB)) { openListsTab(listKey(), false); setActiveDoc(null); } }, { defer: true }));
+  createEffect(on(loads, () => { fresh = true; setDrawerOpen(false); if (listsTabKept() && !docTabs().some(t => t.id === LISTS_TAB)) { openListsTab(listKey(), false); setActiveDoc(null); } }, { defer: true }));
   createEffect(on(derived, d => { if (!fresh || !d) return; fresh = false; if (d.issues.some(x => x.level === "error")) { setPanel("checks"); setBottomOpen(true); } }));
   // Back on a sheet from a tab: the drawing measures its room again.
   createEffect(on(activeDoc, () => queueMicrotask(() => window.dispatchEvent(new Event("resize"))), { defer: true }));

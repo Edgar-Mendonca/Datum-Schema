@@ -39,7 +39,7 @@ export const Menu = () => {
 };
 
 export const Toast = () => (
-  <Show when={msg()}>{m => <div id="toast" classList={{ ok: m().ok }} onClick={() => setMsg(null)}>{m().text}</div>}</Show>
+  <Show when={msg()}>{m => <div id="toast" role="status" classList={{ ok: m().ok, hint: !!m().hint }} onClick={() => setMsg(null)}>{m().text}</div>}</Show>
 );
 
 /** The window function a dialog was opened with, and the tab it is shown in (if it was moved to one). */
@@ -48,11 +48,12 @@ export const InTab = createContext<string | null>(null);
 
 /** A modal dialog. `ok` returns false to keep it open. A wide one can be opened as a tab beside the
  *  sheets instead (its ⧉ button). */
-export const Dialog = (p: { title: string; wide?: boolean; children: JSX.Element; ok?: () => boolean | void | Promise<boolean | void>; okText?: string; extra?: JSX.Element; cancel?: string; help?: string }) => {
+export const Dialog = (p: { title: string; wide?: boolean; children: JSX.Element; ok?: () => boolean | void | Promise<boolean | void>; okOff?: () => string; okText?: string; extra?: JSX.Element; cancel?: string; help?: string }) => {
   const fn = useContext(DlgFn), tab = useContext(InTab);
   const close = () => (tab ? closeDoc(tab) : closeDialog());
   const toTab = () => { if (!fn) return; setDialogs(v => v.filter(x => x !== fn)); openDoc({ id: `win:${Date.now()}:${Math.random()}`, title: p.title, render: fn }); };
-  const done = async () => { if (!p.ok || (await p.ok()) !== false) close(); };
+  // okOff names what is missing (0.11.9): the button waits, greyed, and says so; no message pops up.
+  const done = async () => { if (p.okOff?.()) return; if (!p.ok || (await p.ok()) !== false) close(); };
   const key = (e: KeyboardEvent) => {
     if (e.key === "Escape" && !tab) { e.stopPropagation(); close(); }
     // A window keeps the keyboard (0.11.8): Tab and Shift+Tab go round its own fields.
@@ -74,7 +75,7 @@ export const Dialog = (p: { title: string; wide?: boolean; children: JSX.Element
     <div class="dlg" classList={{ wide: p.wide, intab: !!tab }} ref={el} onKeyDown={tab ? key : undefined} role={tab ? undefined : "dialog"} aria-modal={tab ? undefined : "true"} aria-labelledby={hid}>
       <header><span id={hid}>{p.title}</span>{p.help && <Help k={p.help} />}<span class="grow" /><Show when={!tab && p.wide && fn}><button class="totab" title="Open in a tab beside the sheets (full size)" onClick={toTab}>⧉</button></Show><button class="x" title={tab ? "Close this tab" : "Close"} onClick={close}>×</button></header>
       <div class="bd">{p.children}</div>
-      <footer>{p.extra}<span class="grow" />{p.ok && <button class="btn pri" onClick={done}>{p.okText ?? "OK"}</button>}<button class="btn" onClick={close}>{p.cancel ?? (p.ok ? "Cancel" : "Close")}</button></footer>
+      <footer>{p.extra}<span class="grow" />{p.ok && <button class="btn pri" onClick={done} disabled={!!p.okOff?.()} title={p.okOff?.() || undefined}>{p.okText ?? "OK"}</button>}<button class="btn" onClick={close}>{p.cancel ?? (p.ok ? "Cancel" : "Close")}</button></footer>
     </div>
   );
   const node = untrack(body);
