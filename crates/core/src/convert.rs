@@ -12,7 +12,7 @@ use crate::dxfin::{self, Ent, Tf};
 use crate::model::{End, Item, Kind, Line, Project, Sheet, Val, LINE_CLASS};
 use crate::symbols;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// One block of the drawing and the symbol it becomes.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -34,12 +34,16 @@ pub struct Scan {
     pub lines: usize,
     pub texts: usize,
     pub warnings: Vec<String>,
+    /// A PDF's pages, to choose from (empty for a DXF or DWG).
+    pub pages: Vec<crate::pdfin::PageInfo>,
 }
 
 /// What a conversion did.
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Report {
+    /// The first sheet made; `sheets` has them all (one a page of a PDF).
     pub sheet: u32,
+    pub sheets: Vec<u32>,
     pub symbols: usize,
     pub tagged: usize,
     pub left_out: Vec<(String, usize)>,
@@ -131,10 +135,36 @@ fn skip_layer(layer: &str) -> bool {
 
 /// Reads a drawing for the review: its blocks with the symbols suggested, its lines and texts.
 pub fn scan(text: &str) -> Result<Scan, String> {
-    let (mut d, mut warnings) = dxfin::load(text)?;
-    crate::recognise::recognise(&mut d);
+    // A PDF: every page (its symbols counted together), and each page's size, title block and picture.
+    let (drawings, pages, mut warnings) = match dxfin::pdf_bytes(text) {
+        Some(bytes) => {
+            let pages = crate::pdfin::pages(&bytes, true)?;
+            let mut ds = vec![];
+            let mut warnings = vec![];
+            for pg in &pages {
+                match crate::pdfin::read(&bytes, pg.n) {
+                    Ok((d, w)) => {
+                        ds.push(d);
+                        warnings.extend(w.into_iter().map(|x| format!("Page {}: {x}", pg.n + 1)));
+                    }
+                    Err(e) => warnings.push(format!("Page {}: {e}", pg.n + 1)),
+                }
+            }
+            if ds.is_empty() {
+                return Err(warnings.first().cloned().unwrap_or_else(|| "That PDF has no pages Datum Schema can read.".into()));
+            }
+            (ds, pages, warnings)
+        }
+        None => {
+            let (d, w) = dxfin::load(text)?;
+            (vec![d], vec![], w)
+        }
+    };
     let mut by: BTreeMap<String, (usize, String, String)> = BTreeMap::new();
     let (mut lines, mut texts) = (0, 0);
+    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+    for mut d in drawings {
+    crate::recognise::recognise(&mut d);
     for (k, e) in d.ents.iter().enumerate() {
         match e {
             Ent::Insert { name, attribs, .. } => {
@@ -149,15 +179,19 @@ pub fn scan(text: &str) -> Result<Scan, String> {
             _ => {}
         }
     }
+    for (k, v) in &d.skipped {
+        *skipped.entry(k.clone()).or_default() += v;
+    }
+    }
     let mut blocks: Vec<BlockUse> = by.into_iter().map(|(block, (count, desc, sample))| { let (sym, how) = choose(&block, &desc); BlockUse { block, count, sym, how, sample } }).collect();
     blocks.sort_by(|a, b| b.count.cmp(&a.count).then(a.block.cmp(&b.block)));
     if blocks.is_empty() {
         warnings.push("No symbols were found: neither blocks nor shapes Datum Schema knows (instrument bubbles, bow-tie valves, pumps). Put it behind a sheet (Sheets › Old Drawing) and trace over it; Tags to Place helps.".into());
     }
-    if !d.skipped.is_empty() {
-        warnings.push(format!("Not read: {}.", d.skipped.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", ")));
+    if !skipped.is_empty() {
+        warnings.push(format!("Not read: {}.", skipped.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", ")));
     }
-    Ok(Scan { blocks, lines, texts, warnings })
+    Ok(Scan { blocks, lines, texts, warnings, pages })
 }
 
 fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -174,55 +208,82 @@ fn to_seg(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, [f64; 2]) {
 }
 
 /// Joins pieces of one line cut by a gap (where a crossing line hops over): two ends close
-/// together, each pointing at the other.
+/// together, each pointing at the other. The ends are kept in a grid of `gap`-sized cells, so each
+/// end is compared only with the ends near it (0.11.10: a drawing of a few thousand pieces took
+/// minutes when every end was compared with every other, again after each join).
 fn join_gaps(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, gap: f64) -> usize {
+    let cell = gap.max(1e-3);
+    let key = |p: [f64; 2]| ((p[0] / cell).floor() as i64, (p[1] / cell).floor() as i64);
+    let unit = |v: [f64; 2]| { let n = v[0].hypot(v[1]).max(1e-9); [v[0] / n, v[1] / n] };
+    // Each entry: a chain and which end (true: its first point).
+    let mut grid: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
+    for (i, c) in chains.iter().enumerate() {
+        grid.entry(key(c.0[0])).or_default().push((i, true));
+        grid.entry(key(c.0[c.0.len() - 1])).or_default().push((i, false));
+    }
+    let mut alive = vec![true; chains.len()];
     let mut joined = 0;
-    'again: loop {
-        for i in 0..chains.len() {
-            for j in 0..chains.len() {
-                if i == j || chains[i].1 != chains[j].1 {
-                    continue;
-                }
-                let (a, b) = (&chains[i].0, &chains[j].0);
-                // The end of a, the start of b (each chain can be reversed).
-                for (ra, rb) in [(false, false), (false, true), (true, false), (true, true)] {
-                    let (ae, ap) = if ra { (a[0], a[1]) } else { (a[a.len() - 1], a[a.len() - 2]) };
-                    let (bs, bn) = if rb { (b[b.len() - 1], b[b.len() - 2]) } else { (b[0], b[1]) };
-                    let d = dist(ae, bs);
-                    if d > gap {
-                        continue;
-                    }
-                    let out = [ae[0] - ap[0], ae[1] - ap[1]];
-                    let into = [bn[0] - bs[0], bn[1] - bs[1]];
-                    let unit = |v: [f64; 2]| { let n = v[0].hypot(v[1]).max(1e-9); [v[0] / n, v[1] / n] };
-                    let (o, n) = (unit(out), unit(into));
-                    let across = if d > 1e-6 { unit([bs[0] - ae[0], bs[1] - ae[1]]) } else { o };
-                    if o[0] * n[0] + o[1] * n[1] > 0.98 && o[0] * across[0] + o[1] * across[1] > 0.98 {
-                        let mut a2 = chains[i].0.clone();
-                        if ra {
-                            a2.reverse();
+    let mut todo: Vec<usize> = (0..chains.len()).rev().collect();
+    while let Some(i) = todo.pop() {
+        if !alive[i] {
+            continue;
+        }
+        let mut found: Option<(usize, bool, bool, f64)> = None;
+        'ends: for ra in [false, true] {
+            let a = &chains[i].0;
+            let (ae, ap) = if ra { (a[0], a[1]) } else { (a[a.len() - 1], a[a.len() - 2]) };
+            let (cx, cy) = key(ae);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let Some(v) = grid.get(&(cx + dx, cy + dy)) else { continue };
+                    for &(j, first) in v {
+                        if j == i || !alive[j] || chains[j].1 != chains[i].1 {
+                            continue;
                         }
-                        let mut b2 = chains[j].0.clone();
-                        if rb {
-                            b2.reverse();
+                        let b = &chains[j].0;
+                        // The start of b (each chain can be reversed): its first point, or its last.
+                        let rb = !first;
+                        let (bs, bn) = if rb { (b[b.len() - 1], b[b.len() - 2]) } else { (b[0], b[1]) };
+                        if key(bs) != (cx + dx, cy + dy) {
+                            continue; // an entry left from before a join
                         }
-                        if d < 1e-6 {
-                            b2.remove(0);
+                        let d = dist(ae, bs);
+                        if d > gap {
+                            continue;
                         }
-                        a2.extend(b2);
-                        let k = chains[i].1;
-                        let (hi, lo) = (i.max(j), i.min(j));
-                        chains.remove(hi);
-                        chains.remove(lo);
-                        chains.push((a2, k));
-                        joined += 1;
-                        continue 'again;
+                        let (o, n) = (unit([ae[0] - ap[0], ae[1] - ap[1]]), unit([bn[0] - bs[0], bn[1] - bs[1]]));
+                        let across = if d > 1e-6 { unit([bs[0] - ae[0], bs[1] - ae[1]]) } else { o };
+                        if o[0] * n[0] + o[1] * n[1] > 0.98 && o[0] * across[0] + o[1] * across[1] > 0.98 {
+                            found = Some((j, ra, rb, d));
+                            break 'ends;
+                        }
                     }
                 }
             }
         }
-        break;
+        let Some((j, ra, rb, d)) = found else { continue };
+        let mut a2 = std::mem::take(&mut chains[i].0);
+        if ra {
+            a2.reverse();
+        }
+        let mut b2 = std::mem::take(&mut chains[j].0);
+        if rb {
+            b2.reverse();
+        }
+        if d < 1e-6 {
+            b2.remove(0);
+        }
+        a2.extend(b2);
+        alive[j] = false;
+        grid.entry(key(a2[0])).or_default().push((i, true));
+        grid.entry(key(a2[a2.len() - 1])).or_default().push((i, false));
+        chains[i].0 = a2;
+        joined += 1;
+        // The longer piece may join more.
+        todo.push(i);
     }
+    let mut k = 0;
+    chains.retain(|_| { k += 1; alive[k - 1] });
     joined
 }
 
@@ -247,14 +308,147 @@ fn simplify(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
 
 /// Converts a DXF drawing into a new sheet of the project, the blocks becoming the symbols `map`
 /// names (block → symbol key; "" or missing: left out).
-pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, String>, created: &mut Vec<u32>) -> Result<Report, String> {
-    let (mut d, mut notes) = dxfin::load(text)?;
+/// Asks a running conversion to stop between pages (the window's Cancel); nothing is converted.
+pub static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+type Progress = Box<dyn Fn(usize, usize) + Send>;
+static PROGRESS: std::sync::Mutex<Option<Progress>> = std::sync::Mutex::new(None);
+/// Tells `f` (page done, pages) as a conversion goes; `None` stops telling.
+pub fn on_progress(f: Option<Progress>) {
+    *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = f;
+}
+fn progress(done: usize, of: usize) {
+    if let Some(f) = PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        f(done, of);
+    }
+}
+thread_local! {
+    static LAST: std::cell::RefCell<Option<Report>> = const { std::cell::RefCell::new(None) };
+}
+/// What the last conversion on this thread did (the window shows it after applying the edit, so
+/// the drawing is converted once, not again for its report).
+pub fn last_report() -> Option<Report> {
+    LAST.with(|l| l.borrow_mut().take())
+}
+
+/// A PDF page being converted: its size (points), its title block, its picture.
+struct PdfPage {
+    w: f64,
+    h: f64,
+    tb: crate::pdfin::TitleBlock,
+    picture: String,
+}
+
+/// Converts an old drawing into new sheets: a DXF or DWG into one, a PDF's `pages` (from 0; none
+/// given: the first) each into one, its title block read for the sheet's number, revision and
+/// title, the page itself (logos, stamps and all) behind it.
+pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, String>, pages: Option<&[usize]>, created: &mut Vec<u32>) -> Result<Report, String> {
+    // A new project's one untouched sheet is not kept beside the converted ones.
+    let blank = (p.sheets.len() == 1 && p.items.is_empty() && p.lines.is_empty() && p.notes.is_empty() && p.objects.is_empty() && p.comments.is_empty())
+        .then(|| &p.sheets[0])
+        .filter(|s| s.underlay.is_none() && s.revs.is_empty())
+        .map(|s| s.id);
+    let rep = match dxfin::pdf_bytes(text) {
+        None => {
+            let (d, notes) = dxfin::load(text)?;
+            convert_one(p, d, notes, name, map, None, created)?
+        }
+        Some(bytes) => {
+            let list: Vec<usize> = pages.map(|v| v.to_vec()).unwrap_or_else(|| vec![0]);
+            if list.is_empty() {
+                return Err("Choose at least one page to convert.".into());
+            }
+            let n = crate::pdfin::page_count(&bytes)?;
+            if list.iter().any(|&pg| pg >= n) {
+                return Err(format!("That PDF has {n} pages."));
+            }
+            let stopped = || CANCEL.load(std::sync::atomic::Ordering::Relaxed);
+            // A page's picture: sharp enough to read small print; smaller if it would not fit in a project.
+            let picture_of = |pg: usize| -> Result<String, String> {
+                let mut picture = String::new();
+                for scale in [crate::pdfin::PICTURE_SCALE, 1.5, 1.0] {
+                    picture = crate::pdfin::picture_url(&bytes, pg, scale)?;
+                    if picture.len() + 8 < crate::model::MAX_UNDERLAY {
+                        break;
+                    }
+                }
+                Ok(picture)
+            };
+            // The pictures (most of the time) are drawn a few pages at once, one a core.
+            let at_once = std::thread::available_parallelism().map_or(1, |x| x.get()).clamp(1, 4);
+            let mut all = Report::default();
+            let mut k = 0;
+            for chunk in list.chunks(at_once) {
+                if stopped() {
+                    return Err("Stopped: nothing was converted.".into());
+                }
+                let pictures: Vec<Result<String, String>> = if chunk.len() == 1 {
+                    vec![picture_of(chunk[0])]
+                } else {
+                    let picture_of = &picture_of;
+                    std::thread::scope(|sc| {
+                        let hs: Vec<_> = chunk.iter().map(|&pg| sc.spawn(move || picture_of(pg))).collect();
+                        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("That PDF page could not be drawn.".into()))).collect()
+                    })
+                };
+                for (&pg, picture) in chunk.iter().zip(pictures) {
+                    progress(k, list.len());
+                    k += 1;
+                    if stopped() {
+                        return Err("Stopped: nothing was converted.".into());
+                    }
+                    let one = |e: String| if list.len() > 1 { format!("Page {}: {e}", pg + 1) } else { e };
+                    let picture = picture.map_err(one)?;
+                    let (d, notes) = crate::pdfin::read(&bytes, pg).map_err(one)?;
+                    let (w, h) = crate::pdfin::page_size(&bytes, pg)?;
+                    let tb = crate::pdfin::title_block(&d, w, h);
+                    let page_name = if n > 1 { format!("{}, page {}", name, pg + 1) } else { name.to_string() };
+                    let r = convert_one(p, d, notes, &page_name, map, Some(PdfPage { w, h, tb, picture }), created).map_err(one)?;
+                    if all.sheets.is_empty() {
+                        all.sheet = r.sheet;
+                    }
+                    all.sheets.push(r.sheet);
+                    all.symbols += r.symbols;
+                    all.tagged += r.tagged;
+                    all.lines += r.lines;
+                    all.joined_ends += r.joined_ends;
+                    all.open_ends += r.open_ends;
+                    all.split += r.split;
+                    all.line_numbers += r.line_numbers;
+                    for (b, c) in r.left_out {
+                        match all.left_out.iter_mut().find(|x| x.0 == b) {
+                            Some(x) => x.1 += c,
+                            None => all.left_out.push((b, c)),
+                        }
+                    }
+                    all.notes.extend(r.notes.into_iter().map(|x| if list.len() > 1 { format!("Page {}: {x}", pg + 1) } else { x }));
+                }
+            }
+            progress(list.len(), list.len());
+            all.left_out.sort_by_key(|x| std::cmp::Reverse(x.1));
+            all
+        }
+    };
+    if let Some(id) = blank.filter(|_| !rep.sheets.is_empty()) {
+        p.sheets.retain(|s| s.id != id);
+    }
+    LAST.with(|l| *l.borrow_mut() = Some(rep.clone()));
+    Ok(rep)
+}
+
+fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name: &str, map: &BTreeMap<String, String>, pdf: Option<PdfPage>, created: &mut Vec<u32>) -> Result<Report, String> {
     let mut prims = vec![];
     dxfin::flatten(&d, &d.ents, Tf::ID, &mut prims, 0);
-    let b = dxfin::bbox(&prims).ok_or("That drawing has nothing to convert.")?;
+    // A PDF page's placement is its whole page (in the drawing's millimetres, y down); a DXF's, what it draws.
+    let b = match &pdf {
+        Some(pg) => [0.0, -pg.h * d.mm, pg.w * d.mm, 0.0],
+        None => dxfin::bbox(&prims).ok_or("That drawing has nothing to convert.")?,
+    };
     let (w, h) = (b[2] - b[0], b[3] - b[1]);
-    // The smallest sheet it fits on, else A1 (scaled down).
-    let mut sheet = Sheet { number: next_number(p), title: format!("Converted from {}", crate::clip(name, 80)), rev: "A".into(), ..Sheet::default() };
+    // The smallest sheet it fits on, else A1 (scaled down); a PDF page's own title block names it.
+    let tb = pdf.as_ref().map(|x| x.tb.clone()).unwrap_or_default();
+    let number = if !tb.number.is_empty() && !p.sheets.iter().any(|s| s.number.eq_ignore_ascii_case(&tb.number)) { tb.number.clone() } else { next_number(p) };
+    let title = if tb.title.is_empty() { format!("Converted from {}", crate::clip(name, 80)) } else { tb.title.clone() };
+    let mut sheet = Sheet { number, title, rev: if tb.rev.is_empty() { "A".into() } else { tb.rev.clone() }, ..Sheet::default() };
     for size in ["A3", "A1"] {
         sheet.size = size.into();
         let (x0, y0, x1, y1) = crate::frame::inner(&sheet);
@@ -262,9 +456,25 @@ pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, S
             break;
         }
     }
-    // The old drawing behind it, and the same placement for what is converted.
-    let (u, w) = dxfin::underlay_from(&d, name, &sheet)?;
-    notes.extend(w);
+    // The old drawing behind it, and the same placement for what is converted: a PDF page as its
+    // picture (nothing of it lost), a DXF as its lines.
+    let u = match pdf {
+        Some(pg) => {
+            let (x0, y0, x1, y1) = crate::frame::inner(&sheet);
+            let k = ((x1 - x0) / w).min((y1 - y0) / h).min(1.0);
+            if k < 1.0 {
+                notes.push(format!("The page is larger than the sheet; it is shown at {}%.", crate::fmt_num((k * 1000.0).round() / 10.0)));
+            }
+            let draw = format!("{}{}\n{}", crate::model::IMAGE, pg.picture, crate::pdfin::words(&d, pg.h));
+            let rev = crate::model::Underlay::fingerprint(&draw);
+            crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: x0 + ((x1 - x0) - w * k) / 2.0, y: y0 + ((y1 - y0) - h * k) / 2.0, k, show: true, print: false, rev }
+        }
+        None => {
+            let (u, w) = dxfin::underlay_from(&d, name, &sheet)?;
+            notes.extend(w);
+            u
+        }
+    };
     let (k, ux, uy) = (u.k, u.x, u.y);
     // Symbols drawn as loose lines, recognised by their shape (after the underlay took them all).
     crate::recognise::recognise(&mut d);
@@ -274,7 +484,7 @@ pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, S
     exec_op(p, Op::AddSheet { sheet }, &mut out)?;
     let sid = out[0];
     created.extend(out);
-    let mut rep = Report { sheet: sid, ..Report::default() };
+    let mut rep = Report { sheet: sid, sheets: vec![sid], ..Report::default() };
 
     // Texts (for tags and line numbers), in sheet millimetres.
     let mut texts: Vec<([f64; 2], String, bool)> = d.ents.iter().filter_map(|e| match e { Ent::Text { p, s, .. } => Some((to(*p), s.trim().to_string(), false)), _ => None }).collect();
@@ -372,12 +582,24 @@ pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, S
         }
         ends.push(pair);
     }
-    // The lines, their corners kept as bend points.
+    // The lines, their corners kept as bend points. A process line with no end on a symbol starts a
+    // line number of its own, its sequence counted here (asking the project for the next free one
+    // for every line of a large drawing took seconds, 0.11.10).
     let mut ids: Vec<u32> = vec![];
+    let mut seqs = crate::tags::Seqs::new(p, sid);
     for ((pts, kind), [a, b2]) in chains.iter().zip(ends) {
         let bends = if pts.len() > 2 { pts[1..pts.len() - 1].to_vec() } else { vec![] };
+        let obj = if kind.process() && !matches!(a, End::Port { .. }) && !matches!(b2, End::Port { .. }) {
+            let o = p.new_obj(LINE_CLASS, "");
+            if let Some(ob) = p.obj_mut(o) {
+                ob.data.insert("seq".into(), Val::Text(seqs.next()));
+            }
+            o
+        } else {
+            0
+        };
         let mut o = vec![];
-        if exec_op(p, Op::AddLine { line: Line { sheet: sid, kind: *kind, a, b: b2, pts: bends, ..Line::default() } }, &mut o).is_ok() {
+        if exec_op(p, Op::AddLine { line: Line { sheet: sid, kind: *kind, a, b: b2, pts: bends, obj, ..Line::default() } }, &mut o).is_ok() {
             ids.push(o.first().copied().unwrap_or(0));
             created.extend(o);
         } else {
@@ -385,21 +607,40 @@ pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, S
         }
     }
     rep.lines = ids.iter().filter(|x| **x != 0).count();
-    // Free ends on another line: a branch.
-    for (ci, &id) in ids.iter().enumerate() {
-        let Some(l) = p.line(id).cloned() else { continue };
-        let mut nl = l.clone();
-        let mut changed = false;
-        for e in [&mut nl.a, &mut nl.b] {
-            let End::Free { x, y } = *e else { continue };
-            let hit = chains.iter().enumerate().filter(|(cj, _)| *cj != ci && ids[*cj] != 0).find_map(|(cj, c)| c.0.windows(2).find_map(|s| { let (dd, q) = to_seg([x, y], s[0], s[1]); (dd < 1.5).then_some((ids[cj], q)) }));
-            if let Some((other, q)) = hit {
-                *e = End::Line { line: other, x: q[0], y: q[1] };
-                changed = true;
+    // Free ends on another line: a branch (the segments in a grid of 4 mm cells, 0.11.10).
+    let mut segs: HashMap<(i64, i64), Vec<(usize, usize)>> = HashMap::new();
+    for (cj, c) in chains.iter().enumerate() {
+        for (k, w) in c.0.windows(2).enumerate() {
+            let (x0, x1) = ((w[0][0].min(w[1][0]) - 1.5) / 4.0, (w[0][0].max(w[1][0]) + 1.5) / 4.0);
+            let (y0, y1) = ((w[0][1].min(w[1][1]) - 1.5) / 4.0, (w[0][1].max(w[1][1]) + 1.5) / 4.0);
+            if (x1 - x0) * (y1 - y0) > 40_000.0 {
+                continue; // a segment longer than the sheet: not a pipe
+            }
+            for gx in x0.floor() as i64..=x1.floor() as i64 {
+                for gy in y0.floor() as i64..=y1.floor() as i64 {
+                    segs.entry((gx, gy)).or_default().push((cj, k));
+                }
             }
         }
-        if changed {
-            let _ = exec_op(p, Op::SetLine { line: nl }, &mut vec![]);
+    }
+    // Where each line is, found once (not by a search through every line of the project for each).
+    let at: HashMap<u32, usize> = p.lines.iter().enumerate().map(|(i, l)| (l.id, i)).collect();
+    for (ci, &id) in ids.iter().enumerate() {
+        let Some(&li) = at.get(&id) else { continue };
+        let mut nl = p.lines[li].clone();
+        for e in [&mut nl.a, &mut nl.b] {
+            let End::Free { x, y } = *e else { continue };
+            let near = segs.get(&((x / 4.0).floor() as i64, (y / 4.0).floor() as i64));
+            let mut cand: Vec<(usize, usize)> = near.into_iter().flatten().copied().filter(|(cj, _)| *cj != ci && ids[*cj] != 0).collect();
+            cand.sort_unstable();
+            let hit = cand.into_iter().find_map(|(cj, k)| { let s = &chains[cj].0; let (dd, q) = to_seg([x, y], s[k], s[k + 1]); (dd < 1.5).then_some((ids[cj], q)) });
+            if let Some((other, q)) = hit {
+                *e = End::Line { line: other, x: q[0], y: q[1] };
+            }
+        }
+        // Only its ends change: its kind and line number stay.
+        if nl.a != nl.b {
+            p.lines[li] = nl;
         }
     }
     // Valves and fittings drawn over a line: split into it.
@@ -589,7 +830,7 @@ mod tests {
         assert!(s.blocks.iter().all(|b| !b.sym.is_empty()), "{:?}", s.blocks.iter().filter(|b| b.sym.is_empty()).collect::<Vec<_>>());
         assert!(s.lines > 10);
         let mut d = Doc::new(Project::new());
-        d.apply(Op::ConvertDxf { text: text.clone(), name: "PID-100.dxf".into(), map: suggested(&s) }).unwrap();
+        d.apply(Op::ConvertDxf { text: text.clone(), name: "PID-100.dxf".into(), map: suggested(&s), pages: None }).unwrap();
         let sid = d.p.sheets.last().unwrap().id;
         assert!(d.p.sheet(sid).unwrap().underlay.is_some(), "the old drawing behind it");
         let tags = |p: &Project| -> BTreeSet<String> { p.items.iter().filter(|i| i.sheet == sid || i.sheet == p.sheets[0].id).map(|i| p.tag_of(i).to_string()).filter(|t| !t.is_empty()).collect() };
@@ -620,8 +861,12 @@ mod tests {
         assert_eq!(d.p.sheets.len(), 1);
     }
 
+    /// The PDF conversions, one at a time: Cancel and the progress callback are the process's own.
+    static PDF: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_pdf_converts_with_its_shapes_recognised() {
+        let _one = PDF.lock().unwrap_or_else(|e| e.into_inner());
         let text = dxfin::source(&crate::pdfin::tests::sample(true));
         assert!(text.starts_with(dxfin::PDF_DATA));
         let s = scan(&text).unwrap();
@@ -630,9 +875,13 @@ mod tests {
         }
         assert_eq!(s.blocks.iter().find(|b| b.block == "~inst_field").unwrap().sample, "FIC-101");
         let mut d = Doc::new(Project::new());
-        d.apply(Op::ConvertDxf { text: text.clone(), name: "old.pdf".into(), map: suggested(&s) }).unwrap();
+        d.apply(Op::ConvertDxf { text: text.clone(), name: "old.pdf".into(), map: suggested(&s), pages: None }).unwrap();
         let sid = d.p.sheets.last().unwrap().id;
-        assert!(d.p.sheet(sid).unwrap().underlay.as_ref().is_some_and(|u| !u.is_image() && !u.prims().is_empty()));
+        // Behind it, the page itself as a picture, with its words kept (Tags to Place reads them).
+        let u = d.p.sheet(sid).unwrap().underlay.clone().unwrap();
+        assert!(u.is_image() && crate::model::image_ok(&u.draw), "{}", &u.draw[..60]);
+        assert!(u.prims().len() >= 3, "{:?}", u.draw.split_once('\n').map(|x| x.1.to_string()));
+        assert_eq!(d.p.sheets.len(), 1, "the new project's blank sheet is not kept");
         let item = |t: &str| d.p.items.iter().find(|i| d.p.tag_of(i) == t).cloned();
         assert_eq!(item("FIC-101").map(|i| i.sym), Some("inst_field".into()));
         // The valve between the two pipes, wired to both; the dashed line a signal line.
@@ -644,6 +893,54 @@ mod tests {
         assert!(d.p.sheets.iter().all(|x| x.id != sid));
         // A picture is put behind a sheet, not converted.
         assert!(scan(&dxfin::source(&tiny_png())).is_err());
+    }
+
+    #[test]
+    fn every_page_of_a_pdf_becomes_a_sheet_named_by_its_title_block() {
+        let _one = PDF.lock().unwrap_or_else(|e| e.into_inner());
+        let text = dxfin::source(&crate::pdfin::sample_pages(4));
+        let s = scan(&text).unwrap();
+        assert_eq!(s.pages.len(), 4);
+        assert!(s.pages.iter().all(|p| p.thumb.starts_with("data:image/png;base64,")));
+        // Into a project with work in it: its sheet stays, four more come, each with its own number.
+        let mut d = Doc::new(Project::new());
+        d.apply(Op::ConvertDxf { text: dxfin::source(&crate::pdfin::sample_pages(1)), name: "one.pdf".into(), map: suggested(&s), pages: None }).unwrap();
+        assert_eq!(d.p.sheets.len(), 1);
+        let progress = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let tell = progress.clone();
+        on_progress(Some(Box::new(move |a, b| tell.lock().unwrap().push((a, b)))));
+        d.apply(Op::ConvertDxf { text: text.clone(), name: "set.pdf".into(), map: suggested(&s), pages: Some(vec![0, 1, 2, 3]) }).unwrap();
+        on_progress(None);
+        let rep = last_report().unwrap();
+        assert_eq!(rep.sheets.len(), 4);
+        assert_eq!(*progress.lock().unwrap(), vec![(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]);
+        assert_eq!(d.p.sheets.len(), 5);
+        // The first page's number was taken by the one-page file: the next free number instead.
+        let nums: Vec<String> = d.p.sheets.iter().map(|s| s.number.clone()).collect();
+        assert_eq!(nums.iter().collect::<BTreeSet<_>>().len(), 5, "{nums:?}");
+        for i in 1..4 {
+            let sh = d.p.sheets.iter().find(|s| s.id == rep.sheets[i]).unwrap();
+            assert_eq!(sh.number, format!("DS-PID-{:04}", 2001 + i));
+            assert_eq!(sh.rev, "E1");
+            assert!(!sh.title.starts_with("Converted"), "{}", sh.title);
+            assert!(sh.underlay.as_ref().is_some_and(|u| u.is_image() && u.name.ends_with(&format!("page {}", i + 1))));
+        }
+        assert!(rep.notes.iter().all(|n| n.starts_with("Page ")), "{:?}", rep.notes);
+        // One undo takes the whole set back.
+        d.undo();
+        assert_eq!(d.p.sheets.len(), 1);
+        // Some pages only; a page that is not there, or none, is refused.
+        d.apply(Op::ConvertDxf { text: text.clone(), name: "set.pdf".into(), map: BTreeMap::new(), pages: Some(vec![3]) }).unwrap();
+        assert_eq!(d.p.sheets.len(), 2);
+        assert!(d.apply(Op::ConvertDxf { text: text.clone(), name: "set.pdf".into(), map: BTreeMap::new(), pages: Some(vec![4]) }).is_err());
+        assert!(d.apply(Op::ConvertDxf { text: text.clone(), name: "set.pdf".into(), map: BTreeMap::new(), pages: Some(vec![]) }).is_err());
+        // Cancel: nothing converted, the project as it was.
+        let before = d.p.clone();
+        CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = Doc::run(&before, Op::ConvertDxf { text, name: "set.pdf".into(), map: BTreeMap::new(), pages: Some(vec![0, 1]) });
+        CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(r.unwrap_err().starts_with("Stopped"));
+        assert_eq!(d.p, before);
     }
 
     pub(crate) fn tiny_png() -> Vec<u8> {
@@ -709,12 +1006,12 @@ mod tests {
         let mut map = suggested(&scan(&text).unwrap());
         map.insert("SYM_GATE".into(), String::new());
         let mut p = Project::new();
-        let r = convert(&mut p, &text, "x.dxf", &map, &mut vec![]).unwrap();
+        let r = convert(&mut p, &text, "x.dxf", &map, None, &mut vec![]).unwrap();
         assert!(r.left_out.iter().any(|(b, n)| b == "SYM_GATE" && *n >= 5), "{:?}", r.left_out);
         assert!(r.notes.iter().any(|n| n.starts_with("Left out:")));
         // Converted into a project that has those tags already: said, not silently dropped.
         let mut q = src.clone();
-        let r2 = convert(&mut q, &text, "again.dxf", &suggested(&scan(&text).unwrap()), &mut vec![]).unwrap();
+        let r2 = convert(&mut q, &text, "again.dxf", &suggested(&scan(&text).unwrap()), None, &mut vec![]).unwrap();
         assert_eq!(r2.tagged, 0);
         assert!(r2.notes.iter().any(|n| n.contains("tags are already used in the project")), "{:?}", r2.notes);
         // A drawing with no blocks: said so; nonsense: refused, never a panic.
@@ -722,7 +1019,7 @@ mod tests {
         assert_eq!(s.blocks.iter().find(|b| b.block == "VLV-GATE").map(|b| b.sym.as_str()), Some("gate"), "a client's block name");
         for bad in ["", "0\nEOF\n", "garbage", "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\nnan\n20\n1e308\n11\n-1e308\n21\n0\n0\nENDSEC\n0\nEOF\n"] {
             let _ = scan(bad);
-            let _ = convert(&mut Project::new(), bad, "bad.dxf", &BTreeMap::new(), &mut vec![]);
+            let _ = convert(&mut Project::new(), bad, "bad.dxf", &BTreeMap::new(), None, &mut vec![]);
         }
         assert!(tag_like("P-101A") && tag_like("FIC 101") && !tag_like("3\"-P-1001-A1A") && !tag_like("PUMP"));
         assert!(number_like("3\"-P-1003-A1A") && number_like("80-P-1003-A1A") && !number_like("P-101A"));

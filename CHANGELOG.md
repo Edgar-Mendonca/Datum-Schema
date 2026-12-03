@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.10 — 2026-12-03
+
+Old PDF P&IDs open: every page, complete, fast.
+
+**Every page, each on its own sheet.** Convert Old P&ID shows a PDF's pages with their pictures and what each title block says (drawing number, revision, title). Tick the pages you want (all, at first): each becomes a sheet of its own, numbered, titled and revised from its title block. One Undo takes the whole set back. A new project's untouched blank sheet is not kept beside them.
+
+**Nothing of the page is lost.** Behind each new sheet is the page itself, drawn by the new PDF reader: every line, word, font, logo and stamp. Its words stay readable for Tags to Place. A PDF put behind a sheet (Old Drawing) shows its first page the same way.
+
+**Fast, and the window keeps working.** A four-page A1 set that took minutes now converts in a second or two. Conversion runs in the background with "page 2 of 4" and a Cancel that stops it with nothing changed. After converting, the first new sheet is shown fitted, and the drawer is left as it was.
+
+**Better reading of the text.** Words that a PDF shows in pieces are read whole ("DRAW" + "ING NUMBER:"), so more line numbers and the title block are found. The title block's own drawing number is chosen over a contractor's number or the reference-drawings table.
+
+**Command line.** `convert old.pdf` lists the pages with their numbers, revisions and titles; `--save` converts every page, or the ones in `--pages 1,3`.
+
+**Fixed:** after Convert Old P&ID the sheet tab changed but the drawing still showed the previous sheet; converting from File › New left the File page in front.
+
 ## 0.11.9 — 2026-11-29
 
 Calm and clear: nothing moves or opens unless you ask, and every button says what it does.

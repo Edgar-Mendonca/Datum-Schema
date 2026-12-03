@@ -1,12 +1,23 @@
-// Old P&IDs turned into live sheets (engine: convert.rs): read a DXF or PDF, review which symbol
-// each block or recognised shape becomes, then convert into a new sheet with the old drawing behind it.
-import { For, createMemo, createSignal } from "solid-js";
-import { call, lib, openDialog, setOut, setSheetIdRaw, toast, setPanel, setPanelOpen } from "./store";
-import { Out } from "./api";
+// Old P&IDs turned into live sheets (engine: convert.rs): read a DXF or PDF, choose a PDF's pages
+// (each becomes a sheet, numbered from its title block), review which symbol each block or recognised
+// shape becomes, then convert, with the old drawing behind each sheet. The conversion runs off the
+// window's thread: it shows how far it is, and Cancel stops it with nothing converted (0.11.10).
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { call, lib, openDialog, setOut, setSheetId, setBackstage, toast } from "./store";
+import { Out, invoke, listen } from "./api";
 import { Dialog } from "./ui";
 
 interface BlockUse { block: string; count: number; sym: string; how: string; sample: string }
-interface Scan { blocks: BlockUse[]; lines: number; texts: number; warnings: string[] }
+export interface PageInfo { n: number; w_mm: number; h_mm: number; number: string; title: string; rev: string; thumb: string; paths: number; texts: number; images: number }
+interface Scan { blocks: BlockUse[]; lines: number; texts: number; warnings: string[]; pages: PageInfo[] }
+interface Report { sheet: number; sheets: number[]; symbols: number; tagged: number; lines: number; open_ends: number; split: number; line_numbers: number; notes: string[] }
+
+/** A page's paper size by name, when it is one. */
+const paper = (w: number, h: number) => {
+  const [a, b] = [Math.max(w, h), Math.min(w, h)];
+  const named: [string, number, number][] = [["A0", 1189, 841], ["A1", 841, 594], ["A2", 594, 420], ["A3", 420, 297], ["A4", 297, 210]];
+  return named.find(([, x, y]) => Math.abs(a - x) < 6 && Math.abs(b - y) < 6)?.[0] ?? `${Math.round(w)} × ${Math.round(h)} mm`;
+};
 
 export const convertDrawing = async () => {
   const r = await call<[string, Scan] | null>("convert_scan", { path: null });
@@ -16,18 +27,50 @@ export const convertDrawing = async () => {
     const [map, setMap] = createSignal<Record<string, string>>(Object.fromEntries(scan.blocks.map(b => [b.block, b.sym])));
     const syms = createMemo(() => (lib()?.symbols ?? []).filter(s => !s.key.startsWith("x.") && s.key !== "unknown").sort((a, b) => a.cat_name.localeCompare(b.cat_name) || a.name.localeCompare(b.name)));
     const mapped = () => scan.blocks.filter(b => map()[b.block]).reduce((n, b) => n + b.count, 0);
+    const pages = scan.pages ?? [];
+    const [picked, setPicked] = createSignal<number[]>(pages.map(p => p.n));
+    const on = (n: number) => picked().includes(n);
+    const flip = (n: number) => setPicked(v => (v.includes(n) ? v.filter(x => x !== n) : [...v, n].sort((a, b) => a - b)));
+    // How far the conversion is (pages done, pages), while it runs.
+    const [busy, setBusy] = createSignal<[number, number] | null>(null);
+    let stop: (() => void) | undefined;
+    listen("convert-progress", (p: [number, number]) => { if (busy()) setBusy(p); })?.then(f => (stop = f));
+    // Closed while it runs (Cancel, ×, Esc): the conversion stops, nothing converted.
+    onCleanup(() => { stop?.(); if (busy()) invoke("convert_cancel", {}).catch(() => {}); });
     const ok = async () => {
-      const o = await call<[Out, { sheet: number; symbols: number; tagged: number; lines: number; open_ends: number; split: number; line_numbers: number; notes: string[] }] | null>("convert_apply", { map: map() });
+      setBusy([0, pages.length ? picked().length : 1]);
+      const o = await call<[Out, Report] | null>("convert_apply", { map: map(), pages: pages.length ? picked() : null });
+      setBusy(null);
       if (!o) return false;
       const [out, rep] = o;
-      setOut(out); setSheetIdRaw(rep.sheet);
-      toast(`Converted: ${rep.symbols} symbols (${rep.tagged} tagged), ${rep.lines} lines (${rep.open_ends} ends left open), ${rep.line_numbers} line numbers, ${rep.split} valves set into their lines. The old drawing is behind the sheet to compare; the Checks panel lists what to finish.${rep.notes.length ? " " + rep.notes.join(" ") : ""}`, true);
-      setPanel("checks"); setPanelOpen(true);
+      setOut(out); setBackstage(null); setSheetId(rep.sheet, true);
+      const n = rep.sheets?.length ?? 1;
+      toast(`Converted${n > 1 ? ` into ${n} sheets` : ""}: ${rep.symbols} symbols, ${rep.lines} lines, ${rep.line_numbers} line numbers; ${rep.open_ends} ends left open. The old drawing is behind ${n > 1 ? "each sheet" : "the sheet"}; Checks lists what is left to finish.`, true);
       return true;
     };
+    const okText = () => (pages.length > 1 ? (picked().length === 1 ? "Convert 1 page to a new sheet" : `Convert ${picked().length} pages to new sheets`) : "Convert to a new sheet");
+    const okOff = () => (busy() ? "Converting…" : pages.length && !picked().length ? "Tick at least one page to convert." : "");
+    const progress = () => { const b = busy(); return b ? (b[1] > 1 ? `Converting page ${Math.min(b[0] + 1, b[1])} of ${b[1]}…` : "Converting…") : ""; };
     return (
-      <Dialog title={`Convert ${name}`} wide ok={ok} okText="Convert to a new sheet" help="convert">
-        <p><b>{scan.blocks.length}</b> kinds of block ({scan.blocks.reduce((n, b) => n + b.count, 0)} placed, <b>{mapped()}</b> to become symbols), <b>{scan.lines}</b> lines, <b>{scan.texts}</b> texts.</p>
+      <Dialog title={`Convert ${name}`} wide ok={ok} okText={okText()} okOff={okOff} help="convert"
+        extra={<Show when={busy()}>{b => <span class="cvprog" role="status"><span class="bar"><i style={{ width: `${(100 * b()[0]) / Math.max(1, b()[1])}%` }} /></span>{progress()}</span>}</Show>}>
+        <Show when={pages.length > 0}>
+          <div class="cvpages">
+            <p><b>{pages.length}</b> {pages.length === 1 ? "page" : "pages"}: each one ticked becomes a sheet of its own, numbered and titled from its title block, with the page itself (logos, stamps and all) faintly behind it. <Show when={pages.length > 1}><button class="link" onClick={() => setPicked(pages.map(p => p.n))}>All</button> · <button class="link" onClick={() => setPicked([])}>None</button></Show></p>
+            <div class="pgrid">
+              <For each={pages}>{p => (
+                <label class="pg" classList={{ off: !on(p.n) }} title={p.title || `Page ${p.n + 1}`}>
+                  <img src={p.thumb} alt={`Page ${p.n + 1}`} draggable={false} />
+                  <span class="pgh"><input type="checkbox" checked={on(p.n)} onChange={() => flip(p.n)} disabled={!!busy()} /> <b>Page {p.n + 1}</b> <span class="muted">{paper(p.w_mm, p.h_mm)}</span></span>
+                  <span class="mono small">{p.number || <i class="muted">no number found</i>}{p.rev ? ` · Rev ${p.rev}` : ""}</span>
+                  <span class="small pgt">{p.title}</span>
+                  <Show when={p.paths === 0 && p.images > 0}><span class="small warn">A scan: nothing to convert, only its picture.</span></Show>
+                </label>
+              )}</For>
+            </div>
+          </div>
+        </Show>
+        <p><b>{scan.blocks.length}</b> {scan.blocks.length === 1 ? "kind" : "kinds"} of block ({scan.blocks.reduce((n, b) => n + b.count, 0)} placed, <b>{mapped()}</b> to become symbols), <b>{scan.lines}</b> lines, <b>{scan.texts}</b> texts.</p>
         <For each={scan.warnings}>{w => <p class="small warn">{w}</p>}</For>
         <div class="hzscroll"><table class="tbl small cvtbl"><thead><tr><th>Block</th><th>Placed</th><th>A tag on one</th><th>Becomes</th><th>Chosen by</th></tr></thead><tbody>
           <For each={scan.blocks}>{b => <tr classList={{ warn: !map()[b.block] }}>
@@ -36,7 +79,7 @@ export const convertDrawing = async () => {
             <td class="muted">{map()[b.block] !== b.sym ? "you" : b.how === "library" ? "a symbol library" : b.how === "name" ? "the block's name" : b.how === "shape" ? "its shape" : "—"}</td>
           </tr>}</For>
         </tbody></table></div>
-        <p class="muted small">The new sheet gets the blocks (and the instrument bubbles, bow-tie valves and pumps drawn as loose lines, recognised by their shape) as symbols where they were, with their tags (from the blocks' attributes or the nearest tag-like text), the drawing's lines joined to the symbols' nozzles, valves drawn over a line set into it, and line numbers read from the text beside the lines. The old drawing stays faintly behind the sheet to compare; hide it in the Inspector when done. Undo takes the whole conversion back.</p>
+        <p class="muted small">{pages.length > 1 ? "Each new sheet gets" : "The new sheet gets"} the blocks (and the instrument bubbles, bow-tie valves and pumps drawn as loose lines, recognised by their shape) as symbols where they were, with their tags (from the blocks' attributes or the nearest tag-like text), the drawing's lines joined to the symbols' nozzles, valves drawn over a line set into it, and line numbers read from the text beside the lines. The old drawing stays faintly behind the sheet to compare; hide it in the Inspector when done. Undo takes the whole conversion back, every page at once.</p>
       </Dialog>
     );
   });

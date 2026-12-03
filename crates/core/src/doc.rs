@@ -134,7 +134,7 @@ pub enum Op {
     MakeTestPacks,
     /// Turn an old DXF or PDF P&ID into a new live sheet: blocks become the symbols `map` names (block →
     /// symbol key; empty or missing: left out), lines are traced and joined.
-    ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String> },
+    ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default, skip_serializing_if = "Option::is_none")] pages: Option<Vec<usize>> },
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
     PlaceTags { sheet: u32, #[serde(default)] tags: Vec<String> },
@@ -297,6 +297,36 @@ impl Doc {
         self.redo.clear();
         self.dirty = true;
         Ok(created)
+    }
+
+    /// Works an edit out on a copy of `base`, away from the document, so a long one (a conversion)
+    /// can run while the window keeps working; `commit` then makes it the document's step.
+    pub fn run(base: &Project, op: Op) -> Result<(Project, Vec<u32>), String> {
+        let mut q = base.clone();
+        let mut created = vec![];
+        exec(&mut q, op, &mut created)?;
+        if let Some(first) = q.normalize().first() {
+            return Err(format!("That edit would leave the drawing unsound: {first}"));
+        }
+        Ok((q, created))
+    }
+
+    /// Makes an edit worked out by `run` from `base` one undoable step, if the project is still `base`.
+    pub fn commit(&mut self, base: &Project, q: Project) -> Result<(), String> {
+        if *base != self.p {
+            return Err("The project changed while that ran; nothing was changed. Try again.".into());
+        }
+        if q == self.p {
+            return Ok(());
+        }
+        self.record(&self.p.clone(), &q, "");
+        self.undo.push(std::mem::replace(&mut self.p, q));
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.dirty = true;
+        Ok(())
     }
 
     /// Appends the changes between two states to the history.
@@ -705,8 +735,8 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
                 return Err("That problem was not accepted.".into());
             }
         }
-        Op::ConvertDxf { text, name, map } => {
-            crate::convert::convert(p, &text, &name, &map, created)?;
+        Op::ConvertDxf { text, name, map, pages } => {
+            crate::convert::convert(p, &text, &name, &map, pages.as_deref(), created)?;
         }
         Op::PlaceTags { sheet, tags } => {
             crate::convert::place_tags(p, sheet, &tags, created)?;

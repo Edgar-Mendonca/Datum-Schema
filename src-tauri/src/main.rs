@@ -412,20 +412,39 @@ async fn convert_scan(app: AppHandle, path: Option<String>) -> R<Option<(String,
     Ok(Some((name, scan)))
 }
 
-/// Converts the drawing just scanned into a new sheet, with the blocks mapped as chosen.
+/// Converts the drawing just scanned into new sheets (a PDF: the pages chosen, one sheet each),
+/// with the blocks mapped as chosen. It runs off the window's thread and tells the window how far
+/// it is ("convert-progress": pages done, pages); Cancel (convert_cancel) stops it between pages,
+/// with nothing converted. The drawing is converted once, as one undoable step.
 #[tauri::command]
-fn convert_apply(st: State<St>, map: std::collections::BTreeMap<String, String>) -> R<(Out, datum_core::convert::Report)> {
+async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections::BTreeMap<String, String>, pages: Option<Vec<usize>>) -> R<(Out, datum_core::convert::Report)> {
+    use tauri::Emitter;
     let (name, text) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("Read a drawing first.")?;
-    guard(|| {
-        let mut a = st.lock();
-        // A dry run for the report, then the edit itself (one undoable step).
-        let mut probe = a.doc.p.clone();
-        let rep = datum_core::convert::convert(&mut probe, &text, &name, &map, &mut vec![])?;
-        let created = a.doc.apply(Op::ConvertDxf { text, name, map })?;
-        let mut o = out(&a);
-        o.created = created;
-        Ok((o, rep))
+    datum_core::convert::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    let tell = app.clone();
+    datum_core::convert::on_progress(Some(Box::new(move |done, of| { let _ = tell.emit("convert-progress", (done, of)); })));
+    // Worked out on a copy, off the lock: the window can still draw and ask while it runs.
+    let base = st.lock().doc.p.clone();
+    let job = tauri::async_runtime::spawn_blocking(move || {
+        guard(|| {
+            let (q, created) = datum_core::doc::Doc::run(&base, Op::ConvertDxf { text, name, map, pages })?;
+            Ok((base, q, created, datum_core::convert::last_report().unwrap_or_default()))
+        })
     })
+    .await;
+    datum_core::convert::on_progress(None);
+    let (base, q, created, rep) = job.map_err(|e| e.to_string())??;
+    let mut a = st.lock();
+    a.doc.commit(&base, q)?;
+    let mut o = out(&a);
+    o.created = created;
+    Ok((o, rep))
+}
+
+/// Stops a conversion between pages; nothing is converted.
+#[tauri::command]
+fn convert_cancel() {
+    datum_core::convert::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Puts an old drawing (DXF, PDF, or a scan as PNG or JPEG) behind a sheet.
@@ -950,7 +969,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())

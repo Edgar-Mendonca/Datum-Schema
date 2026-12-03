@@ -17,3 +17,18 @@ strip = true
 # Routing and checks run on every edit; keep tests and dev runs quick.
 [profile.dev.package.datum-core]
 opt-level = 2
+
+# A PDF page is drawn and written as a picture of about 25 million pixels: the drawing and the
+# compression run at full speed (the rest stays small).
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.simd-adler32]
+opt-level = 3
+[profile.release.package.vello_cpu]
+opt-level = 3
+[profile.release.package.vello_common]
+opt-level = 3

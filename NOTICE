@@ -6,7 +6,7 @@ shell uses Tauri (MIT or Apache-2.0) and the Rust crates listed in Cargo.lock, e
 Apache-2.0, BSD, ISC, Zlib, MPL-2.0 or Unicode licences (checked by cargo deny, deny.toml). Excel
 workbooks are written with rust_xlsxwriter (MIT or Apache-2.0), as in Datum Plan, and datasheets are
 read back from Excel with calamine (MIT); DEXPI files are read with quick-xml (MIT), which calamine
-also uses. The handover package is a zip file written with zip (MIT), which rust_xlsxwriter also uses; PDF streams are decompressed with flate2 (MIT or Apache-2.0), which zip also uses, and PDFs and pictures are kept in a project as text with base64 (MIT or Apache-2.0). DWG drawings are read with acadrust (Mozilla Public License 2.0, https://github.com/hakanaktt/acadrust), used unmodified as a library; its source is available from crates.io and that repository. Its own dependencies are listed in Cargo.lock. calamine brings encoding_rs ((Apache-2.0 or MIT) and
+also uses. The handover package is a zip file written with zip (MIT), which rust_xlsxwriter also uses; PDF streams are decompressed with flate2 (MIT or Apache-2.0), which zip also uses, and PDFs and pictures are kept in a project as text with base64 (MIT or Apache-2.0). DWG drawings are read with acadrust (Mozilla Public License 2.0, https://github.com/hakanaktt/acadrust), used unmodified as a library; its source is available from crates.io and that repository. Its own dependencies are listed in Cargo.lock. PDF pages are read and drawn with hayro, hayro-interpret, hayro-syntax, hayro-font, hayro-cmap and the hayro image decoders (each Apache-2.0 or MIT, https://github.com/LaurenzV/hayro), used unmodified as libraries, with vello_cpu, kurbo, skrifa and read-fonts (each Apache-2.0 or MIT), image, png and zune-jpeg (MIT or Apache-2.0 or Zlib; png also writes the pages' pictures), pic-scale and moxcms (BSD-3-Clause or Apache-2.0), brotli (BSD-3-Clause or MIT) and phf (MIT); hayro-font embeds substitutes for the standard PDF fonts from PDFium (BSD-3-Clause, notice below). calamine brings encoding_rs ((Apache-2.0 or MIT) and
 BSD-3-Clause), codepage, atoi_simd, fast-float2, simdutf8, core_detect, debug_unsafe and
 multiversion_no_op (each MIT or Apache-2.0). The project file is
 an SQLite database (SQLite is in the public domain, https://sqlite.org/copyright.html), read and written
@@ -31,3 +31,34 @@ pressure vessel, tank, pipe pressure drop, pipe wall) are copied from Datum Calc
 author), with the references they carry.
 
 Product and file-format names are trademarks of their owners and are used only to describe file compatibility.
+
+---
+The standard-font substitutes embedded by hayro-font (Foxit fonts from PDFium):
+
+Copyright 2014 PDFium Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
