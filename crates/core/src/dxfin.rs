@@ -675,6 +675,12 @@ pub fn picture_size(b: &[u8]) -> Option<(&'static str, u32, u32)> {
     None
 }
 
+/// A PDF's bytes, from `source`'s text (none for anything else).
+pub fn pdf_bytes(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    text.strip_prefix(PDF_DATA).and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.trim()).ok())
+}
+
 /// A drawing from `source`'s text: a DXF, or the first page of a PDF. Warnings say what was
 /// skipped.
 pub fn load(text: &str) -> Result<(Dxf, Vec<String>), String> {
@@ -708,6 +714,31 @@ pub fn underlay(text: &str, name: &str, s: &crate::model::Sheet) -> Result<(crat
         let rev = crate::model::Underlay::fingerprint(&draw);
         let u = crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: (x0 + x1 - w * k) / 2.0, y: (y0 + y1 - h * k) / 2.0, k, show: true, print: false, rev };
         return Ok((u, vec![]));
+    }
+    if let Some(bytes) = pdf_bytes(text) {
+        let (d, mut warnings) = crate::pdfin::read(&bytes, 0)?;
+        let (pw, ph) = crate::pdfin::page_size(&bytes, 0)?;
+        let mut url = String::new();
+        for scale in [crate::pdfin::PICTURE_SCALE, 1.5, 1.0] {
+            url = crate::pdfin::picture_url(&bytes, 0, scale)?;
+            if url.len() + 8 < crate::model::MAX_UNDERLAY / 2 {
+                break;
+            }
+        }
+        let draw = format!("{}{url}\n{}", crate::model::IMAGE, crate::pdfin::words(&d, ph));
+        let (w, h) = (pw * 25.4 / 72.0, ph * 25.4 / 72.0);
+        let (x0, y0, x1, y1) = crate::frame::inner(s);
+        let k = ((x1 - x0) / w).min((y1 - y0) / h).min(1.0);
+        if k < 1.0 {
+            warnings.push(format!("The drawing is larger than the sheet; it is shown at {}%.", crate::fmt_num((k * 1000.0).round() / 10.0)));
+        }
+        let n = crate::pdfin::page_count(&bytes)?;
+        if n > 1 {
+            warnings.push(format!("The PDF has {n} pages; page 1 is behind this sheet. Sheets › Convert Old P&ID brings in every page, each on a sheet of its own."));
+        }
+        let rev = crate::model::Underlay::fingerprint(&draw);
+        let u = crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: (x0 + x1 - w * k) / 2.0, y: (y0 + y1 - h * k) / 2.0, k, show: true, print: false, rev };
+        return Ok((u, warnings));
     }
     let (d, mut warnings) = load(text)?;
     let (u, w) = underlay_from(&d, name, s)?;

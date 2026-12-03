@@ -208,6 +208,33 @@ fn damaged_files_open_or_say_why() {
     assert!(model::from_json(r#"{"format":99}"#).unwrap_err().contains("newer"));
 }
 
+/// A PDF set cut, swapped and overwritten at random, through the scan and every page's
+/// conversion: an answer or a clear error, never a panic, and a sound project either way.
+#[test]
+fn damaged_pdf_sets_never_panic() {
+    let mut r = Rng(0x0bad_0d0f);
+    let good = crate::pdfin::sample_pages(3);
+    for i in 0..8 {
+        let mut b = good.clone();
+        for _ in 0..r.below(12) + 1 {
+            let at = r.below(b.len());
+            match r.below(3) {
+                0 => b[at] = r.next() as u8,
+                1 => { b.truncate(at.max(16)); }
+                _ => { let j = r.below(b.len()); b.swap(at, j); }
+            }
+        }
+        let text = crate::dxfin::source(&b);
+        let pages = crate::convert::scan(&text).map(|s| s.pages.iter().map(|p| p.n).collect::<Vec<_>>()).unwrap_or_else(|_| vec![0, 1, 2]);
+        let mut d = crate::doc::Doc::new(Project::new());
+        if d.apply(crate::doc::Op::ConvertDxf { text: text.clone(), name: HOSTILE[i % HOSTILE.len()].into(), map: Default::default(), pages: Some(pages) }).is_ok() {
+            assert!(d.p.clone().normalize().is_empty());
+            exercise(&d.p);
+        }
+        let _ = crate::dxfin::underlay(&text, "x.pdf", &Sheet::default());
+    }
+}
+
 /// Random and damaged DXF into the legend scan and the sheet background: an answer or a clear
 /// error, never a panic; whatever is read is a sound library or background.
 #[test]

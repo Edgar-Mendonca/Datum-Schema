@@ -1,790 +1,481 @@
-//! A PDF page read as a drawing: its vector paths and its text, the way the DXF reader gives them
-//! (`dxfin::Dxf`), so an old P&ID printed or exported to PDF can be put behind a sheet or turned
-//! into a live sheet. Objects, object streams and Flate-compressed streams are read; the page's
-//! content is interpreted (graphics state, transforms, paths, curves, rectangles, forms, text with
-//! its font's ToUnicode map). Images are skipped: a page that is only an image is a scan.
-//! Each path's layer says how it was drawn: "PDF SIG" dashed, "PDF MINOR" thin, "PDF" otherwise.
+//! A PDF read as drawings (0.11.10, on hayro): every page's vector paths and text, the way the DXF
+//! reader gives them (`dxfin::Dxf`, in points with y up), so an old P&ID printed or exported to PDF
+//! becomes live sheets; each page drawn as a picture too (logos, stamps and scans included), to put
+//! behind its sheet so nothing of the original is lost; and what its title block says (drawing
+//! number, revision, title). Every font hayro reads is read (embedded or not, Unicode through the
+//! font's ToUnicode map), forms and annotations included.
+//! Each path's layer says how it was drawn: "PDF SIG" dashed, "PDF MINOR" thin, "PDF FILL" filled,
+//! "PDF" otherwise; text is on "PDF TEXT".
 
 use crate::dxfin::{Dxf, Ent};
+use hayro::hayro_interpret::font::GlyphRun;
+use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::util::TransformExt;
+use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask};
+use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use std::collections::HashMap;
-use std::io::Read;
 
-const MAX_STREAM: usize = 64 << 20;
-const MAX_TOTAL: usize = 256 << 20;
-const MAX_OPS: usize = 2_000_000;
+const MAX_BYTES: usize = 256 << 20;
+const MAX_ENTS: usize = 400_000;
+/// Pages read from one file at most.
+pub const MAX_PAGES: usize = 200;
+/// The picture behind a sheet: 2.5 pixels a point (180 dpi), sharp enough to read small print.
+pub const PICTURE_SCALE: f32 = 2.5;
 
-#[derive(Clone, Debug, PartialEq)]
-enum V {
-    Num(f64),
-    Name(String),
-    Str(Vec<u8>),
-    Arr(Vec<V>),
-    Dict(Vec<(String, V)>),
-    Ref(u32),
-    Bool(bool),
-    Null,
-    Op(String),
+/// A hostile file must never bring the app down: the reader's own failures become an error.
+fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("That PDF could not be read (it may be damaged).".into()))
 }
 
-impl V {
-    fn get(&self, k: &str) -> Option<&V> {
-        match self {
-            V::Dict(d) => d.iter().find(|(n, _)| n == k).map(|(_, v)| v),
-            _ => None,
-        }
+fn open(bytes: &[u8]) -> Result<Pdf, String> {
+    if bytes.len() > MAX_BYTES {
+        return Err("That PDF is too large to read (over 256 MB).".into());
     }
-    fn num(&self) -> Option<f64> {
-        match self {
-            V::Num(x) => Some(*x),
-            _ => None,
-        }
+    if !bytes.windows(5).take(1024).any(|w| w == b"%PDF-") {
+        return Err("That is not a PDF.".into());
     }
-    fn name(&self) -> Option<&str> {
-        match self {
-            V::Name(x) => Some(x),
-            _ => None,
-        }
+    let pdf = Pdf::new(bytes.to_vec()).map_err(|_| "That PDF could not be read (it may be damaged or protected by a password).".to_string())?;
+    if pdf.pages().is_empty() {
+        return Err("That PDF has no pages Datum Schema can read.".into());
     }
-}
-
-struct Lex<'a> {
-    b: &'a [u8],
-    i: usize,
-}
-
-fn delim(c: u8) -> bool {
-    matches!(c, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
-}
-
-impl<'a> Lex<'a> {
-    fn ws(&mut self) {
-        while self.i < self.b.len() {
-            let c = self.b[self.i];
-            if c == b'%' {
-                while self.i < self.b.len() && self.b[self.i] != b'\n' && self.b[self.i] != b'\r' {
-                    self.i += 1;
-                }
-            } else if c.is_ascii_whitespace() || c == 0 {
-                self.i += 1;
-            } else {
-                break;
-            }
-        }
-    }
-    fn word(&mut self) -> String {
-        let s = self.i;
-        while self.i < self.b.len() && !self.b[self.i].is_ascii_whitespace() && !delim(self.b[self.i]) {
-            self.i += 1;
-        }
-        String::from_utf8_lossy(&self.b[s..self.i]).into_owned()
-    }
-    /// One value; a number followed by "g R" is a reference.
-    fn val(&mut self, depth: usize) -> Option<V> {
-        self.ws();
-        if self.i >= self.b.len() || depth > 64 {
-            return None;
-        }
-        let c = self.b[self.i];
-        match c {
-            b'/' => {
-                self.i += 1;
-                let w = self.word();
-                // #xx escapes in names.
-                let mut out = String::new();
-                let mut it = w.chars().peekable();
-                while let Some(ch) = it.next() {
-                    if ch == '#' {
-                        let h: String = it.by_ref().take(2).collect();
-                        if let Ok(x) = u8::from_str_radix(&h, 16) {
-                            out.push(x as char);
-                        }
-                    } else {
-                        out.push(ch);
-                    }
-                }
-                Some(V::Name(out))
-            }
-            b'(' => {
-                self.i += 1;
-                let mut depth_p = 1;
-                let mut s = vec![];
-                while self.i < self.b.len() {
-                    let c = self.b[self.i];
-                    self.i += 1;
-                    match c {
-                        b'\\' if self.i < self.b.len() => {
-                            let e = self.b[self.i];
-                            self.i += 1;
-                            match e {
-                                b'n' => s.push(b'\n'),
-                                b'r' => s.push(b'\r'),
-                                b't' => s.push(b'\t'),
-                                b'b' => s.push(8),
-                                b'f' => s.push(12),
-                                b'0'..=b'7' => {
-                                    let mut v = (e - b'0') as u32;
-                                    for _ in 0..2 {
-                                        if self.i < self.b.len() && (b'0'..=b'7').contains(&self.b[self.i]) {
-                                            v = v * 8 + (self.b[self.i] - b'0') as u32;
-                                            self.i += 1;
-                                        }
-                                    }
-                                    s.push(v as u8);
-                                }
-                                b'\r' | b'\n' => {}
-                                x => s.push(x),
-                            }
-                        }
-                        b'(' => {
-                            depth_p += 1;
-                            s.push(c);
-                        }
-                        b')' => {
-                            depth_p -= 1;
-                            if depth_p == 0 {
-                                break;
-                            }
-                            s.push(c);
-                        }
-                        _ => s.push(c),
-                    }
-                }
-                Some(V::Str(s))
-            }
-            b'<' if self.b.get(self.i + 1) == Some(&b'<') => {
-                self.i += 2;
-                let mut d = vec![];
-                loop {
-                    self.ws();
-                    if self.i + 1 < self.b.len() && self.b[self.i] == b'>' && self.b[self.i + 1] == b'>' {
-                        self.i += 2;
-                        break;
-                    }
-                    if self.i >= self.b.len() {
-                        break;
-                    }
-                    let Some(V::Name(k)) = self.val(depth + 1) else { break };
-                    let v = self.val(depth + 1).unwrap_or(V::Null);
-                    d.push((k, v));
-                }
-                Some(V::Dict(d))
-            }
-            b'<' => {
-                self.i += 1;
-                let mut hex = vec![];
-                while self.i < self.b.len() && self.b[self.i] != b'>' {
-                    if self.b[self.i].is_ascii_hexdigit() {
-                        hex.push(self.b[self.i]);
-                    }
-                    self.i += 1;
-                }
-                self.i += 1;
-                if hex.len() % 2 == 1 {
-                    hex.push(b'0');
-                }
-                Some(V::Str(hex.chunks(2).filter_map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()))
-            }
-            b'[' => {
-                self.i += 1;
-                let mut a = vec![];
-                loop {
-                    self.ws();
-                    if self.i >= self.b.len() {
-                        break;
-                    }
-                    if self.b[self.i] == b']' {
-                        self.i += 1;
-                        break;
-                    }
-                    match self.val(depth + 1) {
-                        Some(v) => a.push(v),
-                        None => break,
-                    }
-                }
-                Some(V::Arr(a))
-            }
-            b']' | b'>' | b')' | b'{' | b'}' => {
-                self.i += 1;
-                Some(V::Op(String::new()))
-            }
-            _ => {
-                let w = self.word();
-                if w.is_empty() {
-                    self.i += 1;
-                    return Some(V::Op(String::new()));
-                }
-                if let Ok(x) = w.parse::<f64>() {
-                    // "n g R"?
-                    let save = self.i;
-                    self.ws();
-                    let g = self.word();
-                    if g.parse::<u32>().is_ok() {
-                        self.ws();
-                        if self.b.get(self.i) == Some(&b'R') && self.b.get(self.i + 1).is_none_or(|c| c.is_ascii_whitespace() || delim(*c)) {
-                            self.i += 1;
-                            return Some(V::Ref(x as u32));
-                        }
-                    }
-                    self.i = save;
-                    return Some(V::Num(if x.is_finite() { x } else { 0.0 }));
-                }
-                Some(match w.as_str() {
-                    "true" => V::Bool(true),
-                    "false" => V::Bool(false),
-                    "null" => V::Null,
-                    _ => V::Op(w),
-                })
-            }
-        }
-    }
-}
-
-fn inflate(data: &[u8], budget: &mut usize) -> Option<Vec<u8>> {
-    let mut out = vec![];
-    let lim = MAX_STREAM.min(*budget) as u64;
-    // Some writers leave the stream without its checksum: take what decoded.
-    if flate2::read::ZlibDecoder::new(data).take(lim).read_to_end(&mut out).is_err() && out.is_empty() {
-        return None;
-    }
-    *budget = budget.saturating_sub(out.len());
-    Some(out)
-}
-
-/// The objects of a PDF: dictionaries and values by number, streams decoded.
-struct Doc {
-    objs: HashMap<u32, (V, Option<Vec<u8>>)>,
-}
-
-impl Doc {
-    fn read(b: &[u8]) -> Result<Doc, String> {
-        if !b.starts_with(b"%PDF") {
-            return Err("That is not a PDF file.".into());
-        }
-        let mut objs: HashMap<u32, (V, Option<Vec<u8>>)> = HashMap::new();
-        let mut budget = MAX_TOTAL;
-        let mut i = 0;
-        // Every "n g obj" in the file.
-        while let Some(k) = find(b, b" obj", i) {
-            i = k + 4;
-            // The two numbers before it.
-            let mut j = k;
-            let num_end = j;
-            while j > 0 && b[j - 1].is_ascii_digit() {
-                j -= 1;
-            }
-            let gen = std::str::from_utf8(&b[j..num_end]).ok().and_then(|s| s.parse::<u32>().ok());
-            let mut s = j;
-            while s > 0 && b[s - 1] == b' ' {
-                s -= 1;
-            }
-            let ne = s;
-            while s > 0 && b[s - 1].is_ascii_digit() {
-                s -= 1;
-            }
-            let (Some(_), Some(n)) = (gen, std::str::from_utf8(&b[s..ne]).ok().and_then(|x| x.parse::<u32>().ok())) else { continue };
-            let mut lx = Lex { b, i };
-            let Some(v) = lx.val(0) else { continue };
-            lx.ws();
-            let mut stream = None;
-            lx.i = lx.i.min(b.len());
-            if b[lx.i..].starts_with(b"stream") {
-                let mut st = lx.i + 6;
-                if b.get(st) == Some(&b'\r') {
-                    st += 1;
-                }
-                if b.get(st) == Some(&b'\n') {
-                    st += 1;
-                }
-                let len = v.get("Length").and_then(V::num).map(|x| x as usize).filter(|l| st + l <= b.len() && b[st + l..].windows(9).take(12).any(|w| w == b"endstream"));
-                let end = len.map(|l| st + l).or_else(|| find(b, b"endstream", st)).unwrap_or(b.len());
-                let raw = b.get(st.min(b.len())..end.min(b.len()).max(st.min(b.len()))).unwrap_or(&[]);
-                let filters: Vec<String> = match v.get("Filter") {
-                    Some(V::Name(f)) => vec![f.clone()],
-                    Some(V::Arr(a)) => a.iter().filter_map(|x| x.name().map(String::from)).collect(),
-                    _ => vec![],
-                };
-                stream = if filters.is_empty() {
-                    Some(raw.to_vec())
-                } else if filters.iter().all(|f| f == "FlateDecode" || f == "Fl") {
-                    let mut data = raw.to_vec();
-                    let mut ok = true;
-                    for _ in &filters {
-                        match inflate(&data, &mut budget) {
-                            Some(d) => data = d,
-                            None => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    ok.then_some(data)
-                } else {
-                    None
-                };
-                i = end.max(i);
-            } else {
-                i = lx.i;
-            }
-            objs.entry(n).or_insert((v, stream));
-            if objs.len() > 1_000_000 {
-                return Err("That PDF is too large to read.".into());
-            }
-        }
-        // Objects packed in object streams.
-        let packed: Vec<(V, Vec<u8>)> = objs.values().filter(|(v, s)| v.get("Type").and_then(V::name) == Some("ObjStm") && s.is_some()).map(|(v, s)| (v.clone(), s.clone().unwrap_or_default())).collect();
-        for (v, data) in packed {
-            let (n, first) = (v.get("N").and_then(V::num).unwrap_or(0.0) as usize, v.get("First").and_then(V::num).unwrap_or(0.0) as usize);
-            let mut lx = Lex { b: &data, i: 0 };
-            let mut heads = vec![];
-            for _ in 0..n.min(100_000) {
-                let (Some(V::Num(on)), Some(V::Num(off))) = (lx.val(0), lx.val(0)) else { break };
-                heads.push((on as u32, off as usize));
-            }
-            for (on, off) in heads {
-                let mut l = Lex { b: &data, i: first + off };
-                if let Some(val) = l.val(0) {
-                    objs.entry(on).or_insert((val, None));
-                }
-            }
-        }
-        Ok(Doc { objs })
-    }
-    fn resolve<'b>(&'b self, v: &'b V) -> &'b V {
-        let mut v = v;
-        for _ in 0..16 {
-            match v {
-                V::Ref(n) => match self.objs.get(n) {
-                    Some((x, _)) => v = x,
-                    None => return &V::Null,
-                },
-                _ => return v,
-            }
-        }
-        v
-    }
-    fn stream(&self, v: &V) -> Option<&[u8]> {
-        match v {
-            V::Ref(n) => self.objs.get(n).and_then(|x| x.1.as_deref()),
-            _ => None,
-        }
-    }
-    /// The pages, in order: (page dictionary, inherited resources, media box).
-    fn pages(&self) -> Vec<(V, V, [f64; 4])> {
-        let mut out = vec![];
-        let root = self.objs.values().find(|(v, _)| v.get("Type").and_then(V::name) == Some("Pages") && v.get("Parent").is_none()).map(|x| x.0.clone());
-        fn walk(d: &Doc, node: &V, res: &V, mb: [f64; 4], out: &mut Vec<(V, V, [f64; 4])>, depth: usize) {
-            if depth > 32 || out.len() > 10_000 {
-                return;
-            }
-            let res = node.get("Resources").map(|r| d.resolve(r).clone()).unwrap_or_else(|| res.clone());
-            let mb = node.get("MediaBox").map(|m| d.resolve(m)).and_then(|m| match m {
-                V::Arr(a) if a.len() == 4 => Some([0, 1, 2, 3].map(|k| d.resolve(&a[k]).num().unwrap_or(0.0))),
-                _ => None,
-            }).unwrap_or(mb);
-            match node.get("Type").and_then(V::name) {
-                Some("Page") => out.push((node.clone(), res, mb)),
-                _ => {
-                    if let Some(V::Arr(kids)) = node.get("Kids").map(|k| d.resolve(k)) {
-                        for k in kids {
-                            let kid = d.resolve(k).clone();
-                            walk(d, &kid, &res, mb, out, depth + 1);
-                        }
-                    }
-                }
-            }
-        }
-        match root {
-            Some(r) => walk(self, &r, &V::Null, [0.0, 0.0, 612.0, 792.0], &mut out, 0),
-            None => {
-                // No page tree found: every page object, in object order.
-                let mut ps: Vec<(&u32, &V)> = self.objs.iter().filter(|(_, (v, _))| v.get("Type").and_then(V::name) == Some("Page")).map(|(n, (v, _))| (n, v)).collect();
-                ps.sort_by_key(|x| *x.0);
-                for (_, v) in ps {
-                    walk(self, v, &V::Null, [0.0, 0.0, 612.0, 792.0], &mut out, 0);
-                }
-            }
-        }
-        out
-    }
-}
-
-fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if from >= hay.len() {
-        return None;
-    }
-    hay[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from)
-}
-
-type M = [f64; 6];
-const ID: M = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-
-/// a × b (PDF row-vector convention: a point is transformed by a, then by b).
-fn mul(a: &M, b: &M) -> M {
-    [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]]
-}
-
-fn ap(m: &M, p: [f64; 2]) -> [f64; 2] {
-    [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]]
-}
-
-fn scale(m: &M) -> f64 {
-    (m[0] * m[3] - m[1] * m[2]).abs().sqrt()
-}
-
-/// A font's ToUnicode map: code (as bytes) → text, and the code lengths it uses.
-#[derive(Default, Clone)]
-struct CMap {
-    map: HashMap<Vec<u8>, String>,
-    two: bool,
-}
-
-fn utf16(b: &[u8]) -> String {
-    let u: Vec<u16> = b.chunks(2).map(|c| ((c[0] as u16) << 8) | *c.get(1).unwrap_or(&0) as u16).collect();
-    String::from_utf16_lossy(&u)
-}
-
-fn cmap(data: &[u8]) -> CMap {
-    let mut cm = CMap::default();
-    let mut lx = Lex { b: data, i: 0 };
-    let mut toks: Vec<V> = vec![];
-    while let Some(v) = lx.val(0) {
-        toks.push(v);
-        if toks.len() > 400_000 {
-            break;
-        }
-    }
-    let mut i = 0;
-    while i < toks.len() {
-        match &toks[i] {
-            V::Op(o) if o == "beginbfchar" => {
-                i += 1;
-                while i + 1 < toks.len() && toks[i] != V::Op("endbfchar".into()) {
-                    if let (V::Str(c), V::Str(u)) = (&toks[i], &toks[i + 1]) {
-                        cm.two |= c.len() == 2;
-                        cm.map.insert(c.clone(), utf16(u));
-                    }
-                    i += 2;
-                }
-            }
-            V::Op(o) if o == "beginbfrange" => {
-                i += 1;
-                while i + 2 < toks.len() && toks[i] != V::Op("endbfrange".into()) {
-                    if let (V::Str(a), V::Str(z)) = (&toks[i], &toks[i + 1]) {
-                        cm.two |= a.len() == 2;
-                        let code = |b: &[u8]| b.iter().fold(0u32, |x, y| (x << 8) | *y as u32);
-                        let (lo, hi) = (code(a), code(z));
-                        let n = a.len();
-                        if hi >= lo && hi - lo < 65_536 {
-                            match &toks[i + 2] {
-                                V::Str(u) => {
-                                    let base: Vec<u16> = u.chunks(2).map(|c| ((c[0] as u16) << 8) | *c.get(1).unwrap_or(&0) as u16).collect();
-                                    for (k, c) in (lo..=hi).enumerate() {
-                                        let mut s = base.clone();
-                                        if let Some(l) = s.last_mut() {
-                                            *l = l.wrapping_add(k as u16);
-                                        }
-                                        cm.map.insert(c.to_be_bytes()[4 - n..].to_vec(), String::from_utf16_lossy(&s));
-                                    }
-                                }
-                                V::Arr(arr) => {
-                                    for (k, c) in (lo..=hi).enumerate() {
-                                        if let Some(V::Str(u)) = arr.get(k) {
-                                            cm.map.insert(c.to_be_bytes()[4 - n..].to_vec(), utf16(u));
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    i += 3;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    cm
-}
-
-struct State {
-    ctm: M,
-    lw: f64,
-    dash: bool,
-    font: Option<CMap>,
-    size: f64,
-}
-
-struct Run<'a> {
-    d: &'a Doc,
-    ents: Vec<Ent>,
-    layers: Vec<String>,
-    ops: usize,
-    images: usize,
-    fonts: HashMap<String, Option<CMap>>,
-}
-
-impl Run<'_> {
-    fn font(&mut self, res: &V, name: &str) -> Option<CMap> {
-        let key = format!("{:p}/{name}", res as *const V);
-        if let Some(f) = self.fonts.get(&key) {
-            return f.clone();
-        }
-        let f = res.get("Font").map(|x| self.d.resolve(x)).and_then(|fs| fs.get(name)).and_then(|r| {
-            let fd = self.d.resolve(r);
-            let tu = fd.get("ToUnicode")?;
-            self.d.stream(tu).map(cmap)
-        });
-        self.fonts.insert(key, f.clone());
-        f
-    }
-
-    fn text(&self, s: &[u8], f: &Option<CMap>) -> String {
-        match f {
-            Some(cm) if !cm.map.is_empty() => {
-                let step = if cm.two { 2 } else { 1 };
-                s.chunks(step).map(|c| cm.map.get(c).cloned().unwrap_or_default()).collect()
-            }
-            // A simple font: Latin-1 is close enough for tags and numbers.
-            _ => s.iter().map(|&c| if c >= 32 { c as char } else { ' ' }).collect(),
-        }
-    }
-
-    fn content(&mut self, data: &[u8], res: &V, st0: State, depth: usize) {
-        if depth > 12 {
-            return;
-        }
-        let mut stack: Vec<State> = vec![];
-        let mut st = st0;
-        let mut path: Vec<(Vec<[f64; 2]>, bool)> = vec![];
-        let mut cur = [0.0, 0.0];
-        let mut start = [0.0, 0.0];
-        let (mut tm, mut tlm, mut leading) = (ID, ID, 0.0);
-        let mut args: Vec<V> = vec![];
-        let mut lx = Lex { b: data, i: 0 };
-        let n = |a: &[V], k: usize| a.get(k).and_then(V::num).unwrap_or(0.0);
-        while let Some(v) = lx.val(0) {
-            let V::Op(op) = v else {
-                args.push(v);
-                continue;
-            };
-            self.ops += 1;
-            if self.ops > MAX_OPS {
-                break;
-            }
-            let a = std::mem::take(&mut args);
-            match op.as_str() {
-                "q" => stack.push(State { ctm: st.ctm, lw: st.lw, dash: st.dash, font: st.font.clone(), size: st.size }),
-                "Q" => {
-                    if let Some(s) = stack.pop() {
-                        st = s;
-                    }
-                }
-                "cm" if a.len() >= 6 => st.ctm = mul(&[n(&a, 0), n(&a, 1), n(&a, 2), n(&a, 3), n(&a, 4), n(&a, 5)], &st.ctm),
-                "w" => st.lw = n(&a, 0).abs(),
-                "d" => st.dash = matches!(a.first(), Some(V::Arr(x)) if x.iter().any(|y| y.num().unwrap_or(0.0) > 0.0)),
-                "m" => {
-                    cur = [n(&a, 0), n(&a, 1)];
-                    start = cur;
-                    path.push((vec![cur], false));
-                }
-                "l" => {
-                    cur = [n(&a, 0), n(&a, 1)];
-                    match path.last_mut() {
-                        Some(p) => p.0.push(cur),
-                        None => path.push((vec![cur], false)),
-                    }
-                }
-                "c" | "v" | "y" => {
-                    let (p1, p2, p3) = match op.as_str() {
-                        "c" => ([n(&a, 0), n(&a, 1)], [n(&a, 2), n(&a, 3)], [n(&a, 4), n(&a, 5)]),
-                        "v" => (cur, [n(&a, 0), n(&a, 1)], [n(&a, 2), n(&a, 3)]),
-                        _ => ([n(&a, 0), n(&a, 1)], [n(&a, 2), n(&a, 3)], [n(&a, 2), n(&a, 3)]),
-                    };
-                    let p0 = cur;
-                    let pts: Vec<[f64; 2]> = (1..=6).map(|k| {
-                        let t = k as f64 / 6.0;
-                        let u = 1.0 - t;
-                        [u * u * u * p0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t * t * t * p3[0], u * u * u * p0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t * t * t * p3[1]]
-                    }).collect();
-                    match path.last_mut() {
-                        Some(p) => p.0.extend(pts),
-                        None => path.push((pts, false)),
-                    }
-                    cur = p3;
-                }
-                "h" => {
-                    if let Some(p) = path.last_mut() {
-                        p.1 = true;
-                    }
-                    cur = start;
-                }
-                "re" => {
-                    let (x, y, w, h) = (n(&a, 0), n(&a, 1), n(&a, 2), n(&a, 3));
-                    path.push((vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]], true));
-                    cur = [x, y];
-                }
-                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
-                    let fill = op.starts_with(['f', 'F', 'B', 'b']);
-                    let close = matches!(op.as_str(), "s" | "b" | "b*") || fill;
-                    let wmm = st.lw * scale(&st.ctm) * 25.4 / 72.0;
-                    let layer = if fill && !op.starts_with(['B', 'b']) { "PDF FILL" } else if st.dash { "PDF SIG" } else if wmm <= 0.3 { "PDF MINOR" } else { "PDF" };
-                    for (pts, closed) in path.drain(..) {
-                        if pts.len() < 2 {
-                            continue;
-                        }
-                        let pts: Vec<[f64; 2]> = pts.into_iter().map(|p| ap(&st.ctm, p)).collect();
-                        self.ents.push(Ent::Poly { pts, closed: closed || close, fill: fill && op.starts_with(['f', 'F']) });
-                        self.layers.push(layer.into());
-                    }
-                }
-                "n" => path.clear(),
-                "BT" => {
-                    tm = ID;
-                    tlm = ID;
-                }
-                "Tf" => {
-                    st.size = n(&a, 1);
-                    let name = a.first().and_then(V::name).unwrap_or("").to_string();
-                    st.font = self.font(res, &name);
-                }
-                "TL" => leading = n(&a, 0),
-                "Td" | "TD" => {
-                    if op == "TD" {
-                        leading = -n(&a, 1);
-                    }
-                    tlm = mul(&[1.0, 0.0, 0.0, 1.0, n(&a, 0), n(&a, 1)], &tlm);
-                    tm = tlm;
-                }
-                "Tm" if a.len() >= 6 => {
-                    tlm = [n(&a, 0), n(&a, 1), n(&a, 2), n(&a, 3), n(&a, 4), n(&a, 5)];
-                    tm = tlm;
-                }
-                "T*" => {
-                    tlm = mul(&[1.0, 0.0, 0.0, 1.0, 0.0, -leading], &tlm);
-                    tm = tlm;
-                }
-                "Tj" | "TJ" | "'" | "\"" => {
-                    if op == "'" || op == "\"" {
-                        tlm = mul(&[1.0, 0.0, 0.0, 1.0, 0.0, -leading], &tlm);
-                        tm = tlm;
-                    }
-                    let mut s = String::new();
-                    for x in &a {
-                        match x {
-                            V::Str(b) => s.push_str(&self.text(b, &st.font)),
-                            V::Arr(parts) => {
-                                for y in parts {
-                                    match y {
-                                        V::Str(b) => s.push_str(&self.text(b, &st.font)),
-                                        V::Num(k) if *k < -200.0 => s.push(' '),
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    let s = s.trim().to_string();
-                    if !s.is_empty() {
-                        let m = mul(&tm, &st.ctm);
-                        let h = (st.size * scale(&m)).abs();
-                        self.ents.push(Ent::Text { p: ap(&m, [0.0, 0.0]), h: if h > 0.0 { h } else { 7.0 }, s: s.clone(), rot: m[1].atan2(m[0]).to_degrees(), anchor: 0 });
-                        self.layers.push("PDF TEXT".into());
-                        // Move along the line by about the text's width.
-                        tm = mul(&[1.0, 0.0, 0.0, 1.0, 0.5 * st.size * s.chars().count() as f64, 0.0], &tm);
-                    }
-                }
-                "Do" => {
-                    let Some(name) = a.first().and_then(V::name) else { continue };
-                    let Some(xr) = res.get("XObject").map(|x| self.d.resolve(x)).and_then(|x| x.get(name)).cloned() else { continue };
-                    let xo = self.d.resolve(&xr).clone();
-                    match xo.get("Subtype").and_then(V::name) {
-                        Some("Image") => self.images += 1,
-                        Some("Form") => {
-                            let Some(data) = self.d.stream(&xr).map(|s| s.to_vec()) else { continue };
-                            let m = match xo.get("Matrix").map(|x| self.d.resolve(x)) {
-                                Some(V::Arr(x)) if x.len() == 6 => [0, 1, 2, 3, 4, 5].map(|k| x[k].num().unwrap_or(0.0)),
-                                _ => ID,
-                            };
-                            let r = xo.get("Resources").map(|x| self.d.resolve(x).clone()).unwrap_or_else(|| res.clone());
-                            let inner = State { ctm: mul(&m, &st.ctm), lw: st.lw, dash: st.dash, font: st.font.clone(), size: st.size };
-                            self.content(&data, &r, inner, depth + 1);
-                        }
-                        _ => {}
-                    }
-                }
-                "BI" => {
-                    // An inline image: skip to its end.
-                    self.images += 1;
-                    if let Some(k) = find(data, b"EI", lx.i) {
-                        lx.i = k + 2;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    Ok(pdf)
 }
 
 /// How many pages a PDF has.
 pub fn page_count(bytes: &[u8]) -> Result<usize, String> {
-    Ok(Doc::read(bytes)?.pages().len())
+    guarded(|| Ok(open(bytes)?.pages().len()))
+}
+
+/// What a page draws, collected for the converter.
+struct Grab {
+    ents: Vec<Ent>,
+    layers: Vec<String>,
+    /// The page's height in points (the interpreter's y runs down; the drawing's runs up).
+    h: f64,
+    images: usize,
+    full: bool,
+    /// The last run of text, kept until the next shows whether it carries on from it.
+    pend: Option<Run>,
+}
+
+/// A run of glyphs on one baseline: where it starts and ends (the interpreter's points, y down),
+/// its size, its turn (degrees) and its letters.
+struct Run {
+    at: Point,
+    end: Point,
+    h: f64,
+    rot: f64,
+    s: String,
+}
+
+impl Grab {
+    fn up(&self, p: Point) -> [f64; 2] {
+        [p.x, self.h - p.y]
+    }
+    fn push(&mut self, e: Ent, layer: &str) {
+        if self.ents.len() >= MAX_ENTS {
+            self.full = true;
+            return;
+        }
+        self.ents.push(e);
+        self.layers.push(layer.into());
+    }
+    /// A run of glyphs. A PDF often shows one word or label in pieces (a few letters, then the rest
+    /// placed after them); a run that carries on from the last on its baseline joins it: touching,
+    /// as one word; a space apart, with a space (0.11.10).
+    fn run(&mut self, r: Run) {
+        if let Some(p) = self.pend.as_mut() {
+            let hh = p.h.max(1.0);
+            let u = Point::new(p.rot.to_radians().cos(), -p.rot.to_radians().sin());
+            let d = r.at - p.end;
+            let along = d.x * u.x + d.y * u.y;
+            let across = (r.at - p.at).x * -u.y + (r.at - p.at).y * u.x;
+            if (r.rot - p.rot).abs() < 2.0 && (r.h - p.h).abs() < 0.2 * hh && across.abs() < 0.25 * hh && along > -0.5 * hh && along < 0.6 * hh {
+                if along > 0.15 * hh && !p.s.ends_with(' ') && !r.s.starts_with(' ') {
+                    p.s.push(' ');
+                }
+                p.s.push_str(&r.s);
+                p.end = r.end;
+                return;
+            }
+        }
+        self.flush();
+        self.pend = Some(r);
+    }
+    fn flush(&mut self) {
+        if let Some(r) = self.pend.take() {
+            self.text(r.at, r.h, r.rot, &r.s);
+        }
+    }
+    fn text(&mut self, at: Point, h: f64, rot: f64, s: &str) {
+        let s = s.trim();
+        if !s.is_empty() {
+            let p = self.up(at);
+            self.push(Ent::Text { p, h: if h > 0.0 { h } else { 7.0 }, s: crate::clip(s, 200), rot, anchor: 0 }, "PDF TEXT");
+        }
+    }
+}
+
+/// A path as polylines (curves as six points each), each with whether it was closed.
+fn polylines(path: &BezPath, t: Affine) -> Vec<(Vec<Point>, bool)> {
+    let mut out: Vec<(Vec<Point>, bool)> = vec![];
+    let mut last = Point::ZERO;
+    let mut start = Point::ZERO;
+    let cubic = |p0: Point, p1: Point, p2: Point, p3: Point, v: &mut Vec<Point>| {
+        for k in 1..=6 {
+            let s = k as f64 / 6.0;
+            let u = 1.0 - s;
+            v.push(Point::new(
+                u * u * u * p0.x + 3.0 * u * u * s * p1.x + 3.0 * u * s * s * p2.x + s * s * s * p3.x,
+                u * u * u * p0.y + 3.0 * u * u * s * p1.y + 3.0 * u * s * s * p2.y + s * s * s * p3.y,
+            ));
+        }
+    };
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                let q = t * p;
+                out.push((vec![q], false));
+                last = q;
+                start = q;
+            }
+            PathEl::LineTo(p) => {
+                let q = t * p;
+                if out.is_empty() {
+                    out.push((vec![last], false));
+                }
+                out.last_mut().unwrap().0.push(q);
+                last = q;
+            }
+            PathEl::QuadTo(c, p) => {
+                let (c, q) = (t * c, t * p);
+                if out.is_empty() {
+                    out.push((vec![last], false));
+                }
+                let (c1, c2) = (last + (c - last) * (2.0 / 3.0), q + (c - q) * (2.0 / 3.0));
+                cubic(last, c1, c2, q, &mut out.last_mut().unwrap().0);
+                last = q;
+            }
+            PathEl::CurveTo(c1, c2, p) => {
+                let q = t * p;
+                if out.is_empty() {
+                    out.push((vec![last], false));
+                }
+                cubic(last, t * c1, t * c2, q, &mut out.last_mut().unwrap().0);
+                last = q;
+            }
+            PathEl::ClosePath => {
+                if let Some(p) = out.last_mut() {
+                    p.1 = true;
+                }
+                last = start;
+            }
+        }
+    }
+    out.retain(|p| p.0.len() >= 2);
+    out
+}
+
+impl<'a> Device<'a> for Grab {
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        let t = props.transform;
+        let (stroke, fill_only) = match mode {
+            DrawMode::Fill(_) => (None, true),
+            DrawMode::Stroke(s) => (Some(s), false),
+            DrawMode::FillAndStroke(_, s) => (Some(s), false),
+            DrawMode::Invisible => return,
+        };
+        let layer = match stroke {
+            None => "PDF FILL",
+            Some(s) => {
+                let wmm = s.line_width as f64 * t.determinant().abs().sqrt() * 25.4 / 72.0;
+                if s.dash_array.iter().any(|d| *d > 0.0) {
+                    "PDF SIG"
+                } else if wmm <= 0.3 {
+                    "PDF MINOR"
+                } else {
+                    "PDF"
+                }
+            }
+        };
+        let closing = !matches!(mode, DrawMode::Stroke(_));
+        for (pts, closed) in polylines(path, t) {
+            let pts: Vec<[f64; 2]> = pts.into_iter().map(|p| self.up(p)).collect();
+            self.push(Ent::Poly { pts, closed: closed || closing, fill: fill_only }, layer);
+        }
+    }
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+        // One text per run of glyphs, cut where a gap is wider than a few characters; where each
+        // piece ends: its last glyph and one more glyph's step (its glyphs' mean step, else about
+        // half its size).
+        let mut s = String::new();
+        let mut first: Option<(Point, f64, f64)> = None;
+        let mut prev: Option<Point> = None;
+        let mut count = 0usize;
+        let piece = |at: Point, last: Point, n: usize, h: f64, rot: f64, s: &str| {
+            let u = Point::new(rot.to_radians().cos(), -rot.to_radians().sin());
+            let step = if n > 1 { (last - at).hypot() / (n - 1) as f64 } else { 0.55 * h };
+            Run { at, end: Point::new(last.x + u.x * step, last.y + u.y * step), h, rot, s: s.to_string() }
+        };
+        for g in run.glyphs() {
+            let t = props.transform * g.transform();
+            let o = t * Point::ZERO;
+            // Glyph space is a thousandth of the text size.
+            let h = t.determinant().abs().sqrt() * 1000.0;
+            if let (Some(pv), Some((at, hh, rot))) = (prev, first) {
+                if (o - pv).hypot() > 3.0 * hh.max(1.0) {
+                    let r = piece(at, pv, count, if hh > 0.0 { hh } else { 7.0 }, rot, &s);
+                    self.run(r);
+                    s.clear();
+                    first = None;
+                    count = 0;
+                }
+            }
+            if first.is_none() {
+                let [a, b, ..] = t.as_coeffs();
+                first = Some((o, h, (-b).atan2(a).to_degrees()));
+            }
+            count += 1;
+            match g.as_unicode() {
+                Some(BfString::Char(c)) if !c.is_control() => s.push(c),
+                Some(BfString::String(x)) => s.extend(x.chars().filter(|c| !c.is_control())),
+                _ => {}
+            }
+            prev = Some(o);
+        }
+        if let (Some((at, hh, rot)), Some(last)) = (first, prev) {
+            let r = piece(at, last, count, if hh > 0.0 { hh } else { 7.0 }, rot, &s);
+            self.run(r);
+        }
+    }
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {
+        self.images += 1;
+    }
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+fn grab(pdf: &Pdf, page: usize) -> Result<(Grab, f64, f64), String> {
+    let pages = pdf.pages();
+    let pg = pages.get(page).ok_or_else(|| format!("That PDF has {} pages.", pages.len()))?;
+    let (w, h) = pg.render_dimensions();
+    let (w, h) = (w as f64, h as f64);
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(pg.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, w, h), &cache, pg.xref(), InterpreterSettings::default());
+    let mut g = Grab { ents: vec![], layers: vec![], h, images: 0, full: false, pend: None };
+    interpret_page(pg, &mut ctx, &mut g);
+    g.flush();
+    Ok((g, w, h))
 }
 
 /// One page of a PDF (from 0) as a drawing, in points (1/72 in) with y up, like a DXF's model
-/// space. Warnings say what was skipped.
+/// space. Warnings say what was left out.
 pub fn read(bytes: &[u8], page: usize) -> Result<(Dxf, Vec<String>), String> {
-    let d = Doc::read(bytes)?;
-    let pages = d.pages();
-    if pages.is_empty() {
-        return Err("That PDF has no pages Datum Schema can read.".into());
-    }
-    let (pg, res, _) = pages.get(page).ok_or_else(|| format!("That PDF has {} pages.", pages.len()))?;
-    let mut data: Vec<u8> = vec![];
-    match pg.get("Contents") {
-        Some(V::Arr(a)) => {
-            for x in a {
-                if let Some(s) = d.stream(x) {
-                    data.extend_from_slice(s);
-                    data.push(b'\n');
-                }
-            }
+    guarded(|| {
+        let pdf = open(bytes)?;
+        let (g, _, _) = grab(&pdf, page)?;
+        let paths = g.ents.iter().filter(|e| matches!(e, Ent::Poly { .. })).count();
+        if paths == 0 && g.images > 0 {
+            return Err("That PDF page is a scanned image, not a drawing: put it behind a sheet (Sheets › Old Drawing) to trace over.".into());
         }
-        Some(r) => {
-            if let Some(V::Arr(a)) = Some(d.resolve(r)).filter(|x| matches!(x, V::Arr(_))) {
-                for x in a {
-                    if let Some(s) = d.stream(x) {
-                        data.extend_from_slice(s);
-                        data.push(b'\n');
-                    }
-                }
-            } else if let Some(s) = d.stream(r) {
-                data.extend_from_slice(s);
-            }
+        if paths == 0 {
+            return Err("That PDF page has no lines Datum Schema can read.".into());
         }
-        None => {}
-    }
-    let mut run = Run { d: &d, ents: vec![], layers: vec![], ops: 0, images: 0, fonts: HashMap::new() };
-    run.content(&data, res, State { ctm: ID, lw: 1.0, dash: false, font: None, size: 10.0 }, 0);
-    let mut warnings = vec![];
-    let paths = run.ents.iter().filter(|e| matches!(e, Ent::Poly { .. })).count();
-    if paths == 0 && run.images > 0 {
-        return Err("That PDF page is a scanned image, not a drawing: save the page as PNG or JPEG and put it behind a sheet (Sheets › Old Drawing) to trace over.".into());
-    }
-    if paths == 0 {
-        return Err("That PDF page has no lines Datum Schema can read.".into());
-    }
-    if run.images > 0 {
-        warnings.push(format!("{} images on the page were skipped.", run.images));
-    }
-    if run.ops > MAX_OPS {
-        warnings.push("The page is very large; only part of it was read.".into());
-    }
-    if pages.len() > 1 {
-        warnings.push(format!("The PDF has {} pages; page {} was read.", pages.len(), page + 1));
-    }
-    Ok((Dxf { mm: 25.4 / 72.0, blocks: HashMap::new(), ents: run.ents, layers: run.layers, skipped: Default::default() }, warnings))
+        let mut warnings = vec![];
+        if g.full {
+            warnings.push("The page is very large; only part of it was read.".into());
+        }
+        Ok((Dxf { mm: 25.4 / 72.0, blocks: HashMap::new(), ents: g.ents, layers: g.layers, skipped: Default::default() }, warnings))
+    })
+}
+
+/// A page drawn as a PNG picture, `scale` pixels a point; with its size in pixels.
+pub fn picture(bytes: &[u8], page: usize, scale: f32) -> Result<(Vec<u8>, u32, u32), String> {
+    guarded(|| {
+        let pdf = open(bytes)?;
+        let pages = pdf.pages();
+        let pg = pages.get(page).ok_or_else(|| format!("That PDF has {} pages.", pages.len()))?;
+        let (w, h) = pg.render_dimensions();
+        // At most about 64 million pixels (a large sheet at the usual scale is about 25 million).
+        let scale = scale.min((64.0e6 / (w as f64 * h as f64).max(1.0)).sqrt() as f32).max(0.05);
+        let ps = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
+        let px = hayro::render(pg, &hayro::RenderCache::new(), &InterpreterSettings::default(), &hayro::RenderSettings::default(), &ps);
+        let (pw, ph) = (px.width() as u32, px.height() as u32);
+        let png = encode_png(&px).ok_or("That PDF page could not be drawn.")?;
+        Ok((png, pw, ph))
+    })
+}
+
+/// A drawn page as a PNG: in grey when it has no colour (most of a drawing), else in colour, with
+/// a quick compression (a large page took more than a second with the usual one; 0.11.10).
+fn encode_png(px: &hayro::vello_cpu::Pixmap) -> Option<Vec<u8>> {
+    // On white, every pixel is opaque, so its premultiplied colour is its colour.
+    let rgba = px.data_as_u8_slice();
+    let grey = rgba.chunks_exact(4).all(|c| c[0] == c[1] && c[1] == c[2]);
+    let pixels: Vec<u8> = if grey { rgba.chunks_exact(4).map(|c| c[0]).collect() } else { rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect() };
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, px.width() as u32, px.height() as u32);
+    enc.set_color(if grey { png::ColorType::Grayscale } else { png::ColorType::Rgb });
+    enc.set_depth(png::BitDepth::Eight);
+    // Each row from the one above, then a light deflate: about as small as the usual compression
+    // (2.8 MB for an A1 page against 2.7) in a quarter of the time.
+    enc.set_deflate_compression(png::DeflateCompression::Level(3));
+    enc.set_filter(png::Filter::Up);
+    let mut w = enc.write_header().ok()?;
+    w.write_image_data(&pixels).ok()?;
+    w.finish().ok()?;
+    Some(out)
+}
+
+/// A page as a data URL picture (for the page chooser, or behind a sheet).
+pub fn picture_url(bytes: &[u8], page: usize, scale: f32) -> Result<String, String> {
+    use base64::Engine;
+    let (png, _, _) = picture(bytes, page, scale)?;
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+}
+
+/// One page, as the page chooser shows it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct PageInfo {
+    /// From 0.
+    pub n: usize,
+    pub w_mm: f64,
+    pub h_mm: f64,
+    /// What its title block says (empty when it was not found).
+    pub number: String,
+    pub title: String,
+    pub rev: String,
+    /// A small picture (PNG data URL), about 240 pixels wide.
+    pub thumb: String,
+    /// Paths and texts on it; zero paths with pictures is a scan.
+    pub paths: usize,
+    pub texts: usize,
+    pub images: usize,
+}
+
+/// Every page (up to `MAX_PAGES`): its size, its title block, a small picture.
+pub fn pages(bytes: &[u8], thumbs: bool) -> Result<Vec<PageInfo>, String> {
+    guarded(|| {
+        let pdf = open(bytes)?;
+        let n = pdf.pages().len().min(MAX_PAGES);
+        let mut v = vec![];
+        for i in 0..n {
+            let (g, w, h) = grab(&pdf, i)?;
+            let paths = g.ents.iter().filter(|e| matches!(e, Ent::Poly { .. })).count();
+            let texts = g.ents.len() - paths;
+            let d = Dxf { mm: 25.4 / 72.0, blocks: HashMap::new(), ents: g.ents, layers: g.layers, skipped: Default::default() };
+            let tb = title_block(&d, w, h);
+            let thumb = if thumbs { picture_url(bytes, i, (240.0 / w.max(1.0)) as f32).unwrap_or_default() } else { String::new() };
+            v.push(PageInfo { n: i, w_mm: w * 25.4 / 72.0, h_mm: h * 25.4 / 72.0, number: tb.number, title: tb.title, rev: tb.rev, thumb, paths, texts, images: g.images });
+        }
+        Ok(v)
+    })
+}
+
+/// A page's size in points.
+pub fn page_size(bytes: &[u8], page: usize) -> Result<(f64, f64), String> {
+    guarded(|| {
+        let pdf = open(bytes)?;
+        let pages = pdf.pages();
+        let pg = pages.get(page).ok_or_else(|| format!("That PDF has {} pages.", pages.len()))?;
+        let (w, h) = pg.render_dimensions();
+        Ok((w as f64, h as f64))
+    })
+}
+
+/// A page's words in the symbol language, in millimetres from its top left (y down), kept with its
+/// picture behind a sheet so they can still be read (Tags to Place). `h`: the page's height, points.
+pub fn words(d: &Dxf, h: f64) -> String {
+    let mm = 25.4 / 72.0;
+    d.ents.iter().filter_map(|e| match e {
+        Ent::Text { p, h: th, s, .. } => {
+            let s: String = s.chars().map(|c| if c == ';' || c.is_control() { ',' } else { c }).collect();
+            (!s.trim().is_empty()).then(|| format!("t {:.2} {:.2} {:.2} {}", p[0] * mm, (h - p[1]) * mm, th * mm, s.trim()))
+        }
+        _ => None,
+    }).collect::<Vec<_>>().join("; ")
+}
+
+/// What a page's title block says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TitleBlock {
+    pub number: String,
+    pub title: String,
+    pub rev: String,
+}
+
+fn number_like(s: &str) -> bool {
+    let digits = s.chars().filter(|c| c.is_ascii_digit()).count();
+    let seps = s.chars().filter(|c| matches!(c, '-' | '_' | '.' | '/')).count();
+    digits >= 3 && seps >= 1 && (6..=60).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+}
+
+fn rev_like(s: &str) -> bool {
+    (1..=3).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// The drawing number, revision and title from the text in a page's title block (its lower right):
+/// the value beside or under its label ("DRAWING NUMBER", "DWG NO", "REV", "DRAWING TITLE"…), else
+/// the largest text there that looks like a drawing number. `w`, `h`: the page, in points.
+pub fn title_block(d: &Dxf, w: f64, h: f64) -> TitleBlock {
+    type T = ([f64; 2], f64, String);
+    let texts: Vec<T> = d.ents.iter().filter_map(|e| match e { Ent::Text { p, h, s, .. } => Some((*p, *h, s.trim().to_string())), _ => None }).filter(|t| t.0[0] > 0.45 * w && t.0[1] < 0.55 * h && !t.2.is_empty()).collect();
+    // Labels compared in capitals without spaces ("DRAW ING NO:" is a drawing number's label).
+    let up = |s: &str| s.to_uppercase().replace(' ', "");
+    let label = |s: &str, keys: &[&str]| { let u = up(s); keys.iter().any(|k| u.contains(&k.replace(' ', ""))) };
+    // After a label's colon, on the same text ("REV: E1").
+    let after = |s: &str| s.split_once(':').map(|x| x.1.trim().to_string()).filter(|x| !x.is_empty());
+    // How near t is to label l: beside it on its line, else under it.
+    let near = |l: &T, t: &T| -> Option<f64> {
+        let hh = l.1.max(1.0);
+        let (dx, dy) = (t.0[0] - l.0[0], l.0[1] - t.0[1]);
+        if dy.abs() < 0.8 * hh && dx > 0.0 && dx < 60.0 * hh {
+            Some(dx)
+        } else if dy > 0.3 * hh && dy < 4.0 * hh && dx > -40.0 * hh && dx < 60.0 * hh {
+            Some(dy * 3.0 + dx.abs() * 0.2)
+        } else {
+            None
+        }
+    };
+    let best = |labels: &[&T], ok: &dyn Fn(&str) -> bool| -> Option<String> {
+        let mut c: Vec<(f64, &T)> = labels.iter().flat_map(|l| texts.iter().filter(|t| ok(&t.2) && t.2 != l.2).filter_map(move |t| near(l, t).map(|d| (d, t)))).collect();
+        c.sort_by(|a, b| a.0.total_cmp(&b.0));
+        c.first().map(|x| x.1 .2.clone())
+    };
+    let num_keys = ["DRAWING NUMBER", "DRAWING NO", "DWG NO", "DWG. NO", "DWG NUMBER", "DOCUMENT NO", "DOCUMENT NUMBER", "DOC NO", "DOC. NO", "DRAWING No"];
+    // The owner's number before a contractor's or vendor's.
+    let theirs = |t: &T| label(&t.2, &["CONTRACTOR", "VENDOR", "SUPPLIER", "SUBCONTRACTOR"]);
+    let mut num_labels: Vec<&T> = texts.iter().filter(|t| label(&t.2, &num_keys)).collect();
+    num_labels.sort_by_key(|t| theirs(t));
+    // A label with a colon names a field; one without may head a table of reference drawings.
+    let refs: Vec<&T> = texts.iter().filter(|t| up(&t.2).starts_with("REFERENCE")).collect();
+    let in_refs = |t: &T| refs.iter().any(|r| { let hh = r.1.max(1.0); let (dx, dy) = (t.0[0] - r.0[0], r.0[1] - t.0[1]); dy > 0.0 && dy < 6.0 * hh && dx.abs() < 40.0 * hh });
+    let ours: Vec<&T> = num_labels.iter().copied().filter(|t| !theirs(t) && !in_refs(t)).collect();
+    let fields: Vec<&T> = ours.iter().copied().filter(|t| t.2.trim_end().ends_with(':')).collect();
+    let number = num_labels.iter().filter_map(|l| after(&l.2).filter(|x| number_like(x))).next()
+        .or_else(|| best(&fields, &number_like))
+        .or_else(|| best(&ours, &number_like))
+        .or_else(|| best(&num_labels, &number_like))
+        .or_else(|| texts.iter().filter(|t| number_like(&t.2)).max_by(|a, b| a.1.total_cmp(&b.1).then(a.2.len().cmp(&b.2.len()))).map(|t| t.2.clone()))
+        .unwrap_or_default();
+    let rev_labels: Vec<&T> = texts.iter().filter(|t| { let u = up(&t.2); (u.starts_with("REV") && u.len() <= 9) || u.starts_with("REVISION:") }).collect();
+    let rev = rev_labels.iter().filter_map(|l| after(&l.2).filter(|x| rev_like(x))).next()
+        .or_else(|| { let mut c: Vec<(f64, &T)> = rev_labels.iter().flat_map(|l| texts.iter().filter(|t| rev_like(&t.2) && !up(&t.2).starts_with("REV")).filter_map(move |t| { let hh = l.1.max(1.0); let (dx, dy) = (t.0[0] - l.0[0], (l.0[1] - t.0[1]).abs()); (dy < 0.8 * hh && dx > 0.0 && dx < 20.0 * hh).then_some((dx, t)) })).collect(); c.sort_by(|a, b| a.0.total_cmp(&b.0)); c.first().map(|x| x.1 .2.clone()) })
+        .unwrap_or_default();
+    let title_labels: Vec<&T> = texts.iter().filter(|t| { let u = up(&t.2); u.starts_with("DRAWINGTITLE") || u.starts_with("DWGTITLE") || u == "TITLE" || u == "TITLE:" }).collect();
+    let title = title_labels.first().map(|l| {
+        if let Some(x) = after(&l.2) {
+            return x;
+        }
+        let hh = l.1.max(1.0);
+        let mut lines: Vec<&T> = texts.iter().filter(|t| { let (dx, dy) = (t.0[0] - l.0[0], l.0[1] - t.0[1]); dy > -0.8 * hh && dy < 9.0 * hh && dx > -10.0 * hh && dx < 80.0 * hh && t.2 != l.2 && !t.2.contains(':') }).collect();
+        lines.sort_by(|a, b| b.0[1].total_cmp(&a.0[1]).then(a.0[0].total_cmp(&b.0[0])));
+        lines.into_iter().take(4).map(|t| t.2.clone()).collect::<Vec<_>>().join(", ")
+    }).unwrap_or_default();
+    TitleBlock { number: crate::clip(&number, 60), title: crate::clip(&title, 120), rev: crate::clip(&rev, 8) }
 }
 
 /// A small PDF by hand (for tests and the test server): a page whose content draws a thick line,
@@ -835,12 +526,70 @@ pub fn sample(flate: bool) -> Vec<u8> {
     s4.extend_from_slice(b"\nendstream");
     obj(4, &s4);
     obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-    obj(6, b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /ToUnicode 7 0 R >>");
+    obj(6, b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor << /Type /FontDescriptor /FontName /X /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >> >>] /ToUnicode 7 0 R >>");
     let mut s7 = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
     s7.extend_from_slice(cmap.as_bytes());
     s7.extend_from_slice(b"\nendstream");
     obj(7, &s7);
     b.extend_from_slice(b"trailer << /Root 1 0 R >>\n%%EOF\n");
+    b
+}
+
+/// A PDF of several pages by hand (for tests and the test server), with what real P&ID sets have:
+/// each page a drawing (a line through a valve drawn once as a form and used twice, an instrument
+/// bubble with its tag, a dashed signal), a picture (a logo), and a title block whose drawing
+/// number, revision and title are in a font with a ToUnicode map, under their labels.
+#[doc(hidden)]
+pub fn sample_pages(n: usize) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = vec![];
+    let stream = |dict: &str, data: &[u8]| { let mut s = format!("<< /Length {}{dict} >>\nstream\n", data.len()).into_bytes(); s.extend_from_slice(data); s.extend_from_slice(b"\nendstream"); s };
+    // 1 catalog, 2 pages, 3 Helvetica, 4 a CID font, 5 its ToUnicode, 6 the valve form, 7 the logo.
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 8 + 2 * i)).collect();
+    objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).into_bytes());
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    objs.push(b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor << /Type /FontDescriptor /FontName /X /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >> >>] /ToUnicode 5 0 R >>".to_vec());
+    // Each two-byte code is its ASCII letter.
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0020> <007E> <0020> endbfrange endcmap end end";
+    objs.push(stream("", cmap.as_bytes()));
+    objs.push(stream(" /Type /XObject /Subtype /Form /BBox [-10 -10 10 10]", b"1 w -8 -6 m -8 6 l 0 0 l h S 8 -6 m 8 6 l 0 0 l h S"));
+    objs.push(stream(" /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[200, 0, 0, 0, 200, 0, 0, 0, 200, 200, 200, 0]));
+    let cid = |s: &str| s.bytes().map(|b| format!("00{b:02X}")).collect::<String>();
+    for i in 0..n {
+        let number = format!("TEST-PX-PID-{:05}", 10031 + i);
+        let content = format!(
+            "q 2 w 60 300 m 380 300 l S 420 300 m 760 300 l S Q\n\
+             q 1 0 0 1 400 300 cm /V Do Q\n\
+             q 1 0 0 1 560 300 cm /V Do Q\n\
+             q 1 w 417 380 m 417 390.5 427.5 401 438 401 c 448.5 401 459 390.5 459 380 c 459 369.5 448.5 359 438 359 c 427.5 359 417 369.5 417 380 c S Q\n\
+             BT /F1 8 Tf 1 0 0 1 430 382 Tm (FT) Tj ET BT /F1 8 Tf 1 0 0 1 427 372 Tm (6001A) Tj ET\n\
+             q 0.7 w [3 2] 0 d 438 359 m 438 310 l S Q\n\
+             q 0.5 w 900 40 m 1180 40 l 1180 160 l 900 160 l h S Q\n\
+             q 40 0 0 20 1110 130 cm /L Do Q\n\
+             BT /F2 6 Tf 1 0 0 1 905 110 Tm <{l1a}> Tj ET BT /F2 6 Tf 1 0 0 1 977 110 Tm <{l1b}> Tj ET BT /F2 9 Tf 1 0 0 1 905 98 Tm <{num}> Tj ET\n\
+             BT /F2 6 Tf 1 0 0 1 905 150 Tm <{c1}> Tj ET BT /F2 9 Tf 1 0 0 1 905 140 Tm <{c2}> Tj ET\n\
+             BT /F2 6 Tf 1 0 0 1 905 230 Tm <{r1}> Tj ET BT /F2 6 Tf 1 0 0 1 905 222 Tm <{r2}> Tj ET BT /F2 6 Tf 1 0 0 1 905 214 Tm <{r3}> Tj ET\n\
+             BT /F2 6 Tf 1 0 0 1 905 80 Tm <{l2}> Tj ET BT /F2 8 Tf 1 0 0 1 905 70 Tm <{t1}> Tj ET BT /F2 8 Tf 1 0 0 1 905 60 Tm <{t2}> Tj ET\n\
+             BT /F2 6 Tf 1 0 0 1 1100 48 Tm <{l3}> Tj ET BT /F2 8 Tf 1 0 0 1 1125 48 Tm <{rev}> Tj ET\n",
+            l1a = cid("COMPANY DRAW"), l1b = cid("ING NUMBER:"), c1 = cid("CONTRACTOR DRAWING NO:"), c2 = cid("C-9988-77"), r1 = cid("REFERENCE DRAWINGS"), r2 = cid("COMPANY DRAWING/DOCUMENT NUMBER"), r3 = cid("TEST-PX-PFD-10005"), num = cid(&number), l2 = cid("DRAWING TITLE:"), t1 = cid("PIPING AND INSTRUMENT DIAGRAM"), t2 = cid(&format!("TEST UNIT, SHEET {}", i + 1)), l3 = cid("REV:"), rev = cid("E1")
+        );
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1191 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /V 6 0 R /L 7 0 R >> >> /Contents {} 0 R >>", 9 + 2 * i).into_bytes());
+        objs.push(stream("", content.as_bytes()));
+    }
+    let mut b: Vec<u8> = b"%PDF-1.7\n".to_vec();
+    let mut at = vec![];
+    for (k, o) in objs.iter().enumerate() {
+        at.push(b.len());
+        b.extend_from_slice(format!("{} 0 obj\n", k + 1).as_bytes());
+        b.extend_from_slice(o);
+        b.extend_from_slice(b"\nendobj\n");
+    }
+    let x = b.len();
+    b.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for a in at {
+        b.extend_from_slice(format!("{a:010} 00000 n \n").as_bytes());
+    }
+    b.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
     b
 }
 
@@ -852,19 +601,26 @@ pub(crate) mod tests {
         super::sample(flate)
     }
 
+    fn texts(d: &Dxf) -> Vec<String> {
+        d.ents.iter().filter_map(|e| match e { Ent::Text { s, .. } => Some(s.clone()), _ => None }).collect()
+    }
+
     #[test]
     fn a_hand_written_pdf_reads_as_a_drawing() {
         for flate in [false, true] {
             let (d, w) = read(&sample(flate), 0).unwrap();
             assert!(w.is_empty(), "{w:?}");
             assert!((d.mm - 25.4 / 72.0).abs() < 1e-12);
-            let texts: Vec<String> = d.ents.iter().filter_map(|e| match e { Ent::Text { s, .. } => Some(s.clone()), _ => None }).collect();
-            assert!(texts.contains(&"FIC".to_string()) && texts.contains(&"101".to_string()), "{texts:?}");
-            assert!(texts.contains(&"P-1".to_string()), "the ToUnicode map: {texts:?}");
+            let t = texts(&d);
+            assert!(t.contains(&"FIC".to_string()) && t.contains(&"101".to_string()), "{t:?}");
+            assert!(t.contains(&"P-1".to_string()), "the ToUnicode map: {t:?}");
+            // The text's size and place, in points with y up.
+            let fic = d.ents.iter().find_map(|e| match e { Ent::Text { s, p, h, .. } if s == "FIC" => Some((*p, *h)), _ => None }).unwrap();
+            assert!((fic.0[0] - 292.0).abs() < 0.5 && (fic.0[1] - 402.0).abs() < 0.5 && (fic.1 - 8.0).abs() < 0.3, "{fic:?}");
             // Lines with their layers: thick, dashed; the circle as a closed polyline.
             let layer = |i: usize| d.layers[i].as_str();
             let polys: Vec<(usize, &Vec<[f64; 2]>, bool)> = d.ents.iter().enumerate().filter_map(|(i, e)| match e { Ent::Poly { pts, closed, .. } => Some((i, pts, *closed)), _ => None }).collect();
-            assert!(polys.iter().any(|(i, p, _)| layer(*i) == "PDF" && p.len() == 2 && (p[0][0] - 100.0).abs() < 1e-9));
+            assert!(polys.iter().any(|(i, p, _)| layer(*i) == "PDF" && p.len() == 2 && (p[0][0] - 100.0).abs() < 1e-6 && (p[0][1] - 200.0).abs() < 1e-6), "{polys:?}");
             assert!(polys.iter().any(|(i, _, _)| layer(*i) == "PDF SIG"));
             assert!(polys.iter().any(|(_, p, c)| *c && p.len() >= 20), "the circle");
             assert_eq!(d.layers.len(), d.ents.len());
@@ -875,15 +631,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_page_of_a_set_reads_with_its_title_block() {
+        let b = sample_pages(4);
+        let ps = pages(&b, true).unwrap();
+        assert_eq!(ps.len(), 4);
+        for (i, p) in ps.iter().enumerate() {
+            assert_eq!(p.number, format!("TEST-PX-PID-{:05}", 10031 + i), "{p:?}");
+            assert_eq!(p.rev, "E1");
+            assert!(p.title.starts_with("PIPING AND INSTRUMENT DIAGRAM, TEST UNIT, SHEET"), "{:?}", p.title);
+            assert!((p.w_mm - 1191.0 * 25.4 / 72.0).abs() < 0.1 && p.thumb.starts_with("data:image/png;base64,"));
+            assert!(p.images == 1 && p.paths >= 6 && p.texts >= 9, "{p:?}");
+        }
+        // The valve drawn once (a form) and used twice; the bubble's tag in its two parts.
+        let (d, _) = read(&b, 2).unwrap();
+        let t = texts(&d);
+        assert!(t.contains(&"FT".to_string()) && t.contains(&"6001A".to_string()), "{t:?}");
+        // A label shown in two pieces is read as one; the owner's number is chosen over a
+        // contractor's and over the reference drawings' table (above, in the loop).
+        assert!(t.contains(&"COMPANY DRAWING NUMBER:".to_string()) && !t.iter().any(|x| x == "ING NUMBER:"), "{t:?}");
+        assert!(t.contains(&"C-9988-77".to_string()) && t.contains(&"TEST-PX-PFD-10005".to_string()));
+        let triangles = d.ents.iter().filter(|e| matches!(e, Ent::Poly { pts, closed: true, .. } if pts.len() == 3)).count();
+        assert_eq!(triangles, 4);
+        // A picture of the page, logo and all, at the size asked.
+        let (png, w, h) = picture(&b, 3, 1.0).unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']) && w == 1191 && h == 842);
+    }
+
+    #[test]
     fn hostile_pdfs_never_panic() {
         let good = sample(true);
-        for cut in [10, 50, 200, 400, good.len() / 2, good.len() - 20] {
-            let _ = read(&good[..cut], 0);
+        let set = sample_pages(2);
+        for base in [&good, &set] {
+            for cut in [10, 50, 200, 400, base.len() / 2, base.len() - 20] {
+                let _ = read(&base[..cut], 0);
+                let _ = pages(&base[..cut], true);
+            }
         }
-        // Bytes changed at random, in the plain and the compressed file.
+        // Bytes changed at random, in the plain and the compressed file and the set.
         let mut seed = 0x2545_f491_u64;
-        for base in [sample(false), good.clone()] {
-            for _ in 0..300 {
+        for base in [sample(false), good.clone(), set.clone()] {
+            for _ in 0..200 {
                 let mut b = base.clone();
                 for _ in 0..4 {
                     seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -891,10 +678,12 @@ pub(crate) mod tests {
                     b[i] = (seed >> 13) as u8;
                 }
                 let _ = read(&b, 0);
+                let _ = picture(&b, 0, 0.2);
             }
         }
         for bad in [&b"%PDF-1.4\n1 0 obj << /Type /Pages /Kids [1 0 R] >> endobj"[..], b"%PDF 9999999999 0 obj << /Length 999999999999 >> stream", b"%PDF-1.4\n((((((((((((((((((((((((", b"%PDF-1.4\n1 0 obj <<<<<<<<<<<<<<<<<<<<<<< endobj"] {
             let _ = read(bad, 0);
+            let _ = pages(bad, true);
         }
     }
 }

@@ -198,12 +198,20 @@ pub struct Underlay {
 /// Underlays larger than this (in the symbol language) are refused.
 pub const MAX_UNDERLAY: usize = 16 << 20;
 
-/// How an underlay that is a picture starts: then a data URL of a PNG or JPEG.
+/// How an underlay that is a picture starts: then a data URL of a PNG or JPEG, and (a PDF page,
+/// 0.11.10) a line break and the page's words in the symbol language, not drawn (the picture
+/// shows them) but read, by Tags to Place.
 pub const IMAGE: &str = "IMG ";
+
+/// A picture underlay's data URL and its words.
+fn image_parts(draw: &str) -> Option<(&str, &str)> {
+    let rest = draw.strip_prefix(IMAGE)?;
+    Some(rest.split_once('\n').unwrap_or((rest, "")))
+}
 
 /// Is a picture underlay's data URL one we wrote (nothing but base64 after the header)?
 pub fn image_ok(draw: &str) -> bool {
-    let Some(url) = draw.strip_prefix(IMAGE) else { return true };
+    let Some((url, _)) = image_parts(draw) else { return true };
     ["data:image/png;base64,", "data:image/jpeg;base64,"].iter().any(|h| url.strip_prefix(h).is_some_and(|b| b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'=')))
 }
 
@@ -222,7 +230,7 @@ impl Underlay {
     }
     /// The drawing as SVG in its own millimetres (placed by the window with x, y and k).
     pub fn svg(&self) -> String {
-        match self.draw.strip_prefix(IMAGE) {
+        match image_parts(&self.draw).map(|x| x.0) {
             Some(url) => format!("<image href=\"{url}\" x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" opacity=\"0.55\"/>", self.w, self.h),
             None => crate::symbols::svg(&crate::symbols::parse(&self.draw)),
         }
@@ -230,12 +238,14 @@ impl Underlay {
     /// Its shapes placed on the sheet (none for a picture).
     pub fn prims(&self) -> Vec<crate::symbols::Prim> {
         use crate::symbols::Prim;
-        if self.is_image() {
-            return vec![];
-        }
         let (k, x, y) = (self.k, self.x, self.y);
         let at = |p: [f64; 2]| [x + p[0] * k, y + p[1] * k];
-        crate::symbols::parse(&self.draw)
+        // A picture's shapes are its words, if it has any (a PDF page).
+        let draw: &str = match image_parts(&self.draw) {
+            Some((_, words)) => words,
+            None => &self.draw,
+        };
+        crate::symbols::parse(draw)
             .into_iter()
             .map(|p| match p {
                 Prim::Poly { pts, closed, fill, dash, w } => Prim::Poly { pts: pts.into_iter().map(at).collect(), closed, fill, dash, w },

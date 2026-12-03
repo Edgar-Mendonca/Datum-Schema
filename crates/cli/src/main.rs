@@ -28,7 +28,7 @@ const HELP: &str = "datum-schema-cli: Datum Schema on the command line
                                        by the extension: .dschema .dxf .xml (DEXPI) .html (web page)
                                        .zip (handover package) .xlsx or .csv (needs --list) .json
   new <out.dschema> [--example <id>]   a new project, or one of the examples (see `examples`)
-  convert <old.dxf|.dwg|.pdf> [<project>] --save <out.dschema> [--map BLOCK=symbol …]
+  convert <old.dxf|.dwg|.pdf> [<project>] --save <out.dschema> [--map BLOCK=symbol …] [--pages 1,3 (a PDF: every page unless given)]
                                        an old DXF, DWG or PDF P&ID as a new live sheet (blocks to symbols by
                                        their names; --map sets one, --map BLOCK= leaves it out);
                                        without --save, lists the blocks and what each becomes
@@ -255,15 +255,26 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             let Some(out) = flag(args, "--save") else {
                 let rows: Vec<Vec<String>> = scan.blocks.iter().map(|b| vec![b.block.clone(), b.count.to_string(), map.get(&b.block).cloned().unwrap_or_default(), b.sample.clone()]).collect();
-                return Ok(format!("{} lines, {} texts{}\n\n{}", scan.lines, scan.texts, scan.warnings.iter().map(|w| format!("\n{w}")).collect::<String>(), table(&["BLOCK", "PLACED", "BECOMES", "A TAG ON ONE"], &rows, csv)));
+                let mut o = format!("{} lines, {} texts{}\n\n{}", scan.lines, scan.texts, scan.warnings.iter().map(|w| format!("\n{w}")).collect::<String>(), table(&["BLOCK", "PLACED", "BECOMES", "A TAG ON ONE"], &rows, csv));
+                if !scan.pages.is_empty() {
+                    let rows: Vec<Vec<String>> = scan.pages.iter().map(|p| vec![(p.n + 1).to_string(), p.number.clone(), p.rev.clone(), p.title.clone(), format!("{:.0} × {:.0}", p.w_mm, p.h_mm)]).collect();
+                    o.push_str(&format!("\n\n{}", table(&["PAGE", "NUMBER", "REV", "TITLE", "SIZE (MM)"], &rows, csv)));
+                }
+                return Ok(o);
             };
             let mut d = match args.get(2).filter(|s| !s.starts_with("--")) { Some(p) => load(p)?, None => Doc::new(Project::new()) };
             let name = Path::new(dxf).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut probe = d.p.clone();
-            let rep = datum_core::convert::convert(&mut probe, &text, &name, &map, &mut vec![])?;
-            d.apply(Op::ConvertDxf { text, name, map })?;
+            // A PDF: the pages asked for (from 1), else every page.
+            let pages: Option<Vec<usize>> = match flag(args, "--pages") {
+                Some(v) => Some(v.split(',').map(|x| x.trim().parse::<usize>().ok().filter(|n| *n >= 1).map(|n| n - 1).ok_or("--pages is page numbers from 1, with commas: --pages 1,3")).collect::<Result<_, _>>()?),
+                None => (!scan.pages.is_empty()).then(|| scan.pages.iter().map(|p| p.n).collect()),
+            };
+            let base = d.p.clone();
+            let (q, _) = Doc::run(&base, Op::ConvertDxf { text, name, map, pages })?;
+            let rep = datum_core::convert::last_report().unwrap_or_default();
+            d.commit(&base, q)?;
             let saved = write(&d, out, args)?;
-            Ok(format!("{saved} {} symbols ({} tagged), {} lines ({} ends open), {} line numbers.{}", rep.symbols, rep.tagged, rep.lines, rep.open_ends, rep.line_numbers, rep.notes.iter().map(|n| format!(" {n}")).collect::<String>()))
+            Ok(format!("{saved} {} symbols ({} tagged), {} lines ({} ends open), {} line numbers{}.{}", rep.symbols, rep.tagged, rep.lines, rep.open_ends, rep.line_numbers, if rep.sheets.len() > 1 { format!(", on {} sheets", rep.sheets.len()) } else { String::new() }, rep.notes.iter().map(|n| format!(" {n}")).collect::<String>()))
         }
         "new" => {
             let out = need(args, 1, "the new project's file name (.dschema)")?;
@@ -333,6 +344,16 @@ mod tests {
         assert!(run(&a(&["convert", &f("old.pdf")])).unwrap().contains("~inst_field"));
         assert!(run(&a(&["convert", &f("old.pdf"), "--save", &f("pdf.dschema")])).unwrap().starts_with("Saved"));
         assert!(load(&f("pdf.dschema")).unwrap().p.objects.iter().any(|o| o.tag == "FIC-101"));
+        // A set of pages: listed with their title blocks, every page converted, or the ones asked for.
+        std::fs::write(dir.join("set.pdf"), datum_core::pdfin::sample_pages(3)).unwrap();
+        let list = run(&a(&["convert", &f("set.pdf")])).unwrap();
+        assert!(list.contains("PAGE") && list.contains("TEST-PX-PID-10031"), "{list}");
+        assert!(run(&a(&["convert", &f("set.pdf"), "--save", &f("set.dschema")])).unwrap().contains("on 3 sheets"));
+        assert_eq!(load(&f("set.dschema")).unwrap().p.sheets.len(), 3);
+        run(&a(&["convert", &f("set.pdf"), "--save", &f("two.dschema"), "--pages", "1,3"])).unwrap();
+        assert_eq!(load(&f("two.dschema")).unwrap().p.sheets.len(), 2);
+        assert!(run(&a(&["convert", &f("set.pdf"), "--save", &f("x.dschema"), "--pages", "0"])).is_err());
+        assert!(run(&a(&["convert", &f("set.pdf"), "--save", &f("x.dschema"), "--pages", "9"])).is_err());
         assert!(run(&a(&["export", &f("pump.dschema"), &f("e.csv")])).is_err());
         assert!(run(&a(&["export", &f("pump.dschema"), &f("e.exe")])).is_err());
         // DEXPI read back as a project.

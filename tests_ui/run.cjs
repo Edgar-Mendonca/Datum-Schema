@@ -1067,7 +1067,8 @@ const shots = process.env.SHOTS;
   await openEx("Pump transfer");
   await inv("test_pick", { kind: "pdf" });
   await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Old Drawing')"); await p.waitForTimeout(600);
-  await p.waitForFunction(() => document.querySelectorAll(".dsvg .underlay text").length > 2);
+  // The page itself as a picture (0.11.10), its words kept for Tags to Place.
+  await p.waitForSelector(".dsvg .underlay image");
   await rb(".ribbon button:has-text('Tags to Place')"); await p.waitForSelector(".dlg table");
   check("Tags to Place lists the PDF's tags the project lacks", ((await p.textContent(".dlg table")) ?? "").includes("FIC-101"));
   { const n0 = (await project()).items.length;
@@ -1341,6 +1342,34 @@ const shots = process.env.SHOTS;
     } else check("a folded group opens under its button (nothing folded at this width)", true); }
   { const labelled = await p.evaluate(() => [...document.querySelectorAll(".ribbon .rb")].filter(b => b.getBoundingClientRect().width > 0).every(b => (b.textContent ?? "").trim().length > 0 || b.matches(".split, .top")));
     check("every ribbon button keeps its words", labelled, await p.evaluate(() => [...document.querySelectorAll(".ribbon .rb")].filter(b => b.getBoundingClientRect().width > 0 && !(b.textContent ?? "").trim()).map(b => b.outerHTML.slice(0, 100)).join(" | "))); }
+
+  // 86. A PDF set (0.11.10): every page shown with its picture and title block, ticked to convert;
+  // each ticked page a sheet numbered from its title block with the page behind it; the drawer not
+  // forced open afterwards; one Undo takes the set back.
+  await openEx("Pump transfer");
+  await inv("test_pick", { kind: "pdf" });
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvpages .pg");
+  { const drawerOpen = () => p.evaluate(() => (document.querySelector(".drawer")?.getBoundingClientRect().height ?? 0) > 40);
+    const cards = await p.$$(".cvpages .pg");
+    const txt = (await p.textContent(".cvpages")) ?? "";
+    check("a PDF's pages are shown to choose from, with their pictures and title blocks", cards.length === 4 && txt.includes("TEST-PX-PID-10031") && txt.includes("Rev E1") && await p.evaluate(() => [...document.querySelectorAll(".cvpages .pg img")].every(i => i.naturalWidth > 100)), txt.slice(0, 200));
+    check("every page starts ticked and the button counts them", ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("4 pages"));
+    await p.click(".cvpages .pg:nth-child(2) input"); await p.click(".cvpages .pg:nth-child(4) input");
+    check("unticking pages changes the count", ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("2 pages"));
+    await p.click(".cvpages button.link:text-is('None')");
+    check("with no page ticked the button waits and says why", await p.isDisabled(".dlg footer .btn.pri") && ((await p.getAttribute(".dlg footer .btn.pri", "title")) ?? "").includes("Tick at least one page"));
+    await p.click(".cvpages .pg:nth-child(1) input"); await p.click(".cvpages .pg:nth-child(3) input");
+    const drawer0 = await drawerOpen();
+    const n0 = (await project()).sheets.length;
+    await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 });
+    const q = await project();
+    const made = q.sheets.slice(n0);
+    check("each ticked page is a sheet, numbered and revised from its title block", made.length === 2 && made[0].number === "TEST-PX-PID-10031" && made[1].number === "TEST-PX-PID-10033" && made.every(s => s.rev === "E1"), made.map(s => s.number).join(", "));
+    await p.waitForTimeout(400);
+    check("with the page itself behind it as a picture, on the sheet now shown", made.every(s => s.underlay && s.underlay.rev) && ((await p.getAttribute(".dsvg .underlay image", "href", { timeout: 5000 }).catch(() => "")) ?? "").startsWith("data:image/png;base64,") && !(await p.evaluate(() => [...document.querySelectorAll(".dsvg text")].some(t => t.textContent === "T-101"))));
+    check("the window shows the first new sheet and leaves the drawer as it was", (await drawerOpen()) === drawer0 && ((await p.textContent(".stabs button.on")) ?? "").includes("TEST-PX-PID-10031"), await p.textContent(".stabs button.on"));
+    await p.keyboard.press("Control+z"); await p.waitForTimeout(500);
+    check("one Undo takes the whole set back", (await project()).sheets.length === n0); }
 
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without

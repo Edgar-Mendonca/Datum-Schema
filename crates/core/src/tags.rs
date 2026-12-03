@@ -90,12 +90,34 @@ pub fn next_free(p: &Project, prefix: &str, sheet: u32) -> String {
 
 /// The next free sequence number for lines on a sheet: 1001, 1002 … on sheet 1, 2001 … on sheet 2.
 pub fn next_seq(p: &Project, sheet: u32) -> String {
-    let used: HashSet<String> = p.objects.iter().filter(|o| o.class == crate::model::LINE_CLASS).filter_map(|o| o.data.get("seq")).map(|v| v.text()).collect();
-    let mut n = p.sheet_no(sheet).max(1) as u64 * 1000 + 1;
-    while used.contains(&n.to_string()) {
-        n += 1;
+    Seqs::new(p, sheet).next()
+}
+
+/// Line sequence numbers handed out one after another on a sheet, the project read once.
+pub struct Seqs {
+    used: HashSet<u64>,
+    n: u64,
+}
+
+impl Seqs {
+    pub fn new(p: &Project, sheet: u32) -> Self {
+        let n = p.sheet_no(sheet).max(1) as u64 * 1000 + 1;
+        // The numbers in use, read without making text of each.
+        let used = p.objects.iter().filter(|o| o.class == crate::model::LINE_CLASS).filter_map(|o| match o.data.get("seq")? {
+            crate::model::Val::Text(t) => t.parse::<u64>().ok().filter(|v| *v >= n && v.to_string() == *t),
+            crate::model::Val::Num(v) => (v.fract() == 0.0 && *v >= n as f64 && *v < 1e18).then_some(*v as u64),
+        }).collect();
+        Self { used, n }
     }
-    n.to_string()
+    /// The next free number (and it is then in use).
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> String {
+        while self.used.contains(&self.n) {
+            self.n += 1;
+        }
+        self.used.insert(self.n);
+        self.n.to_string()
+    }
 }
 
 /// The tag a copy gets: the next free suffix letter if the tag has one (P-101A → P-101B), else the

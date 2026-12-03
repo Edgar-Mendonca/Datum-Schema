@@ -1,6 +1,6 @@
 [package]
 name = "datum-core"
-version = "0.11.9"
+version = "0.11.10"
 license = "MIT"
 edition = "2021"
 description = "Datum Schema engine: the P&ID model and its edits, the symbol library, connectivity, tags, checks, line hydraulics, lists, the sheet frame and the DXF writer."
@@ -21,4 +21,8 @@ flate2 = "1"
 base64 = "0.22"
 # DWG drawings read into DXF (MPL-2.0, used unmodified as a library); one thread, no extra pool.
 acadrust = { version = "0.6.8", default-features = false }
+# PDF pages read and drawn (Apache-2.0 OR MIT): every page, every font, the pictures (0.11.10).
+hayro = "0.9.0"
+# The pages' pictures written as PNG, quickly (MIT OR Apache-2.0; already used by hayro).
+png = "0.18.1"
 
