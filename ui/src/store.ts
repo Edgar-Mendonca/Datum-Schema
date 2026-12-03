@@ -36,6 +36,17 @@ export const allLibs = (): LibEntry[] => {
 /** Old drawings behind sheets, as SVG, by fingerprint: fetched once each. */
 export const [bgs, setBgs] = createSignal<Record<string, string>>({});
 const bgWant = new Set<string>();
+/** What is left to convert of a sheet's old drawing (0.11.12): shown in orange on request. */
+export const [showRest, setShowRest] = createSignal(false);
+export const [rests, setRests] = createSignal<Record<string, string>>({});
+const restWant = new Set<string>();
+export const loadRest = async (sheet: number, rev: string) => {
+  if (restWant.has(rev)) return;
+  restWant.add(rev);
+  try { const s = await invoke<string>("underlay_rest", { sheet }); setRests({ ...rests(), [rev]: s }); } catch { restWant.delete(rev); }
+};
+/** How much of a converted page is part of the sheet (0–1), if it was converted here. */
+export const convertedOf = (u: { total?: number; rest_len?: number } | null | undefined) => (u?.total ? Math.min(1, Math.max(0, 1 - (u.rest_len ?? 0) / u.total)) : undefined);
 export const loadBg = async (sheet: number, rev: string) => {
   if (bgWant.has(rev)) return;
   bgWant.add(rev);
@@ -112,7 +123,7 @@ export const toggleRibbon = () => {
 // ---------- selection and tools ----------
 /** Selected items, lines and notes (ids are unique across all three). */
 export const [sel, setSel] = createSignal<number[]>([]);
-export type Tool = { k: "select" } | { k: "line"; kind: Kind } | { k: "place"; sym: string; tag?: string; obj?: number } | { k: "note"; kind: NoteKind } | { k: "comment" } | { k: "assembly"; name: string } | { k: "nozzle"; item: number };
+export type Tool = { k: "select" } | { k: "boxsym" } | { k: "line"; kind: Kind } | { k: "place"; sym: string; tag?: string; obj?: number } | { k: "note"; kind: NoteKind } | { k: "comment" } | { k: "assembly"; name: string } | { k: "nozzle"; item: number };
 export const [tool, setTool] = createSignal<Tool>({ k: "select" });
 /** Problems (errors and warnings) marked on the sheet, with their rule number. */
 export const [showIssues, setShowIssues] = createSignal(false);

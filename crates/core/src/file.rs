@@ -21,7 +21,7 @@ CREATE TABLE attributes (object INTEGER NOT NULL, name TEXT NOT NULL, number REA
 CREATE TABLE sheets (id INTEGER PRIMARY KEY, position INTEGER NOT NULL, sheet TEXT NOT NULL);
 CREATE TABLE items (id INTEGER PRIMARY KEY, sheet INTEGER NOT NULL, object INTEGER NOT NULL, symbol TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, rot INTEGER NOT NULL, flip INTEGER NOT NULL, scale REAL NOT NULL, link INTEGER NOT NULL, base TEXT NOT NULL DEFAULT '');
 CREATE TABLE lines (id INTEGER PRIMARY KEY, sheet INTEGER NOT NULL, object INTEGER NOT NULL, line TEXT NOT NULL);
-CREATE TABLE underlays (sheet INTEGER PRIMARY KEY, draw TEXT NOT NULL);
+CREATE TABLE underlays (sheet INTEGER PRIMARY KEY, draw TEXT NOT NULL, rest TEXT NOT NULL DEFAULT '');
 CREATE TABLE snapshots (sheet INTEGER NOT NULL, rev TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (sheet, rev));
 CREATE TABLE notes (id INTEGER PRIMARY KEY, sheet INTEGER NOT NULL, note TEXT NOT NULL);
 CREATE TABLE issues (seq INTEGER PRIMARY KEY, object INTEGER NOT NULL, rev TEXT NOT NULL, status TEXT NOT NULL, date TEXT NOT NULL, issued_by TEXT NOT NULL, note TEXT NOT NULL, snapshot TEXT NOT NULL);
@@ -59,7 +59,7 @@ pub fn write(path: &Path, p: &Project, history: &[Change]) -> Result<(), String>
         for (i, s) in p.sheets.iter().enumerate() {
             t.execute("INSERT INTO sheets VALUES (?1, ?2, ?3)", params![s.id, i as i64, js(s)]).map_err(sql)?;
             if let Some(u) = &s.underlay {
-                t.execute("INSERT INTO underlays VALUES (?1, ?2)", params![s.id, u.draw.as_str()]).map_err(sql)?;
+                t.execute("INSERT INTO underlays VALUES (?1, ?2, ?3)", params![s.id, u.draw.as_str(), u.rest.as_str()]).map_err(sql)?;
             }
             for x in &s.snaps {
                 if let Some(b) = &x.body {
@@ -194,9 +194,12 @@ fn read_sqlite(path: &Path) -> Result<(Project, Vec<Change>, Vec<String>), Strin
     // Old drawings behind sheets (from format 4).
     if p.sheets.iter().any(|s| s.underlay.is_some()) {
         let draws: std::collections::HashMap<u32, String> = table(&c, "SELECT sheet, draw FROM underlays", "background drawings", &mut w, |r| Ok(Some((r.get(0)?, r.get(1)?)))).into_iter().collect();
+        // What is left to convert (0.11.12; a file from before has no such column).
+        let rests: std::collections::HashMap<u32, String> = if c.prepare("SELECT rest FROM underlays LIMIT 0").is_ok() { table(&c, "SELECT sheet, rest FROM underlays", "background drawings", &mut w, |r| Ok(Some((r.get(0)?, r.get(1)?)))).into_iter().collect() } else { Default::default() };
         for s in &mut p.sheets {
             if let Some(u) = s.underlay.as_mut() {
                 u.draw = std::sync::Arc::new(draws.get(&s.id).cloned().unwrap_or_default());
+                u.rest = std::sync::Arc::new(rests.get(&s.id).cloned().unwrap_or_default());
             }
         }
     }

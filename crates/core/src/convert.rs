@@ -83,7 +83,7 @@ fn desc_of(attribs: &[dxfin::Attrib]) -> String {
 }
 
 /// Does a text look like a tag (letters, then a number: P-101A, FIC 101)?
-fn tag_like(s: &str) -> bool {
+pub(crate) fn tag_like(s: &str) -> bool {
     let t = s.trim();
     let (pre, num, suf) = crate::tags::split(t);
     // A short suffix only (P-101A, 301AB): "A1B-CS2" is a piping class, not a tag.
@@ -456,6 +456,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     // The smallest sheet it fits on, else A1 (scaled down); a PDF page's own title block names it.
     let tb = pdf.as_ref().map(|x| x.tb.clone()).unwrap_or_default();
     let page_mm = pdf.as_ref().map(|x| [x.w * d.mm, x.h * d.mm]);
+    let is_pdf = pdf.is_some();
     let number = if !tb.number.is_empty() && !p.sheets.iter().any(|s| s.number.eq_ignore_ascii_case(&tb.number)) { tb.number.clone() } else { next_number(p) };
     let title = if tb.title.is_empty() { format!("Converted from {}", crate::clip(name, 80)) } else { tb.title.clone() };
     let mut sheet = Sheet { number, title, rev: if tb.rev.is_empty() { "A".into() } else { tb.rev.clone() }, ..Sheet::default() };
@@ -480,7 +481,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         Some(pg) if sheet.own_frame => {
             let draw = format!("{}{}\n{}", crate::model::IMAGE, pg.picture, crate::pdfin::words(&d, pg.h));
             let rev = crate::model::Underlay::fingerprint(&draw);
-            crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: 0.0, y: 0.0, k: 1.0, show: true, print: true, rev }
+            crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: 0.0, y: 0.0, k: 1.0, show: true, print: true, rev, ..Default::default() }
         }
         Some(pg) => {
             let (x0, y0, x1, y1) = crate::frame::inner(&sheet);
@@ -490,7 +491,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             }
             let draw = format!("{}{}\n{}", crate::model::IMAGE, pg.picture, crate::pdfin::words(&d, pg.h));
             let rev = crate::model::Underlay::fingerprint(&draw);
-            crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: x0 + ((x1 - x0) - w * k) / 2.0, y: y0 + ((y1 - y0) - h * k) / 2.0, k, show: true, print: false, rev }
+            crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: x0 + ((x1 - x0) - w * k) / 2.0, y: y0 + ((y1 - y0) - h * k) / 2.0, k, show: true, print: false, rev, ..Default::default() }
         }
         None => {
             let (u, w) = dxfin::underlay_from(&d, name, &sheet)?;
@@ -501,9 +502,21 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let (k, ux, uy) = (u.k, u.x, u.y);
     // Symbols drawn as loose lines, recognised by their shape (after the underlay took them all);
     // then a PDF page's lines tidied: hops, dashes, tracing, boxes and the frame (0.11.11).
+    // How much drawing there is (a PDF page): its lines' length, less the boxes, tables, frame and
+    // tracing that are not part of it (0.11.12, for how much is converted).
+    let ink_of = |d: &dxfin::Dxf| -> f64 {
+        d.ents.iter().zip(&d.layers).map(|(e, l)| match e {
+            Ent::Poly { pts, closed, fill: false } if !l.to_uppercase().contains("FILL") => crate::cleanup::ink(&pts.iter().map(|q| [q[0] * d.mm, q[1] * d.mm]).collect::<Vec<_>>(), *closed),
+            _ => 0.0,
+        }).sum()
+    };
+    let ink0 = if is_pdf { ink_of(&d) } else { 0.0 };
     crate::recognise::recognise(&mut d);
+    let ink1 = if is_pdf { ink_of(&d) } else { 0.0 };
+    let mut furniture = 0.0;
     if let Some(page) = page_mm {
         let t = crate::tidy::tidy(&mut d, Some(page));
+        furniture = (ink1 - ink_of(&d)).max(0.0);
         let mut said = vec![];
         if t.signals > 0 {
             said.push(format!("{} dashed lines read as signal lines", t.signals));
@@ -603,8 +616,25 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         }
     }
     rep.joined_ends = join_gaps(&mut chains, 4.0);
-    // Short marks (ticks, arrow tails) are not lines.
-    chains.retain(|c| c.0.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() >= 4.0);
+    // Short marks (ticks, arrow tails) are not lines; on a PDF page they are kept, with its closed
+    // shapes no symbol was found in, as what is left to convert (0.11.12).
+    let (keep, marks): (Vec<_>, Vec<_>) = chains.into_iter().partition(|c| c.0.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() >= 4.0);
+    chains = keep;
+    if is_pdf {
+        let local = |q: [f64; 2]| [(q[0] - ux) / k, (q[1] - uy) / k];
+        let mut rest: Vec<(Vec<[f64; 2]>, bool)> = marks.iter().map(|c| (c.0.iter().map(|q| local(*q)).collect(), false)).collect();
+        for (e, l) in d.ents.iter().zip(&d.layers) {
+            if let Ent::Poly { pts, closed: true, fill: false } = e {
+                if !skip_layer(l) {
+                    rest.push((pts.iter().map(|q| local(to(*q))).collect(), true));
+                }
+            }
+        }
+        if let Some(u) = p.sheets.iter_mut().find(|s| s.id == sid).and_then(|s| s.underlay.as_mut()) {
+            u.total = (ink0 - furniture).max(0.0);
+            crate::cleanup::set_rest(u, &rest);
+        }
+    }
 
     // Ends on nozzles: the nearest free port of a symbol whose outline the end is in or next to.
     let mut used: HashSet<(u32, u8)> = HashSet::new();

@@ -7,7 +7,7 @@ import { screenCss } from "./colours";
 import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode } from "./store";
 import { createRoot, For, Show, JSX, createSignal, createMemo, createEffect, onMount, onCleanup, batch, on } from "solid-js";
 import { Pt, Prim, ItemView, LineView, End, Kind, Item, Line, Note } from "./api";
-import { derived, sel, setSel, act, proj, sheet, opts, tool, setTool, symOf, lib, openMenu, MenuItem, hiNumber, hidden, setSheetId, lineOf, onFit, bgs, loadBg, setPanel, setPanelOpen, showIssues } from "./store";
+import { derived, sel, setSel, act, proj, sheet, opts, tool, setTool, symOf, lib, openMenu, MenuItem, hiNumber, hidden, setSheetId, lineOf, onFit, bgs, loadBg, showRest, rests, loadRest, setPanel, setPanelOpen, showIssues } from "./store";
 import { C } from "./cmds";
 import { focus, setFocus, newComment } from "./review";
 import { helpCard } from "./help";
@@ -140,7 +140,7 @@ type Drag =
   // A line being drawn: pressed and dragged, or clicked at its start and following the mouse
   // (`sticky`) until the click at its end.
   | { k: "wire"; from: End; a: Pt; b: Pt; kind: Kind; sticky?: boolean }
-  | { k: "box"; a: Pt; b: Pt; add: boolean }
+  | { k: "box"; a: Pt; b: Pt; add: boolean; to?: "symbol" }
   | { k: "pan"; cx: number; cy: number; p0: Pt }
   | { k: "bend"; id: number; a: Pt; b: Pt; seg: number }
   | { k: "end"; id: number; which: "a" | "b"; b: Pt };
@@ -206,6 +206,8 @@ export const Canvas = () => {
     const t = tool();
     const add = e.shiftKey || e.ctrlKey || e.metaKey;
     if (t.k === "place") { placeAt(t.sym, p, t.tag, t.obj); if (!e.shiftKey || t.obj) setTool({ k: "select" }); return; }
+    // Box to Symbol (0.11.12): a box drawn round what the old drawing shows.
+    if (t.k === "boxsym") { setDrag({ k: "box", a: p, b: p, add: false, to: "symbol" }); return; }
     if (t.k === "note") { C.addNote(t.kind, [snap(p[0]), snap(p[1])]); setTool({ k: "select" }); return; }
     // Opened once the click is over, so its mouse-up does not land on the dialog's backdrop.
     if (t.k === "assembly") { const s = sheet(); if (s) act({ PlaceAssembly: { name: t.name, sheet: s.id, x: snap(p[0]), y: snap(p[1]) } }).then(o => o && setSel(o.created)); if (!e.shiftKey) setTool({ k: "select" }); return; }
@@ -290,6 +292,7 @@ export const Canvas = () => {
       act({ SetLine: { line: { ...l, [d.which]: endAt(p) } } });
     } else if (d.k === "box") {
       const [x0, x1] = [Math.min(d.a[0], d.b[0]), Math.max(d.a[0], d.b[0])], [y0, y1] = [Math.min(d.a[1], d.b[1]), Math.max(d.a[1], d.b[1])];
+      if (d.to === "symbol") { setTool({ k: "select" }); if (x1 - x0 >= 1 && y1 - y0 >= 1) import("./cleanup").then(m => m.openBoxToSymbol([x0, y0, x1, y1])); return; }
       if (x1 - x0 < 1 && y1 - y0 < 1) return;
       const inside = (b: number[]) => b[0] >= x0 && b[2] <= x1 && b[1] >= y0 && b[3] <= y1;
       const ids = [...items().filter(i => inside(i.bbox)).map(i => i.id), ...notes().filter(i => inside(i.bbox)).map(i => i.id),
@@ -351,6 +354,7 @@ export const Canvas = () => {
   // Fitted once the panels round it have their size (and again a moment later, when they have settled).
   createEffect(on(hasView, has => { if (has) { requestAnimationFrame(fit); setTimeout(fit, 220); } }));
   createEffect(() => { const sv = v(); if (sv?.underlay) loadBg(sv.id, sv.underlay.rev); });
+  createEffect(() => { const sv = v(); if (showRest() && sv?.underlay?.rest_rev) loadRest(sv.id, sv.underlay.rest_rev); });
   onMount(() => { addEventListener("mousemove", move); addEventListener("mouseup", up); addEventListener("keyup", keyup); });
   onCleanup(() => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); removeEventListener("keyup", keyup); });
 
@@ -416,6 +420,7 @@ export const Canvas = () => {
         <Show when={v()}>{sv => <g transform={`translate(${pan()[0]} ${pan()[1]}) scale(${zoom()})`}>
           <rect x={0} y={0} width={sv().w} height={sv().h} class="paper" />
           <Show when={sv().underlay}>{u => <g class="underlay" transform={`translate(${u().x} ${u().y}) scale(${u().k})`} innerHTML={bgs()[u().rev] ?? ""} />}</Show>
+          <Show when={showRest() && sv().underlay?.rest_rev ? sv().underlay : undefined}>{u => <g class="rest" transform={`translate(${u().x} ${u().y}) scale(${u().k})`} style={{ "stroke-width": `${0.4 / u().k}` }} innerHTML={rests()[u().rest_rev ?? ""] ?? ""} />}</Show>
           <g class="frame"><For each={sv().frame}>{p => <PrimEl p={p} />}</For></g>
           <Show when={sv().logo && proj()?.settings.ds_layout.logo}><image class="tblogo" href={proj()!.settings.ds_layout.logo} x={sv().logo![0]} y={sv().logo![1]} width={sv().logo![2]} height={sv().logo![3]} preserveAspectRatio="xMidYMid meet" /></Show>
           <Show when={sv().legend}><g class="legend"><For each={sv().legend_rows}>{r => <LegendEl r={r} />}</For></g></Show>
@@ -493,6 +498,7 @@ const toolText = () => {
   if (t.k === "comment") return "Click where the comment applies (select what it is about first)";
   if (t.k === "nozzle") return "Click on the equipment's outline where the nozzle goes (Shift adds more)";
   if (t.k === "note") return t.kind === "hold" ? "Click where the Hold cloud goes" : "Click where the note goes";
+  if (t.k === "boxsym") return "Box to Symbol: drag a box round one thing the old drawing shows";
   return "";
 };
 

@@ -2,7 +2,7 @@
 // the hydraulics; with nothing selected, the sheet and the title block.
 import { For, Show, JSX, createMemo, createResource } from "solid-js";
 import { Field, Item, Line, Note, Rev, Val, Change, Underlay, num, parseNum } from "./api";
-import { sel, proj, sheet, itemOf, lineOf, objOf, symOf, lib, act, derived, setSel, toast, call, setTool } from "./store";
+import { sel, proj, sheet, itemOf, lineOf, objOf, symOf, lib, act, derived, setSel, toast, call, setTool, convertedOf, showRest, setShowRest } from "./store";
 import { toU, fromU, unit, fmt } from "./units";
 import { Help } from "./help";
 import { C } from "./cmds";
@@ -203,7 +203,8 @@ const SheetPanel = () => {
       return <div class="ubox">
         <div class="small mono uname" title={u().name}>{u().name}</div>
         <div class="two"><Check label="Show" value={u().show} set={v => setU({ show: v })} /><Check label="Print and export" value={u().print} set={v => setU({ print: v })} /></div>
-        <Check label="Its own frame and title block (the sheet's are not drawn while it is shown and printed)" value={!!s().own_frame} set={v => setS("own_frame", v)} />
+        <Check label="Its own frame and title block" value={!!s().own_frame} set={v => setS("own_frame", v)} />
+        <Show when={convertedOf(u()) !== undefined}><div class="convd small"><span class="cbar"><i style={{ width: `${(convertedOf(u()) ?? 0) * 100}%` }} /></span><b>{Math.round((convertedOf(u()) ?? 0) * 100)}%</b> of its lines converted</div><Check label="Show what is left (in orange)" value={showRest()} set={setShowRest} /></Show>
         <div class="three">
           <Row label="Size" unit="%"><input class="mono" value={+(u().k * 100).toFixed(2)} onChange={e => setU({ k: Math.max(0.1, mm(e.currentTarget.value, u().k * 100)) / 100 })} /></Row>
           <Row label="Left" unit="mm"><input class="mono" value={+u().x.toFixed(1)} onChange={e => setU({ x: mm(e.currentTarget.value, u().x) })} /></Row>
