@@ -203,6 +203,7 @@ const SheetPanel = () => {
       return <div class="ubox">
         <div class="small mono uname" title={u().name}>{u().name}</div>
         <div class="two"><Check label="Show" value={u().show} set={v => setU({ show: v })} /><Check label="Print and export" value={u().print} set={v => setU({ print: v })} /></div>
+        <Check label="Its own frame and title block (the sheet's are not drawn while it is shown and printed)" value={!!s().own_frame} set={v => setS("own_frame", v)} />
         <div class="three">
           <Row label="Size" unit="%"><input class="mono" value={+(u().k * 100).toFixed(2)} onChange={e => setU({ k: Math.max(0.1, mm(e.currentTarget.value, u().k * 100)) / 100 })} /></Row>
           <Row label="Left" unit="mm"><input class="mono" value={+u().x.toFixed(1)} onChange={e => setU({ x: mm(e.currentTarget.value, u().x) })} /></Row>

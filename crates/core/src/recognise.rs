@@ -1,30 +1,64 @@
 //! Symbols recognised from loose lines. A drawing printed to PDF, or a DXF whose blocks were
 //! exploded, has its symbols as plain circles, triangles and lines; the common ones are found by
 //! their shape and put back as symbols, so they convert like blocks do:
-//! - instrument bubbles (a circle 7 to 18 mm across with its letters and number inside): in a square
-//!   a shared display, with a line across a control-room instrument, else field-mounted;
-//! - valves drawn as a bow tie (two triangles meeting at a point): with a filled dot a globe valve,
-//!   with a circle a ball valve, with a stem and an actuator a control valve, else a gate valve;
+//! - instrument bubbles (a circle 7 to 18 mm across with its letters and number inside, drawn as
+//!   one path, a path that comes back to its start, or in arcs): in a square (one shape or four
+//!   lines) a shared display, with a line across a control-room instrument, else field-mounted;
+//! - valves drawn as a bow tie: two triangles meeting at a point, or two end caps with the edges
+//!   from each end of one to the far end of the other (crossing in the middle, or broken where a
+//!   ball sits); with a filled dot a globe valve, with a circle (or a ball in each half) a ball
+//!   valve, with a stem and an actuator a control valve, else a gate valve;
+//! - interlocks: a diamond with a tag inside (I-201), on its own or one of a lattice;
+//! - off-page connectors: a long box with a pointed end where a line leaves it, its label (the
+//!   drawing it goes to) kept to pair it with its partner;
 //! - pumps: a circle whose nearest tag starts with P.
 //!
-//! Each shape found becomes an insert named "~<symbol key>" (a bubble's tag in its TAG attribute)
-//! and the lines it was made of are taken out, so they are not read again as pipes.
+//! Each shape found becomes an insert named "~<symbol key>" (a bubble's tag in its TAG attribute,
+//! a connector's label in REF) and the lines it was made of are taken out, so they are not read
+//! again as pipes.
 
 use crate::dxfin::{Attrib, Dxf, Ent};
+use std::collections::HashMap;
+use std::f64::consts::PI;
 
 /// The prefix of the block name a recognised shape is given.
 pub const SHAPE: &str = "~";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Circle {
     i: usize,
+    /// Every path it is drawn with (one, or its arcs).
+    parts: Vec<usize>,
     c: [f64; 2],
     r: f64,
     fill: bool,
 }
 
-fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn unit(v: [f64; 2]) -> [f64; 2] {
+    let n = v[0].hypot(v[1]).max(1e-12);
+    [v[0] / n, v[1] / n]
+}
+
+/// The distance from p to the segment a–b.
+pub(crate) fn to_seg(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (d, l2) = (sub(b, a), (b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2));
+    let t = if l2 > 0.0 { (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    dist(p, [a[0] + t * d[0], a[1] + t * d[1]])
+}
+
+/// A path that is one straight line (its points in a row, repeats and all): its two ends.
+pub(crate) fn straight(pts: &[[f64; 2]]) -> Option<([f64; 2], [f64; 2])> {
+    let (a, b) = (*pts.first()?, *pts.last()?);
+    let l = dist(a, b);
+    (pts.len() >= 2 && l > 0.05 && pts.iter().all(|p| to_seg(*p, a, b) < 0.05) && pts.windows(2).all(|w| { let v = sub(w[1], w[0]); v[0] * (b[0] - a[0]) + v[1] * (b[1] - a[1]) >= -1e-9 })).then_some((a, b))
 }
 
 /// A closed shape's corners with a repeated last point dropped.
@@ -53,6 +87,128 @@ fn roundish(pts: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
     (r > 0.0 && v.iter().all(|p| (dist(*p, c) - r).abs() < 0.12 * r)).then_some((c, r))
 }
 
+/// An open path that lies on a circle: its centre, radius and the angle it goes round (radians).
+pub(crate) fn arc_fit(pts: &[[f64; 2]]) -> Option<([f64; 2], f64, f64)> {
+    let n = pts.len();
+    if n < 5 {
+        return None;
+    }
+    let (a, b, c) = (pts[0], pts[n / 3], pts[2 * n / 3]);
+    let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let sq = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1];
+    let u = [(sq(a) * (b[1] - c[1]) + sq(b) * (c[1] - a[1]) + sq(c) * (a[1] - b[1])) / d, (sq(a) * (c[0] - b[0]) + sq(b) * (a[0] - c[0]) + sq(c) * (b[0] - a[0])) / d];
+    let r = dist(a, u);
+    if !(r.is_finite() && r > 0.0) || pts.iter().any(|p| (dist(*p, u) - r).abs() > 0.08 * r + 0.05) {
+        return None;
+    }
+    let mut sweep = 0.0;
+    for w in pts.windows(2) {
+        let (x, y) = ((w[0][1] - u[1]).atan2(w[0][0] - u[0]), (w[1][1] - u[1]).atan2(w[1][0] - u[0]));
+        let mut s = y - x;
+        while s > PI {
+            s -= 2.0 * PI;
+        }
+        while s < -PI {
+            s += 2.0 * PI;
+        }
+        sweep += s;
+    }
+    Some((u, r, sweep.abs()))
+}
+
+/// A tag written inside an interlock's diamond: letters, a dash or not, and digits (I-201, Z12).
+fn interlock_like(s: &str) -> bool {
+    let t = s.trim();
+    let (pre, num, suf) = crate::tags::split(t);
+    num.is_some() && (1..=3).contains(&pre.trim_end_matches('-').len()) && pre.trim_end_matches('-').chars().all(|c| c.is_ascii_uppercase()) && suf.len() <= 1 && t.len() <= 10
+}
+
+/// Segments in a grid of 4 mm cells, by every cell they cross (for "what is near here").
+struct SegGrid(HashMap<(i64, i64), Vec<usize>>);
+
+impl SegGrid {
+    fn new(segs: &[(usize, [f64; 2], [f64; 2])]) -> Self {
+        let mut g: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (k, (_, a, b)) in segs.iter().enumerate() {
+            let (x0, x1) = ((a[0].min(b[0]) / 4.0).floor() as i64, (a[0].max(b[0]) / 4.0).floor() as i64);
+            let (y0, y1) = ((a[1].min(b[1]) / 4.0).floor() as i64, (a[1].max(b[1]) / 4.0).floor() as i64);
+            if (x1 as i128 - x0 as i128 + 1) * (y1 as i128 - y0 as i128 + 1) > 4000 {
+                continue;
+            }
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    g.entry((x, y)).or_default().push(k);
+                }
+            }
+        }
+        Self(g)
+    }
+    /// The segments in the cells within `r` of p (each once).
+    fn near(&self, p: [f64; 2], r: f64) -> Vec<usize> {
+        let (x0, x1) = (((p[0] - r) / 4.0).floor() as i64, ((p[0] + r) / 4.0).floor() as i64);
+        let (y0, y1) = (((p[1] - r) / 4.0).floor() as i64, ((p[1] + r) / 4.0).floor() as i64);
+        if (x1 as i128 - x0 as i128) * (y1 as i128 - y0 as i128) > 4000 {
+            return vec![];
+        }
+        let mut v: Vec<usize> = (x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y))).filter_map(|k| self.0.get(&k)).flatten().copied().collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
+/// What a valve found at `apex` is, by what is drawn with it: a dot at its point (globe), a circle
+/// there or a ball in its body (ball), a stem with an actuator (control valve), else a gate valve;
+/// and its turn. `sa`: its size along its axis; `horiz`: its axis across the page.
+#[allow(clippy::too_many_arguments)]
+fn valve_kind(gone: &mut [bool], circles: &[Circle], opens: &[(usize, Vec<[f64; 2]>)], rects: &[(usize, [f64; 4])], apex: [f64; 2], sa: f64, horiz: bool, body: bool) -> (&'static str, f64) {
+    let mut sym = "gate";
+    let kill = |gone: &mut [bool], c: &Circle| c.parts.iter().for_each(|i| gone[*i] = true);
+    if let Some(c) = circles.iter().find(|c| !gone[c.i] && dist(c.c, apex) < 0.15 * sa && c.r < 0.45 * sa) {
+        sym = if c.fill { "globe" } else { "ball" };
+        kill(gone, c);
+    } else if body {
+        let balls: Vec<&Circle> = circles.iter().filter(|c| !gone[c.i] && !c.fill && dist(c.c, apex) < 0.45 * sa && c.r < 0.3 * sa).collect();
+        if !balls.is_empty() {
+            sym = "ball";
+            balls.iter().for_each(|c| kill(gone, c));
+        }
+    }
+    let mut rot = if horiz { 0.0 } else { 90.0 };
+    // A stem across the axis from the point, with something on its end: a control valve.
+    let stem = opens.iter().find(|(i, p)| {
+        !gone[*i] && p.len() == 2 && {
+            let (near, far) = if dist(p[0], apex) < dist(p[1], apex) { (p[0], p[1]) } else { (p[1], p[0]) };
+            let v = sub(far, near);
+            dist(near, apex) < 0.15 * sa && (1.5..=12.0).contains(&v[0].hypot(v[1])) && if horiz { v[1].abs() > 3.0 * v[0].abs() } else { v[0].abs() > 3.0 * v[1].abs() }
+        }
+    });
+    if let Some((si, sp)) = stem {
+        let far = if dist(sp[0], apex) < dist(sp[1], apex) { sp[1] } else { sp[0] };
+        // An actuator is wide (a dome, a box, a circle): at least half the valve across the stem; a
+        // small handle on a short stem is a hand valve's.
+        let across = |p: &[[f64; 2]]| { let (lo, hi) = p.iter().map(|q| if horiz { q[0] } else { q[1] }).fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v))); hi - lo };
+        let top = opens.iter().find(|(i, p)| *i != *si && !gone[*i] && p.iter().all(|q| dist(*q, far) < 0.9 * sa) && p.len() >= 2 && across(p) >= 0.45 * sa).map(|x| x.0).or_else(|| circles.iter().find(|c| !gone[c.i] && dist(c.c, far) < 0.6 * sa && 2.0 * c.r >= 0.45 * sa).map(|c| c.i)).or_else(|| rects.iter().find(|(i, r)| !gone[*i] && far[0] >= r[0] - 0.5 && far[0] <= r[2] + 0.5 && far[1] >= r[1] - 0.5 && far[1] <= r[3] + 0.5 && (if horiz { r[2] - r[0] } else { r[3] - r[1] }) >= 0.45 * sa).map(|x| x.0));
+        if let Some(t) = top {
+            sym = "cv_pneu";
+            gone[*si] = true;
+            gone[t] = true;
+            // The stem up (y up in the drawing) is the symbol's own way.
+            let v = sub(far, apex);
+            rot = if horiz { if v[1] > 0.0 { 0.0 } else { 180.0 } } else if v[0] < 0.0 { 90.0 } else { 270.0 };
+            for (i, p) in opens {
+                if p.iter().all(|q| dist(*q, far) <= 0.9 * sa) {
+                    gone[*i] = true;
+                }
+            }
+        }
+    }
+    (sym, rot)
+}
+
 /// Recognises the shapes in a drawing's model space. Returns how many were found.
 pub fn recognise(d: &mut Dxf) -> usize {
     let mm = if d.mm > 0.0 && d.mm.is_finite() { d.mm } else { 1.0 };
@@ -65,31 +221,48 @@ pub fn recognise(d: &mut Dxf) -> usize {
     // Everything in millimetres.
     let m = |p: [f64; 2]| [p[0] * mm, p[1] * mm];
     let mut circles: Vec<Circle> = vec![];
+    let mut arcs: Vec<(usize, [f64; 2], f64, f64)> = vec![];
     let mut tris: Vec<(usize, Vec<[f64; 2]>)> = vec![];
     let mut rects: Vec<(usize, [f64; 4])> = vec![];
     let mut opens: Vec<(usize, Vec<[f64; 2]>)> = vec![];
+    let mut segs: Vec<(usize, [f64; 2], [f64; 2])> = vec![];
     let mut texts: Vec<(usize, [f64; 2], String)> = vec![];
     for (i, e) in d.ents.iter().enumerate() {
         match e {
-            Ent::Circle { c, r } => circles.push(Circle { i, c: m(*c), r: r * mm, fill: false }),
-            Ent::Poly { pts, closed: true, fill } => {
+            Ent::Circle { c, r } => circles.push(Circle { i, parts: vec![i], c: m(*c), r: r * mm, fill: false }),
+            Ent::Poly { pts, closed, fill } => {
                 let pts: Vec<[f64; 2]> = pts.iter().map(|p| m(*p)).collect();
-                let v = corners(&pts);
-                if let Some((c, r)) = roundish(&pts) {
-                    circles.push(Circle { i, c, r, fill: *fill });
-                } else if v.len() == 3 {
-                    tris.push((i, v));
-                } else if v.len() == 4 {
-                    let (x0, x1) = (v.iter().map(|p| p[0]).fold(f64::MAX, f64::min), v.iter().map(|p| p[0]).fold(f64::MIN, f64::max));
-                    let (y0, y1) = (v.iter().map(|p| p[1]).fold(f64::MAX, f64::min), v.iter().map(|p| p[1]).fold(f64::MIN, f64::max));
-                    // Axis-aligned: every corner on the box.
-                    let tol = 0.02 * (x1 - x0).max(y1 - y0);
-                    if v.iter().all(|p| ((p[0] - x0).abs() < tol || (p[0] - x1).abs() < tol) && ((p[1] - y0).abs() < tol || (p[1] - y1).abs() < tol)) {
-                        rects.push((i, [x0, y0, x1, y1]));
+                // A path that comes back to where it began is a closed shape, drawn open.
+                let looped = !*closed && pts.len() >= 4 && dist(pts[0], pts[pts.len() - 1]) < 0.3;
+                if *closed || looped {
+                    let v = corners(&pts);
+                    let fill = *fill && *closed;
+                    if let Some((c, r)) = roundish(&pts) {
+                        circles.push(Circle { i, parts: vec![i], c, r, fill });
+                    } else if v.len() == 3 {
+                        tris.push((i, v));
+                    } else if v.len() == 4 {
+                        let (x0, x1) = (v.iter().map(|p| p[0]).fold(f64::MAX, f64::min), v.iter().map(|p| p[0]).fold(f64::MIN, f64::max));
+                        let (y0, y1) = (v.iter().map(|p| p[1]).fold(f64::MAX, f64::min), v.iter().map(|p| p[1]).fold(f64::MIN, f64::max));
+                        // Axis-aligned: every corner on the box.
+                        let tol = 0.02 * (x1 - x0).max(y1 - y0);
+                        if v.iter().all(|p| ((p[0] - x0).abs() < tol || (p[0] - x1).abs() < tol) && ((p[1] - y0).abs() < tol || (p[1] - y1).abs() < tol)) {
+                            rects.push((i, [x0, y0, x1, y1]));
+                        }
                     }
                 }
+                if !*closed {
+                    if !looped {
+                        if let Some((c, r, sweep)) = arc_fit(&pts).filter(|a| (0.4..=20.0).contains(&a.1)) {
+                            arcs.push((i, c, r, sweep));
+                        }
+                    }
+                    if let Some((a, b)) = straight(&pts).filter(|(a, b)| dist(*a, *b) > 0.2) {
+                        segs.push((i, a, b));
+                    }
+                    opens.push((i, pts));
+                }
             }
-            Ent::Poly { pts, closed: false, .. } => opens.push((i, pts.iter().map(|p| m(*p)).collect())),
             Ent::Text { p, h, s, anchor, .. } => {
                 // Roughly the middle of the text.
                 let (h, w) = (h * mm, 0.6 * h * mm * s.chars().count() as f64);
@@ -99,13 +272,38 @@ pub fn recognise(d: &mut Dxf) -> usize {
             _ => {}
         }
     }
-    let ins = |sym: &str, c: [f64; 2], rot: f64, tag: Option<String>| Ent::Insert {
+    // Circles drawn in pieces: arcs round one centre that together go (nearly) all the way round
+    // (a bubble drawn as two halves, or one arc not quite meeting itself).
+    {
+        let mut used = vec![false; arcs.len()];
+        for a in 0..arcs.len() {
+            if used[a] {
+                continue;
+            }
+            let (ia, ca, ra, sa) = arcs[a];
+            let mut mates = vec![a];
+            let mut sweep = sa;
+            for (b, x) in arcs.iter().enumerate().skip(a + 1) {
+                if !used[b] && dist(x.1, ca) < 0.15 * ra && (x.2 - ra).abs() < 0.12 * ra {
+                    mates.push(b);
+                    sweep += x.3;
+                }
+            }
+            if sweep >= 1.6 * PI {
+                mates.iter().for_each(|k| used[*k] = true);
+                circles.push(Circle { i: ia, parts: mates.iter().map(|k| arcs[*k].0).collect(), c: ca, r: ra, fill: false });
+            }
+        }
+    }
+    let grid = SegGrid::new(&segs);
+    let kill = |gone: &mut Vec<bool>, c: &Circle| c.parts.iter().for_each(|i| gone[*i] = true);
+    let ins = |sym: &str, c: [f64; 2], rot: f64, attr: Option<(&str, String)>| Ent::Insert {
         name: format!("{SHAPE}{sym}"),
         p: [c[0] / mm, c[1] / mm],
         sx: 1.0,
         sy: 1.0,
         rot,
-        attribs: tag.map(|t| vec![Attrib { tag: "TAG".into(), value: t, p: [c[0] / mm, c[1] / mm], h: 2.5 / mm, visible: true }]).unwrap_or_default(),
+        attribs: attr.map(|(k, t)| vec![Attrib { tag: k.into(), value: t, p: [c[0] / mm, c[1] / mm], h: 2.5 / mm, visible: true }]).unwrap_or_default(),
     };
     // Open lines lying wholly within a found shape are part of it.
     let inside = |opens: &[(usize, Vec<[f64; 2]>)], gone: &mut Vec<bool>, c: [f64; 2], r: f64| {
@@ -115,42 +313,81 @@ pub fn recognise(d: &mut Dxf) -> usize {
             }
         }
     };
+    // Four loose lines round a bubble: its square (shared display). Their entities, if three or four sides are there.
+    let square = |gone: &[bool], c: [f64; 2], r: f64| -> Option<Vec<usize>> {
+        let horiz = |k: usize| { let (_, a, b) = segs[k]; (a[1] - b[1]).abs() < 0.2 };
+        let vert = |k: usize| { let (_, a, b) = segs[k]; (a[0] - b[0]).abs() < 0.2 };
+        let covers = |lo: f64, hi: f64, at: f64| lo.min(hi) - 0.5 <= at && at <= lo.max(hi) + 0.5;
+        for k in grid.near(c, 1.5 * r) {
+            let (i, a, b) = segs[k];
+            if gone[i] || !horiz(k) || !covers(a[0], b[0], c[0]) {
+                continue;
+            }
+            let s = a[1] - c[1];
+            if !(0.85 * r..=1.4 * r).contains(&s) {
+                continue;
+            }
+            let mut sides = vec![i];
+            let side = |want: &dyn Fn(usize) -> bool| grid.near(c, 1.5 * s).into_iter().find(|&q| !gone[segs[q].0] && want(q)).map(|q| segs[q].0);
+            let (cx, cy) = (c[0], c[1]);
+            for f in [
+                &(|q: usize| horiz(q) && (segs[q].1[1] - (cy - s)).abs() < 0.4 && covers(segs[q].1[0], segs[q].2[0], cx)) as &dyn Fn(usize) -> bool,
+                &(|q: usize| vert(q) && (segs[q].1[0] - (cx - s)).abs() < 0.4 && covers(segs[q].1[1], segs[q].2[1], cy)),
+                &(|q: usize| vert(q) && (segs[q].1[0] - (cx + s)).abs() < 0.4 && covers(segs[q].1[1], segs[q].2[1], cy)),
+            ] {
+                if let Some(e) = side(f) {
+                    sides.push(e);
+                }
+            }
+            if sides.len() >= 3 {
+                return Some(sides);
+            }
+        }
+        None
+    };
 
     // Instrument bubbles.
     for b in circles.iter().filter(|b| !b.fill && (3.5..=9.0).contains(&b.r)) {
+        if gone[b.i] {
+            continue;
+        }
         let mut inner: Vec<&(usize, [f64; 2], String)> = texts.iter().filter(|t| !gone[t.0] && dist(t.1, b.c) < 0.95 * b.r && !t.2.is_empty()).collect();
         if inner.is_empty() || inner.len() > 3 {
             continue;
         }
         inner.sort_by(|x, y| y.1[1].total_cmp(&x.1[1]));
         let letters = inner.iter().find(|t| t.2.chars().all(|c| c.is_ascii_alphabetic()) && t.2.len() <= 5);
-        let number = inner.iter().find(|t| t.2.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.2.len() <= 8);
+        // The number, its spaces dropped ("1501 A" is 1501A).
+        let number = inner.iter().find(|t| t.2.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.2.len() <= 9);
         let tag = match (letters, number) {
-            (Some(l), Some(nn)) => Some(format!("{}-{}", l.2.to_uppercase(), nn.2)),
+            (Some(l), Some(nn)) => Some(format!("{}-{}", l.2.to_uppercase(), nn.2.replace(' ', ""))),
             _ => inner.iter().map(|t| t.2.replace(' ', "-").to_uppercase()).find(|t| crate::tags::split(t).1.is_some() && t.chars().next().is_some_and(|c| c.is_ascii_alphabetic())),
         };
         let Some(tag) = tag else { continue };
-        // A square round it: a shared display.
-        let sq = rects.iter().find(|(i, r)| !gone[*i] && dist([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0], b.c) < 0.25 * b.r && ((r[2] - r[0]) / (2.0 * b.r) - 1.0).abs() < 0.25 && ((r[3] - r[1]) / (2.0 * b.r) - 1.0).abs() < 0.25);
+        // A square round it: a shared display (one shape, or four lines).
+        let sq = rects.iter().find(|(i, r)| !gone[*i] && dist([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0], b.c) < 0.25 * b.r && ((r[2] - r[0]) / (2.0 * b.r) - 1.0).abs() < 0.25 && ((r[3] - r[1]) / (2.0 * b.r) - 1.0).abs() < 0.25).map(|x| vec![x.0]).or_else(|| square(&gone, b.c, b.r));
         // A line straight across: a control-room instrument.
-        let across = opens.iter().any(|(i, p)| !gone[*i] && p.len() == 2 && (p[0][1] - b.c[1]).abs() < 0.2 * b.r && (p[1][1] - b.c[1]).abs() < 0.2 * b.r && (p[0][0] - p[1][0]).abs() > 1.6 * b.r && p.iter().all(|q| dist(*q, b.c) < 1.1 * b.r));
+        let across = opens.iter().find(|(i, p)| !gone[*i] && p.len() == 2 && (p[0][1] - b.c[1]).abs() < 0.2 * b.r && (p[1][1] - b.c[1]).abs() < 0.2 * b.r && (p[0][0] - p[1][0]).abs() > 1.6 * b.r && p.iter().all(|q| dist(*q, b.c) < 1.1 * b.r)).map(|x| x.0);
         let sym = match (sq, across) {
-            (Some((i, _)), _) => {
-                gone[*i] = true;
+            (Some(sides), _) => {
+                sides.iter().for_each(|i| gone[*i] = true);
                 "inst_dcs"
             }
-            (None, true) => "inst_panel",
+            (None, Some(_)) => "inst_panel",
             _ => "inst_field",
         };
-        gone[b.i] = true;
+        if let Some(a) = across {
+            gone[a] = true;
+        }
+        kill(&mut gone, b);
         for t in &inner {
             gone[t.0] = true;
         }
         inside(&opens, &mut gone, b.c, 1.05 * b.r);
-        found.push(ins(sym, b.c, 0.0, Some(tag)));
+        found.push(ins(sym, b.c, 0.0, Some(("TAG", tag))));
     }
 
-    // Bow-tie valves.
+    // Bow-tie valves of two triangles.
     let mut used_tri = vec![false; tris.len()];
     for a in 0..tris.len() {
         for bi in a + 1..tris.len() {
@@ -166,48 +403,240 @@ pub fn recognise(d: &mut Dxf) -> usize {
             // A corner they share.
             let Some(apex) = ta.iter().find(|p| tb.iter().any(|q| dist(**p, *q) < 0.08 * sa)).copied() else { continue };
             let (ca, cb) = (centroid(ta), centroid(tb));
-            let (da, db) = ([ca[0] - apex[0], ca[1] - apex[1]], [cb[0] - apex[0], cb[1] - apex[1]]);
+            let (da, db) = (sub(ca, apex), sub(cb, apex));
             // On opposite sides of the point, along one axis.
             if da[0] * db[0] + da[1] * db[1] >= 0.0 {
                 continue;
             }
-            let axis = [cb[0] - ca[0], cb[1] - ca[1]];
+            let axis = sub(cb, ca);
             let horiz = axis[0].abs() >= axis[1].abs();
             let half = (axis[0].hypot(axis[1]) * 0.75).max(1.0);
             used_tri[a] = true;
             used_tri[bi] = true;
             gone[tris[a].0] = true;
             gone[tris[bi].0] = true;
-            // A dot or a circle at the point.
-            let mut sym = "gate";
-            if let Some(c) = circles.iter().find(|c| !gone[c.i] && dist(c.c, apex) < 0.15 * sa && c.r < 0.45 * sa) {
-                sym = if c.fill { "globe" } else { "ball" };
-                gone[c.i] = true;
-            }
-            let mut rot = if horiz { 0.0 } else { 90.0 };
-            // A stem across the axis from the point, with something on its end: a control valve.
-            let stem = opens.iter().find(|(i, p)| {
-                !gone[*i] && p.len() == 2 && {
-                    let (near, far) = if dist(p[0], apex) < dist(p[1], apex) { (p[0], p[1]) } else { (p[1], p[0]) };
-                    let v = [far[0] - near[0], far[1] - near[1]];
-                    dist(near, apex) < 0.15 * sa && (1.5..=12.0).contains(&v[0].hypot(v[1])) && if horiz { v[1].abs() > 3.0 * v[0].abs() } else { v[0].abs() > 3.0 * v[1].abs() }
-                }
-            });
-            if let Some((si, sp)) = stem {
-                let far = if dist(sp[0], apex) < dist(sp[1], apex) { sp[1] } else { sp[0] };
-                let top = opens.iter().find(|(i, p)| *i != *si && !gone[*i] && p.iter().all(|q| dist(*q, far) < 0.9 * sa) && p.len() >= 2).map(|x| x.0).or_else(|| circles.iter().find(|c| !gone[c.i] && dist(c.c, far) < 0.6 * sa).map(|c| c.i)).or_else(|| rects.iter().find(|(i, r)| !gone[*i] && far[0] >= r[0] - 0.5 && far[0] <= r[2] + 0.5 && far[1] >= r[1] - 0.5 && far[1] <= r[3] + 0.5).map(|x| x.0));
-                if let Some(t) = top {
-                    sym = "cv_pneu";
-                    gone[*si] = true;
-                    gone[t] = true;
-                    // The stem up (y up in the drawing) is the symbol's own way.
-                    let v = [far[0] - apex[0], far[1] - apex[1]];
-                    rot = if horiz { if v[1] > 0.0 { 0.0 } else { 180.0 } } else if v[0] < 0.0 { 90.0 } else { 270.0 };
-                    inside(&opens, &mut gone, far, 0.9 * sa);
-                }
-            }
+            let (sym, rot) = valve_kind(&mut gone, &circles, &opens, &rects, apex, sa, horiz, false);
             inside(&opens, &mut gone, apex, half);
             found.push(ins(sym, apex, rot, None));
+        }
+    }
+
+    // Bow-tie valves of loose lines: two end caps facing each other, each end joined to the far
+    // end of the other cap by lines toward it (an X between the caps, or its pieces either side of
+    // a ball).
+    {
+        let len = |k: usize| dist(segs[k].1, segs[k].2);
+        let caps: Vec<usize> = (0..segs.len()).filter(|&k| (1.5..=10.0).contains(&len(k))).collect();
+        // Is there a line from p toward q (and one reaching q from p's way)?
+        let edge = |gone: &[bool], p: [f64; 2], q: [f64; 2], skip: [usize; 2]| -> Option<Vec<usize>> {
+            let l = dist(p, q);
+            let mut on: Vec<usize> = vec![];
+            for k in grid.near([(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0], l / 2.0 + 1.0) {
+                let (i, a, b) = segs[k];
+                if gone[i] || skip.contains(&k) || len(k) < 0.3 {
+                    continue;
+                }
+                if to_seg(a, p, q) < 0.3 && to_seg(b, p, q) < 0.3 {
+                    on.push(k);
+                }
+            }
+            let touches = |x: [f64; 2]| on.iter().any(|&k| dist(segs[k].1, x) < 0.5 || dist(segs[k].2, x) < 0.5);
+            (touches(p) && touches(q)).then_some(on)
+        };
+        let mut taken = vec![false; segs.len()];
+        for &s1 in &caps {
+            if taken[s1] || gone[segs[s1].0] {
+                continue;
+            }
+            let (_, a0, a1) = segs[s1];
+            let la = len(s1);
+            let ua = unit(sub(a1, a0));
+            let m1 = [(a0[0] + a1[0]) / 2.0, (a0[1] + a1[1]) / 2.0];
+            let mut hit = None;
+            for s2 in grid.near(m1, 3.5 * la) {
+                if s2 <= s1 || taken[s2] || gone[segs[s2].0] || !(1.5..=10.0).contains(&len(s2)) {
+                    continue;
+                }
+                let (_, b0, b1) = segs[s2];
+                let lb = len(s2);
+                let ub = unit(sub(b1, b0));
+                if (ua[0] * ub[1] - ua[1] * ub[0]).abs() > 0.06 || (la - lb).abs() > 0.15 * la.max(lb) {
+                    continue;
+                }
+                let m2 = [(b0[0] + b1[0]) / 2.0, (b0[1] + b1[1]) / 2.0];
+                let dd = sub(m2, m1);
+                let sep = dd[0].hypot(dd[1]);
+                if !(1.2 * la..=3.5 * la).contains(&sep) || (ua[0] * dd[0] + ua[1] * dd[1]).abs() > 0.15 * sep {
+                    continue;
+                }
+                // Each cap's end on one side, and the other cap's end on the other side.
+                let side = |p: [f64; 2], m: [f64; 2]| (p[0] - m[0]) * ua[0] + (p[1] - m[1]) * ua[1];
+                let (ap, am) = if side(a0, m1) > 0.0 { (a0, a1) } else { (a1, a0) };
+                let (bp, bm) = if side(b0, m2) > 0.0 { (b0, b1) } else { (b1, b0) };
+                if let (Some(e1), Some(e2)) = (edge(&gone, ap, bm, [s1, s2]), edge(&gone, am, bp, [s1, s2])) {
+                    hit = Some((s2, m2, sep, e1, e2));
+                    break;
+                }
+            }
+            let Some((s2, m2, sep, e1, e2)) = hit else { continue };
+            taken[s1] = true;
+            taken[s2] = true;
+            for k in [s1, s2].into_iter().chain(e1).chain(e2) {
+                taken[k] = true;
+                gone[segs[k].0] = true;
+            }
+            let apex = [(m1[0] + m2[0]) / 2.0, (m1[1] + m2[1]) / 2.0];
+            let axis = sub(m2, m1);
+            let (sym, rot) = valve_kind(&mut gone, &circles, &opens, &rects, apex, sep, axis[0].abs() >= axis[1].abs(), true);
+            // What lies within its own box (not a round reach, which takes a neighbour's cap).
+            let corners4 = [a0, a1, segs[s2].1, segs[s2].2];
+            let (bx0, bx1) = (corners4.iter().map(|p| p[0]).fold(f64::MAX, f64::min) - 0.2, corners4.iter().map(|p| p[0]).fold(f64::MIN, f64::max) + 0.2);
+            let (by0, by1) = (corners4.iter().map(|p| p[1]).fold(f64::MAX, f64::min) - 0.2, corners4.iter().map(|p| p[1]).fold(f64::MIN, f64::max) + 0.2);
+            for (i, pts) in &opens {
+                if pts.iter().all(|p| (bx0..=bx1).contains(&p[0]) && (by0..=by1).contains(&p[1])) {
+                    gone[*i] = true;
+                }
+            }
+            found.push(ins(sym, apex, rot, None));
+        }
+    }
+
+    // Interlocks: a diamond round a tag like I-201. Its edges are lines at 45°: the nearest on
+    // each side of the tag give the diamond (one drawn alone, or a cell of a lattice).
+    {
+        let diag: Vec<usize> = (0..segs.len()).filter(|&k| { let v = sub(segs[k].2, segs[k].1); v[0].hypot(v[1]) > 1.0 && (v[0].abs() / v[1].abs().max(1e-9) - 1.0).abs() < 0.2 }).collect();
+        let dgrid = SegGrid(diag.iter().fold(HashMap::new(), |mut g: HashMap<(i64, i64), Vec<usize>>, &k| {
+            let (_, a, b) = segs[k];
+            let (x0, x1) = ((a[0].min(b[0]) / 4.0).floor() as i64, (a[0].max(b[0]) / 4.0).floor() as i64);
+            let (y0, y1) = ((a[1].min(b[1]) / 4.0).floor() as i64, (a[1].max(b[1]) / 4.0).floor() as i64);
+            if (x1 as i128 - x0 as i128 + 1) * (y1 as i128 - y0 as i128 + 1) <= 4000 {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        g.entry((x, y)).or_default().push(k);
+                    }
+                }
+            }
+            g
+        }));
+        let mut diamonds: Vec<([f64; 2], f64)> = vec![];
+        for t in texts.iter().filter(|t| interlock_like(&t.2)) {
+            if gone[t.0] {
+                continue;
+            }
+            let c = t.1;
+            // Lines falling to the right (x + y = k) and rising (y − x = k): the nearest above and below the tag's middle.
+            // (the line's constant, its segment)
+            let mut fall: Vec<(f64, usize)> = vec![];
+            let mut rise: Vec<(f64, usize)> = vec![];
+            for k in dgrid.near(c, 16.0) {
+                let (i, a, b) = segs[k];
+                if gone[i] {
+                    continue;
+                }
+                let v = sub(b, a);
+                if v[0] * v[1] < 0.0 {
+                    fall.push((a[0] + a[1], k));
+                } else {
+                    rise.push((a[1] - a[0], k));
+                }
+            }
+            let nearest = |v: &[(f64, usize)], at: f64, up: bool| v.iter().filter(|x| if up { x.0 > at + 1.0 } else { x.0 < at - 1.0 }).min_by(|x, y| (x.0 - at).abs().total_cmp(&(y.0 - at).abs())).copied();
+            let (Some(f1), Some(f0), Some(r1), Some(r0)) = (nearest(&fall, c[0] + c[1], true), nearest(&fall, c[0] + c[1], false), nearest(&rise, c[1] - c[0], true), nearest(&rise, c[1] - c[0], false)) else { continue };
+            let (s1, s2) = ((f1.0 - f0.0) / 2.0, (r1.0 - r0.0) / 2.0);
+            if !(3.0..=15.0).contains(&s1) || (s1 / s2 - 1.0).abs() > 0.2 {
+                continue;
+            }
+            let (u, v) = ((f1.0 + f0.0) / 2.0, (r1.0 + r0.0) / 2.0);
+            let ctr = [(u - v) / 2.0, (u + v) / 2.0];
+            let s = (s1 + s2) / 2.0;
+            // The middle of each edge has its line.
+            let mids = [[ctr[0] + s / 2.0, ctr[1] + s / 2.0], [ctr[0] - s / 2.0, ctr[1] - s / 2.0], [ctr[0] - s / 2.0, ctr[1] + s / 2.0], [ctr[0] + s / 2.0, ctr[1] - s / 2.0]];
+            // Any piece of each edge's line (a lattice draws them in pieces, one a cell).
+            let lines: [(&[(f64, usize)], f64); 4] = [(&fall, f1.0), (&fall, f0.0), (&rise, r1.0), (&rise, r0.0)];
+            if dist(ctr, c) > 0.6 * s || !mids.iter().zip(lines).all(|(p, (fam, k0))| fam.iter().any(|(k, q)| (k - k0).abs() < 0.3 && to_seg(*p, segs[*q].1, segs[*q].2) < 1.0)) {
+                continue;
+            }
+            gone[t.0] = true;
+            diamonds.push((ctr, s));
+            found.push(ins("inst_interlock", ctr, 0.0, Some(("TAG", t.2.replace(' ', "").to_uppercase()))));
+        }
+        // Their edges are not pipes.
+        for &k in &diag {
+            if diamonds.iter().any(|(c, s)| to_seg(*c, segs[k].1, segs[k].2) < 0.75 * s) {
+                gone[segs[k].0] = true;
+            }
+        }
+    }
+
+    // Off-page connectors: two short lines meeting at a point (the line leaves from there), their
+    // other ends running back as the two long sides of the box.
+    {
+        let mut by_end: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        let key = |p: [f64; 2]| ((p[0] / 0.5).round() as i64, (p[1] / 0.5).round() as i64);
+        for (k, s) in segs.iter().enumerate() {
+            by_end.entry(key(s.1)).or_default().push(k);
+            by_end.entry(key(s.2)).or_default().push(k);
+        }
+        let at = |p: [f64; 2]| -> Vec<usize> {
+            let (x, y) = key(p);
+            let mut v: Vec<usize> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x.saturating_add(dx), y.saturating_add(dy)))).filter_map(|q| by_end.get(&q)).flatten().copied().filter(|&k| dist(segs[k].1, p) < 0.3 || dist(segs[k].2, p) < 0.3).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let other = |k: usize, p: [f64; 2]| if dist(segs[k].1, p) < 0.3 { segs[k].2 } else { segs[k].1 };
+        let mut done: Vec<[f64; 2]> = vec![];
+        for k in 0..segs.len() {
+            for tip in [segs[k].1, segs[k].2] {
+                if gone[segs[k].0] || done.iter().any(|d| dist(*d, tip) < 1.0) {
+                    continue;
+                }
+                let here = at(tip);
+                let shorts: Vec<usize> = here.iter().copied().filter(|&q| (1.0..=10.0).contains(&dist(segs[q].1, segs[q].2)) && !gone[segs[q].0]).collect();
+                'pair: for (x, &q1) in shorts.iter().enumerate() {
+                    for &q2 in &shorts[x + 1..] {
+                        let (p1, p2) = (other(q1, tip), other(q2, tip));
+                        let (v1, v2) = (unit(sub(p1, tip)), unit(sub(p2, tip)));
+                        // The point's way: between the two short lines; they lean back equally, 25° to 65° each.
+                        let back = unit([v1[0] + v2[0], v1[1] + v2[1]]);
+                        let half = (v1[0] * back[0] + v1[1] * back[1]).clamp(-1.0, 1.0).acos();
+                        if !(25f64.to_radians()..=65f64.to_radians()).contains(&half) || (dist(p1, tip) / dist(p2, tip) - 1.0).abs() > 0.2 {
+                            continue;
+                        }
+                        // Axis-aligned only.
+                        if back[0].abs().min(back[1].abs()) > 0.1 {
+                            continue;
+                        }
+                        let hgt = dist(p1, p2);
+                        let long = |p: [f64; 2]| at(p).into_iter().filter(|&s| s != q1 && s != q2 && !gone[segs[s].0]).find(|&s| { let o = other(s, p); let v = sub(o, p); v[0].hypot(v[1]) >= 1.5 * hgt && (unit(v)[0] * back[0] + unit(v)[1] * back[1]) > 0.98 });
+                        let (Some(l1), Some(l2)) = (long(p1), long(p2)) else { continue };
+                        let depth = dist(other(l1, p1), p1).min(dist(other(l2, p2), p2)) + dist([(p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0], tip);
+                        // What is written in the box: the drawing it goes to, if one is there.
+                        let (lo, hi) = (|i: usize| tip[i].min(tip[i] + back[i] * depth).min(p1[i].min(p2[i])), |i: usize| tip[i].max(tip[i] + back[i] * depth).max(p1[i].max(p2[i])));
+                        let label: Vec<&(usize, [f64; 2], String)> = texts.iter().filter(|t| !gone[t.0] && (lo(0)..=hi(0)).contains(&t.1[0]) && (lo(1) - 0.5..=hi(1) + 0.5).contains(&t.1[1])).collect();
+                        let reference = label.iter().map(|t| t.2.clone()).max_by_key(|s| (s.contains('-') && s.chars().any(|c| c.is_ascii_digit()), s.len())).unwrap_or_default();
+                        for s in [q1, q2, l1, l2] {
+                            gone[segs[s].0] = true;
+                        }
+                        // The far side of the box, if drawn.
+                        let far = [tip[0] + back[0] * depth, tip[1] + back[1] * depth];
+                        for s in at(other(l1, p1)).into_iter().chain(at(other(l2, p2))) {
+                            if to_seg(far, segs[s].1, segs[s].2) < 0.6 * hgt + 0.3 {
+                                gone[segs[s].0] = true;
+                            }
+                        }
+                        for t in &label {
+                            gone[t.0] = true;
+                        }
+                        // The symbol's port (its back) at the point, where the line leaves.
+                        let ang = back[1].atan2(back[0]).to_degrees();
+                        let centre = [tip[0] + back[0] * 7.0, tip[1] + back[1] * 7.0];
+                        found.push(ins("offpage", centre, ang, (!reference.is_empty()).then_some(("REF", reference))));
+                        done.push(tip);
+                        break 'pair;
+                    }
+                }
+            }
         }
     }
 
@@ -222,7 +651,7 @@ pub fn recognise(d: &mut Dxf) -> usize {
         if !(pre.eq_ignore_ascii_case("P") && num.is_some()) {
             continue;
         }
-        gone[b.i] = true;
+        kill(&mut gone, b);
         inside(&opens, &mut gone, b.c, 1.8 * b.r);
         found.push(ins("pump_cent", b.c, 0.0, None));
     }
@@ -335,6 +764,92 @@ mod tests {
         assert!(d.ents.iter().any(|e| matches!(e, Ent::Text { s, .. } if s == "P-101A")));
         assert!(!d.ents.iter().any(|e| matches!(e, Ent::Poly { pts, .. } if pts.len() == 4 && pts[0] == [195.5, 46.0])));
         assert!(!d.ents.iter().any(|e| matches!(e, Ent::Poly { pts, .. } if pts.len() == 5)));
+    }
+
+    fn seg(a: [f64; 2], b: [f64; 2]) -> Ent {
+        poly(&[a, b], false, false)
+    }
+
+    fn arc(c: [f64; 2], r: f64, from: f64, to: f64) -> Ent {
+        let n = 14;
+        poly(&(0..=n).map(|k| { let a = (from + (to - from) * k as f64 / n as f64).to_radians(); [c[0] + r * a.cos(), c[1] + r * a.sin()] }).collect::<Vec<_>>(), false, false)
+    }
+
+    fn lt(p: [f64; 2], s: &str) -> Ent {
+        Ent::Text { p, h: 3.0, s: s.into(), rot: 0.0, anchor: 0 }
+    }
+
+    /// Valve parts as a PDF draws them: two caps and the X between them, each a loose line.
+    fn bow(c: [f64; 2], half: f64, wide: f64, horiz: bool) -> Vec<Ent> {
+        let p = |a: f64, b: f64| if horiz { [c[0] + a, c[1] + b] } else { [c[0] + b, c[1] + a] };
+        vec![seg(p(-half, -wide), p(-half, wide)), seg(p(half, -wide), p(half, wide)), seg(p(-half, -wide), p(half, wide)), seg(p(-half, wide), p(half, -wide))]
+    }
+
+    #[test]
+    fn shapes_drawn_as_loose_lines_are_recognised() {
+        let mut ents = vec![
+            // A shared display: a circle in two halves, a line across, a square of four lines, its
+            // number written with a space.
+            arc([20.0, 100.0], 6.35, 0.0, 180.0),
+            arc([20.0, 100.0], 6.35, 180.0, 360.0),
+            seg([13.65, 100.0], [26.35, 100.0]),
+            seg([13.65, 106.35], [26.35, 106.35]),
+            seg([13.65, 93.65], [26.35, 93.65]),
+            seg([13.65, 93.65], [13.65, 106.35]),
+            seg([26.35, 93.65], [26.35, 106.35]),
+            lt([16.0, 101.5], "PAHH"),
+            lt([15.0, 96.0], "1501 A"),
+            // A field instrument: a circle drawn as one path that comes back to its start, unclosed.
+            poly(&(0..=24).map(|k| { let a = k as f64 * std::f64::consts::TAU / 24.0; [60.0 + 6.35 * a.cos(), 100.0 + 6.35 * a.sin()] }).collect::<Vec<_>>(), false, false),
+            lt([57.0, 101.5], "PT"),
+            lt([55.0, 96.0], "1502 A"),
+            // A revision mark: one triangle with its revision, not a valve.
+            poly(&[[100.0, 100.0], [106.0, 100.0], [103.0, 105.0], [100.0, 100.0]], false, false),
+            lt([101.5, 101.0], "B3"),
+        ];
+        // A ball valve across the page: caps, the X, a small circle in the middle.
+        ents.extend(bow([40.0, 50.0], 3.8, 1.9, true));
+        ents.push(arc([40.0, 50.0], 1.5, 0.0, 359.0));
+        // A double-ball valve up the page in a box: its diagonals broken by two balls; and a hand
+        // valve beside it with a small handle (not a control valve).
+        ents.extend([
+            seg([68.1, 46.2], [71.9, 46.2]), seg([68.1, 53.8], [71.9, 53.8]),
+            seg([68.1, 46.2], [69.3, 48.5]), seg([71.9, 53.8], [70.7, 51.5]),
+            seg([71.9, 46.2], [70.7, 48.5]), seg([68.1, 53.8], [69.3, 51.5]),
+            seg([68.1, 46.2], [68.1, 53.8]), seg([71.9, 46.2], [71.9, 53.8]),
+        ]);
+        ents.push(arc([70.0, 49.0], 0.95, 0.0, 359.0));
+        ents.push(arc([70.0, 51.0], 0.95, 0.0, 359.0));
+        ents.extend(bow([76.0, 50.0], 2.2, 1.25, true));
+        ents.extend([seg([76.0, 50.0], [76.3, 52.0]), seg([76.3, 52.0], [75.4, 52.0]), seg([75.4, 52.0], [75.7, 50.0])]);
+        // Two interlocks of a lattice: their edges drawn in pieces, one line a cell.
+        for (cx, tag) in [(120.0, "I-201"), (132.7, "I-202")] {
+            let s = 6.35;
+            ents.extend([seg([cx - s, 80.0], [cx, 80.0 + s]), seg([cx, 80.0 + s], [cx + s, 80.0]), seg([cx + s, 80.0], [cx, 80.0 - s]), seg([cx, 80.0 - s], [cx - s, 80.0])]);
+            ents.push(lt([cx - 5.0, 79.0], tag));
+        }
+        // An off-page connector: a long box with its point on the right, where a line leaves.
+        ents.extend([seg([150.0, 50.0], [196.0, 50.0]), seg([150.0, 55.0], [196.0, 55.0]), seg([196.0, 50.0], [198.5, 52.5]), seg([198.5, 55.0 - 2.5], [196.0, 55.0]), seg([150.0, 50.0], [150.0, 55.0]), seg([198.5, 52.5], [210.0, 52.5])]);
+        ents.push(lt([152.0, 51.5], "4410"));
+        ents.push(lt([162.0, 51.5], "DS-PID-2002"));
+        let layers = vec!["PDF".to_string(); ents.len()];
+        let mut d = Dxf { mm: 1.0, ents, layers, ..Dxf::default() };
+        recognise(&mut d);
+        let got: Vec<(String, [f64; 2], f64, String)> = d.ents.iter().filter_map(|e| match e { Ent::Insert { name, p, rot, attribs, .. } => Some((name.clone(), *p, *rot, attribs.first().map(|a| a.value.clone()).unwrap_or_default())), _ => None }).collect();
+        let has = |n: &str, at: [f64; 2], tag: &str| got.iter().any(|g| g.0 == n && dist(g.1, at) < 0.6 && g.3 == tag);
+        assert!(has("~inst_dcs", [20.0, 100.0], "PAHH-1501A"), "{got:?}");
+        assert!(has("~inst_field", [60.0, 100.0], "PT-1502A"), "{got:?}");
+        assert!(has("~ball", [40.0, 50.0], ""), "{got:?}");
+        assert!(got.iter().any(|g| g.0 == "~ball" && dist(g.1, [70.0, 50.0]) < 0.6 && g.2 == 90.0), "the boxed double-ball valve, up the page: {got:?}");
+        assert!(has("~gate", [76.0, 50.0], ""), "a hand valve's small handle is not an actuator: {got:?}");
+        assert!(has("~inst_interlock", [120.0, 80.0], "I-201") && has("~inst_interlock", [132.7, 80.0], "I-202"), "{got:?}");
+        assert!(got.iter().any(|g| g.0 == "~offpage" && dist(g.1, [191.5, 52.5]) < 0.6 && g.2 == 180.0 && g.3 == "DS-PID-2002"), "{got:?}");
+        assert_eq!(got.len(), 8, "the revision triangle is not a valve: {got:?}");
+        // The lines they were drawn with are gone; the line leaving the connector stays.
+        assert!(!d.ents.iter().any(|e| matches!(e, Ent::Poly { pts, .. } if pts.len() == 2 && pts[0] == [68.1, 46.2])));
+        assert!(d.ents.iter().any(|e| matches!(e, Ent::Poly { pts, .. } if pts.len() == 2 && pts[1] == [210.0, 52.5])));
+        assert!(d.ents.iter().any(|e| matches!(e, Ent::Text { s, .. } if s == "B3")));
+        assert_eq!(d.ents.len(), d.layers.len());
     }
 
     #[test]

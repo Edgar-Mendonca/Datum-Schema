@@ -41,6 +41,9 @@ pub struct Scan {
 /// What a conversion did.
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Report {
+    /// Off-page connectors placed, with the drawing each one's label names (to pair them).
+    #[serde(skip)]
+    pub offpage: Vec<(u32, String)>,
     /// The first sheet made; `sheets` has them all (one a page of a PDF).
     pub sheet: u32,
     pub sheets: Vec<u32>,
@@ -82,8 +85,9 @@ fn desc_of(attribs: &[dxfin::Attrib]) -> String {
 /// Does a text look like a tag (letters, then a number: P-101A, FIC 101)?
 fn tag_like(s: &str) -> bool {
     let t = s.trim();
-    let (pre, num, _) = crate::tags::split(t);
-    num.is_some() && !pre.is_empty() && pre.len() <= 6 && pre.chars().all(|c| c.is_ascii_alphabetic()) && t.len() <= 16 && !t.contains('"')
+    let (pre, num, suf) = crate::tags::split(t);
+    // A short suffix only (P-101A, 301AB): "A1B-CS2" is a piping class, not a tag.
+    num.is_some() && !pre.is_empty() && pre.len() <= 6 && pre.chars().all(|c| c.is_ascii_alphabetic()) && t.len() <= 16 && !t.contains('"') && suf.len() <= 3 && suf.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// Does a text look like a line number (3"-P-1003-A1A, 80-P-1003-A1A)?
@@ -420,10 +424,15 @@ pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, S
                             None => all.left_out.push((b, c)),
                         }
                     }
+                    all.offpage.extend(r.offpage);
                     all.notes.extend(r.notes.into_iter().map(|x| if list.len() > 1 { format!("Page {}: {x}", pg + 1) } else { x }));
                 }
             }
             progress(list.len(), list.len());
+            let paired = pair_offpage(p, &all.offpage);
+            if paired > 0 {
+                all.notes.push(format!("{paired} pairs of off-page connectors joined across the pages, by the drawing each one names."));
+            }
             all.left_out.sort_by_key(|x| std::cmp::Reverse(x.1));
             all
         }
@@ -446,19 +455,33 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let (w, h) = (b[2] - b[0], b[3] - b[1]);
     // The smallest sheet it fits on, else A1 (scaled down); a PDF page's own title block names it.
     let tb = pdf.as_ref().map(|x| x.tb.clone()).unwrap_or_default();
+    let page_mm = pdf.as_ref().map(|x| [x.w * d.mm, x.h * d.mm]);
     let number = if !tb.number.is_empty() && !p.sheets.iter().any(|s| s.number.eq_ignore_ascii_case(&tb.number)) { tb.number.clone() } else { next_number(p) };
     let title = if tb.title.is_empty() { format!("Converted from {}", crate::clip(name, 80)) } else { tb.title.clone() };
     let mut sheet = Sheet { number, title, rev: if tb.rev.is_empty() { "A".into() } else { tb.rev.clone() }, ..Sheet::default() };
-    for size in ["A3", "A1"] {
+    // A PDF page of a paper size Datum Schema has: a sheet of that size, the page at full size with
+    // its own frame and title block.
+    let paper = pdf.as_ref().and_then(|_| crate::model::SIZES.iter().find(|s| (s.1 - w).abs() < 3.0 && (s.2 - h).abs() < 3.0)).map(|s| s.0);
+    if let Some(size) = paper {
         sheet.size = size.into();
-        let (x0, y0, x1, y1) = crate::frame::inner(&sheet);
-        if w <= x1 - x0 && h <= y1 - y0 {
-            break;
+        sheet.own_frame = true;
+    } else {
+        for size in ["A3", "A1"] {
+            sheet.size = size.into();
+            let (x0, y0, x1, y1) = crate::frame::inner(&sheet);
+            if w <= x1 - x0 && h <= y1 - y0 {
+                break;
+            }
         }
     }
     // The old drawing behind it, and the same placement for what is converted: a PDF page as its
     // picture (nothing of it lost), a DXF as its lines.
     let u = match pdf {
+        Some(pg) if sheet.own_frame => {
+            let draw = format!("{}{}\n{}", crate::model::IMAGE, pg.picture, crate::pdfin::words(&d, pg.h));
+            let rev = crate::model::Underlay::fingerprint(&draw);
+            crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: 0.0, y: 0.0, k: 1.0, show: true, print: true, rev }
+        }
         Some(pg) => {
             let (x0, y0, x1, y1) = crate::frame::inner(&sheet);
             let k = ((x1 - x0) / w).min((y1 - y0) / h).min(1.0);
@@ -476,8 +499,27 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         }
     };
     let (k, ux, uy) = (u.k, u.x, u.y);
-    // Symbols drawn as loose lines, recognised by their shape (after the underlay took them all).
+    // Symbols drawn as loose lines, recognised by their shape (after the underlay took them all);
+    // then a PDF page's lines tidied: hops, dashes, tracing, boxes and the frame (0.11.11).
     crate::recognise::recognise(&mut d);
+    if let Some(page) = page_mm {
+        let t = crate::tidy::tidy(&mut d, Some(page));
+        let mut said = vec![];
+        if t.signals > 0 {
+            said.push(format!("{} dashed lines read as signal lines", t.signals));
+        }
+        if t.hops > 0 {
+            said.push(format!("{} hops made straight", t.hops));
+        }
+        let not = t.boxes + t.frame + t.tracing;
+        if not > 0 {
+            said.push(format!("{not} lines of boxes, tables, the frame and tracing not read as pipes"));
+        }
+        if !said.is_empty() {
+            let s = said.join("; ");
+            notes.push(format!("{}{}.", s[..1].to_uppercase(), &s[1..]));
+        }
+    }
     sheet.underlay = Some(u);
     let to = |q: [f64; 2]| [(q[0] * d.mm - b[0]) * k + ux, (-q[1] * d.mm - b[1]) * k + uy];
     let mut out = vec![];
@@ -494,6 +536,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let mut left: BTreeMap<String, usize> = BTreeMap::new();
     let mut placed: Vec<u32> = vec![];
     let mut clashed: Vec<String> = vec![];
+    let mut again = 0;
     for e in &d.ents {
         let Ent::Insert { name: block, p: at, sx, sy, rot, attribs } = e else { continue };
         let sym = map.get(block).cloned().unwrap_or_default();
@@ -505,15 +548,21 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         let q = ((rot / 90.0).round() as i64).rem_euclid(4) as u8;
         let item = Item { sheet: sid, sym: sym.clone(), x: pos[0], y: pos[1], rot: (4 - q) % 4, flip: sx * sy < 0.0, ..Item::default() };
         // The tag: its attributes, else the nearest free text that looks like a tag.
-        let mut tag = tag_from(attribs).map(|t| t.to_uppercase());
-        if tag.is_none() {
-            let near = texts.iter_mut().filter(|t| !t.2 && tag_like(&t.1) && dist(t.0, pos) < 14.0).min_by(|a, b| dist(a.0, pos).total_cmp(&dist(b.0, pos)));
+        // An off-page connector has no tag: its label names the drawing it goes to, kept to pair it.
+        let connector = symbols::get(&sym).is_some_and(|s| s.cat == crate::symbols::Cat::Connector);
+        let mut tag = if connector { None } else { tag_from(attribs).map(|t| t.to_uppercase()) };
+        if tag.is_none() && !connector {
+            // Not the revision mark beside a change ("C2" in its triangle).
+            let near = texts.iter_mut().filter(|t| !t.2 && tag_like(&t.1) && !(!tb.rev.is_empty() && t.1.eq_ignore_ascii_case(&tb.rev)) && dist(t.0, pos) < 14.0).min_by(|a, b| dist(a.0, pos).total_cmp(&dist(b.0, pos)));
             if let Some(t) = near {
                 t.2 = true;
                 tag = Some(t.1.replace(' ', "-").to_uppercase());
             }
         }
-        if tag.as_ref().is_some_and(|t| taken.contains(t)) {
+        // A tag the project has, on a symbol of the same kind: the same thing drawn again (an
+        // interlock in a lattice and on its own, a valve on two sheets); another of its views.
+        let same = tag.as_ref().filter(|t| taken.contains(*t)).and_then(|t| p.items.iter().find(|i| i.sym == sym && p.tag_of(i).eq_ignore_ascii_case(t)).map(|i| i.obj));
+        if same.is_none() && tag.as_ref().is_some_and(|t| taken.contains(t)) {
             clashed.push(tag.clone().unwrap_or_default());
         }
         let tag = tag.filter(|t| !taken.contains(t));
@@ -522,8 +571,17 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             rep.tagged += 1;
         }
         let mut o = vec![];
-        if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: None }, &mut o).is_ok() {
+        if same.is_some() {
+            rep.tagged += 1;
+            again += 1;
+        }
+        if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: same }, &mut o).is_ok() {
             rep.symbols += 1;
+            if connector {
+                if let (Some(id), Some(r)) = (o.first(), attribs.iter().find(|a| a.tag == "REF")) {
+                    rep.offpage.push((*id, r.value.clone()));
+                }
+            }
             placed.extend(o.iter().copied());
             created.extend(o);
         }
@@ -713,6 +771,9 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let in_use: BTreeSet<u32> = p.lines.iter().map(|l| l.obj).collect();
     p.objects.retain(|o| o.class != LINE_CLASS || in_use.contains(&o.id));
     rep.open_ends = p.lines.iter().filter(|l| l.sheet == sid).flat_map(|l| [&l.a, &l.b]).filter(|e| matches!(e, End::Free { .. })).count();
+    if again > 0 {
+        notes.push(format!("{again} symbols carry a tag the project has on the same kind of symbol: shown as the same thing again, not a new one."));
+    }
     if !clashed.is_empty() {
         let n = clashed.len();
         clashed.truncate(8);
@@ -723,6 +784,38 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     }
     rep.notes = notes;
     Ok(rep)
+}
+
+/// Off-page connectors placed on converted pages, paired with their partners: a connector whose
+/// label names another sheet (its number, or the end of it, "DS-PID-2002") goes with the one
+/// on that sheet whose label names this one. Returns the pairs made.
+fn pair_offpage(p: &mut Project, conns: &[(u32, String)]) -> usize {
+    let norm = |s: &str| s.to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+    let sheets: Vec<(u32, String)> = p.sheets.iter().map(|s| (s.id, norm(&s.number))).filter(|s| s.1.len() >= 5).collect();
+    let names = |label: &str| -> Option<u32> {
+        let l = norm(label);
+        if l.len() < 5 {
+            return None;
+        }
+        let hits: Vec<u32> = sheets.iter().filter(|(_, n)| n.ends_with(&l) || l.ends_with(n.as_str())).map(|x| x.0).collect();
+        (hits.len() == 1).then(|| hits[0])
+    };
+    let info: Vec<(u32, u32, Option<u32>)> = conns.iter().filter_map(|(id, label)| p.item(*id).map(|it| (*id, it.sheet, names(label)))).collect();
+    let mut used: HashSet<u32> = HashSet::new();
+    let mut n = 0;
+    for &(a, sa, ta) in &info {
+        let Some(ta) = ta.filter(|t| *t != sa) else { continue };
+        if used.contains(&a) {
+            continue;
+        }
+        let Some(&(b, _, _)) = info.iter().find(|(b, sb, tb)| !used.contains(b) && *b != a && *sb == ta && *tb == Some(sa)) else { continue };
+        if exec_op(p, Op::Link { a, b }, &mut vec![]).is_ok() {
+            used.insert(a);
+            used.insert(b);
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The next free sheet number for a converted drawing.
@@ -921,11 +1014,23 @@ pub(crate) mod tests {
         for (i, id) in rep.sheets.iter().enumerate().skip(1) {
             let sh = d.p.sheets.iter().find(|s| s.id == *id).unwrap();
             assert_eq!(sh.number, format!("DS-PID-{:04}", 2001 + i));
-            assert_eq!(sh.rev, "E1");
+            assert_eq!(sh.rev, "B3");
             assert!(!sh.title.starts_with("Converted"), "{}", sh.title);
             assert!(sh.underlay.as_ref().is_some_and(|u| u.is_image() && u.name.ends_with(&format!("page {}", i + 1))));
         }
         assert!(rep.notes.iter().all(|n| n.starts_with("Page ")), "{:?}", rep.notes);
+        // A page of a paper size the app has (A3 here): a sheet of that size, the page at full size
+        // with its own frame, printed with it; the sheet's frame gives way while it is shown.
+        let sh = d.p.sheets.iter().find(|s| s.id == rep.sheets[1]).unwrap().clone();
+        let u = sh.underlay.clone().unwrap();
+        assert!(sh.own_frame && sh.size == "A3" && u.k == 1.0 && u.x == 0.0 && u.y == 0.0 && u.print, "{sh:?}");
+        assert!(crate::view::own_frame(&sh));
+        let net = crate::graph::Net::new(&d.p);
+        let hyd = crate::hydraulics::all(&d.p, &net);
+        assert!(crate::view::sheet(&d.p, &sh, &net, &hyd).frame.is_empty());
+        let mut hidden = sh.clone();
+        hidden.underlay.as_mut().unwrap().show = false;
+        assert!(!crate::view::own_frame(&hidden) && !crate::view::sheet(&d.p, &hidden, &net, &hyd).frame.is_empty());
         // One undo takes the whole set back.
         d.undo();
         assert_eq!(d.p.sheets.len(), 1);
@@ -941,6 +1046,26 @@ pub(crate) mod tests {
         CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(r.unwrap_err().starts_with("Stopped"));
         assert_eq!(d.p, before);
+    }
+
+    #[test]
+    fn off_page_connectors_pair_by_the_drawing_they_name() {
+        let mut p = Project::new();
+        p.sheets[0].number = "PLANT-DS-PID-2001".into();
+        let s1 = p.sheets[0].id;
+        let mut o = vec![];
+        exec_op(&mut p, Op::AddSheet { sheet: Sheet { number: "PLANT-DS-PID-2002".into(), ..Sheet::default() } }, &mut o).unwrap();
+        let s2 = o[0];
+        let add = |p: &mut Project, sheet: u32| { let mut o = vec![]; exec_op(p, Op::AddItem { item: Item { sheet, sym: "offpage".into(), ..Item::default() }, on: None, tag: String::new(), obj: None }, &mut o).unwrap(); o[0] };
+        let (a, b, c, e) = (add(&mut p, s1), add(&mut p, s2), add(&mut p, s1), add(&mut p, s2));
+        // a names the other sheet, b names a's; c names a drawing not in the set; e names nothing.
+        let conns = vec![(a, "DS-PID-2002".to_string()), (b, "DS-PID-2001".to_string()), (c, "DS-PID-1999".to_string()), (e, String::new())];
+        assert_eq!(pair_offpage(&mut p, &conns), 1);
+        let link = |id: u32| p.item(id).unwrap().link;
+        assert_eq!((link(a), link(b), link(c), link(e)), (b, a, 0, 0));
+        // Labels naming their own sheet pair nothing.
+        let mut q = p.clone();
+        assert_eq!(pair_offpage(&mut q, &[(c, "DS-PID-2001".into()), (e, "DS-PID-2002".into())]), 0);
     }
 
     pub(crate) fn tiny_png() -> Vec<u8> {
@@ -1012,8 +1137,21 @@ pub(crate) mod tests {
         // Converted into a project that has those tags already: said, not silently dropped.
         let mut q = src.clone();
         let r2 = convert(&mut q, &text, "again.dxf", &suggested(&scan(&text).unwrap()), None, &mut vec![]).unwrap();
-        assert_eq!(r2.tagged, 0);
-        assert!(r2.notes.iter().any(|n| n.contains("tags are already used in the project")), "{:?}", r2.notes);
+        // The same tag on the same kind of symbol: the same thing again (another view), not a new one.
+        let objs = q.objects.len();
+        assert!(r2.tagged > 10, "{r2:?}");
+        assert!(r2.notes.iter().any(|n| n.contains("shown as the same thing again")), "{:?}", r2.notes);
+        let pumps: Vec<&Item> = q.items.iter().filter(|i| q.tag_of(i) == "P-101A").collect();
+        assert!(pumps.len() == 2 && pumps[0].obj == pumps[1].obj && pumps[0].sheet != pumps[1].sheet);
+        assert!(q.objects.len() < objs + 5, "few new objects: lines' numbers only");
+        // On another kind of symbol: said, not silently dropped.
+        let mut other = suggested(&scan(&text).unwrap());
+        for v in other.values_mut().filter(|v| v.starts_with("pump")) {
+            *v = "vvessel".into();
+        }
+        let mut q2 = src.clone();
+        let r3 = convert(&mut q2, &text, "again.dxf", &other, None, &mut vec![]).unwrap();
+        assert!(r3.notes.iter().any(|n| n.contains("tags are already used in the project") && n.contains("P-101A")), "{:?}", r3.notes);
         // A drawing with no blocks: said so; nonsense: refused, never a panic.
         let s = scan(crate::dxfin::tests::SAMPLE).unwrap();
         assert_eq!(s.blocks.iter().find(|b| b.block == "VLV-GATE").map(|b| b.sym.as_str()), Some("gate"), "a client's block name");

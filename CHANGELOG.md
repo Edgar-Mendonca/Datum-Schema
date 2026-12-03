@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.11 — 2026-12-03
+
+Old PDF P&IDs understood: their drawn symbols and lines become live ones.
+
+**Symbols drawn as loose lines are recognised** in the way CAD programs print them to PDF:
+- **Instrument bubbles** drawn as one path, a path that comes back to its start, or two half circles; numbers written with a space ("1501 A") read as 1501A.
+- **Shared displays** whose square is four separate lines.
+- **Valves** drawn as two end caps with the lines between them crossing, also in a box with the lines broken where its balls sit (a double block valve): ball and gate valves, and control valves only when the top of the stem is a wide actuator (a small handle is a hand valve's).
+- **Interlocks**: a diamond round its tag, on its own or one of a lattice of shared edges.
+- **Off-page connectors**: a long box with a pointed end. Connectors on pages converted together are **paired** when each one's label names the other's drawing.
+
+**A tag drawn again is the same thing.** An interlock shown in a lattice and on its own, or a valve shown on two sheets, becomes another view of the one object, not a clash.
+
+**The lines are tidied before they are read.**
+- Dashes drawn as many short strokes become one signal line.
+- A pipe's hop over another is made straight, so the pipe is one line.
+- Cloud scallops, small marks, electrical tracing (a thin line with an E in its gaps), the lines of tables, boxed notes, function blocks and the title block, and the page's frame are no longer taken for pipes. A box with a symbol on it (a bypass round a valve's tag) stays.
+- A revision mark ("C2" in its triangle) is no longer taken for a tag, nor a piping class for an equipment tag.
+
+**The page's own frame.** A PDF page of A3, A1, ANSI B or ANSI D goes on a sheet of that size at full size; its frame and title block stand in for the sheet's while it is shown and printed (Inspector › Its own frame and title block). Hide the old drawing or untick it and the sheet's frame comes back.
+
+**Test data** uses only made-up numbers and names.
+
 ## 0.11.10 — 2026-12-03
 
 Old PDF P&IDs open: every page, complete, fast.
