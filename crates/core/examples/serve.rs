@@ -331,6 +331,10 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             let id = a["sheet"].as_u64().unwrap_or(0) as u32;
             json!(s.doc.p.sheets.iter().find(|x| x.id == id).and_then(|x| x.underlay.as_ref()).map(|u| u.svg()).unwrap_or_default())
         }
+        "underlay_rest" => {
+            let id = a["sheet"].as_u64().unwrap_or(0) as u32;
+            json!(s.doc.p.sheets.iter().find(|x| x.id == id).and_then(|x| x.underlay.as_ref()).map(datum_core::cleanup::rest_svg).unwrap_or_default())
+        }
         "tags_to_place" => {
             let id = a["sheet"].as_u64().unwrap_or(0) as u32;
             serde_json::to_value(datum_core::convert::to_place(&s.doc.p, id)).unwrap()

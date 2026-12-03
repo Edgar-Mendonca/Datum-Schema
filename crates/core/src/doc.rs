@@ -138,6 +138,13 @@ pub enum Op {
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
     PlaceTags { sheet: u32, #[serde(default)] tags: Vec<String> },
+    /// A box (x0, y0, x1, y1 on the sheet) round something an old drawing shows becomes `sym`;
+    /// with `all`, every place on the converted sheets drawn the same way too (0.11.12).
+    BoxToSymbol { sheet: u32, b: [f64; 4], sym: String, #[serde(default)] all: bool },
+    /// Free line ends on a sheet within `tol` mm of a connection, a line or a free end, joined.
+    JoinEnds { sheet: u32, tol: f64 },
+    /// Lines on a sheet shorter than `len` mm with a free end, removed.
+    RemoveStubs { sheet: u32, len: f64 },
     /// Accept a problem (its rule, ids and message as the checks give them) with a reason.
     Accept { rule: u8, ids: Vec<u32>, msg: String, reason: String, #[serde(default)] by: String, #[serde(default)] date: String },
     /// Open an accepted problem again.
@@ -737,6 +744,17 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
         }
         Op::ConvertDxf { text, name, map, pages } => {
             crate::convert::convert(p, &text, &name, &map, pages.as_deref(), created)?;
+        }
+        Op::BoxToSymbol { sheet, b, sym, all } => crate::cleanup::box_to_symbol(p, sheet, b, &sym, all, created)?,
+        Op::JoinEnds { sheet, tol } => {
+            if crate::cleanup::join_ends(p, sheet, tol)? == 0 {
+                return Err(format!("No free end is within {} mm of anything to join it to.", crate::fmt_num(tol)));
+            }
+        }
+        Op::RemoveStubs { sheet, len } => {
+            if crate::cleanup::remove_stubs(p, sheet, len)? == 0 {
+                return Err(format!("No line with a free end is shorter than {} mm.", crate::fmt_num(len)));
+            }
         }
         Op::PlaceTags { sheet, tags } => {
             crate::convert::place_tags(p, sheet, &tags, created)?;

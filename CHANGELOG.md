@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.12 — 2026-12-03
+
+Tools to finish a converted sheet.
+
+**How much is converted, and what is left.** A converted PDF page remembers the lines that are not part of the sheet yet. The Inspector shows how much of the page is converted, and Show what is left outlines the rest in orange.
+
+**Box to Symbol** (Sheets › Convert). Drag a box round one thing the old drawing shows that was not converted and choose the symbol it is:
+- It is placed in the middle of the box, tagged from the words in it (a tag the project has on the same kind of symbol is the same thing again).
+- The lines ending in the box are joined to it, and a line through it is split by it.
+- What it was drawn with is no longer counted as left.
+- With **And every one drawn the same way**, every place on the converted sheets that shows the same lines, turned or mirrored too, gets the same symbol in one step.
+
+**Join Ends** joins every free line end within the distance you give to a symbol's free connection, another line or another free end. **Remove Stubs** removes short lines with a free end that nothing hangs on.
+
+Each tool is one step that Undo takes back. The command line's `info` shows how much of each converted sheet is done.
+
 ## 0.11.11 — 2026-12-03
 
 Old PDF P&IDs understood: their drawn symbols and lines become live ones.
@@ -19,7 +35,7 @@ Old PDF P&IDs understood: their drawn symbols and lines become live ones.
 - Cloud scallops, small marks, electrical tracing (a thin line with an E in its gaps), the lines of tables, boxed notes, function blocks and the title block, and the page's frame are no longer taken for pipes. A box with a symbol on it (a bypass round a valve's tag) stays.
 - A revision mark ("C2" in its triangle) is no longer taken for a tag, nor a piping class for an equipment tag.
 
-**The page's own frame.** A PDF page of A3, A1, ANSI B or ANSI D goes on a sheet of that size at full size; its frame and title block stand in for the sheet's while it is shown and printed (Inspector › Its own frame and title block). Hide the old drawing or untick it and the sheet's frame comes back.
+**The page's own frame.** A PDF page of A3, A1, ANSI B or ANSI D goes on a sheet of that size at full size; its frame and title block stand in for the sheet's while it is shown and printed (Inspector › Its own frame and title block: the sheet's frame is not drawn over it while it is shown and printed). Hide the old drawing or untick it and the sheet's frame comes back.
 
 **Test data** uses only made-up numbers and names.
 

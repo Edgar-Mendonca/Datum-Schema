@@ -544,6 +544,13 @@ fn underlay_svg(st: State<St>, sheet: u32) -> String {
     a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.underlay.as_ref()).map(|u| u.svg()).unwrap_or_default()
 }
 
+/// What is left to convert of a sheet's old drawing, as SVG in its own millimetres (0.11.12).
+#[tauri::command]
+fn underlay_rest(st: State<St>, sheet: u32) -> String {
+    let a = st.lock();
+    a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.underlay.as_ref()).map(datum_core::cleanup::rest_svg).unwrap_or_default()
+}
+
 #[tauri::command]
 fn library_save(app: AppHandle, lib: Library, old: Option<String>) -> R<LibView> {
     let d = lib_dir(&app)?;
@@ -969,7 +976,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())

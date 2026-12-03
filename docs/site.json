@@ -166,7 +166,7 @@
         "0.11.9: calm and clear: nothing opens or moves unless you ask, messages that come and go, a ribbon where every button says what it does (done)",
         "0.11.10: old PDF P&IDs open, fast and complete: every page on a sheet of its own, named from its title block, with the page itself behind it (done)",
         "0.11.11: the PDF understood: bubbles, valves, interlocks, signal lines and off-page pairs drawn as loose lines become live symbols and lines; tables, notes and the frame left alone; the page's own frame (done)",
-        "0.11.12: clean-up tools for a converted sheet: teach by example, a box to a symbol, loose-line tools, how much is converted",
+        "0.11.12: tools to finish a converted sheet: how much is converted and what is left, Box to Symbol for every one drawn the same way, Join Ends, Remove Stubs (done)",
         "0.11.13: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
         "0.11.14: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]

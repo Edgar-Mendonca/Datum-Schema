@@ -116,7 +116,7 @@ pub fn info(p: &Project) -> Value {
         "name": p.name,
         "project": p.title.project,
         "units": p.units,
-        "sheets": p.sheets.iter().map(|s| json!({"id": s.id, "number": s.number, "title": s.title, "kind": if s.legend { "Legend" } else if s.pfd { "PFD" } else { "P&ID" }, "rev": s.rev, "status": if s.status.is_empty() { "Draft" } else { s.status.as_str() }})).collect::<Vec<_>>(),
+        "sheets": p.sheets.iter().map(|s| json!({"id": s.id, "number": s.number, "title": s.title, "kind": if s.legend { "Legend" } else if s.pfd { "PFD" } else { "P&ID" }, "rev": s.rev, "status": if s.status.is_empty() { "Draft" } else { s.status.as_str() }, "converted": s.underlay.as_ref().and_then(datum_core::cleanup::converted).map(|c| format!("{}%", (c * 100.0).round()))})).collect::<Vec<_>>(),
         "symbols": p.items.len(),
         "lines": p.lines.len(),
         "tags": tags,

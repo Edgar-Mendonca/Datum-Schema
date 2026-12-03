@@ -909,6 +909,18 @@ tr.behind td { background: var(--err-bg); }
 .ctbl tr.accepted td { color: var(--muted); }
 .ctbl tr.accepted td.lvl { color: var(--ok, #2e7d32); }
 .cvtbl select { max-width: 320px; }
+/* Clean-up tools (0.11.12): what is left of an old drawing, the symbol chooser, how much is done. */
+.dsvg .rest { fill: none; stroke: #E8770E; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.bsq { width: 100%; margin: 4px 0 6px; }
+.bslist { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px; max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; padding: 3px; margin-bottom: 8px; }
+.bslist button { display: grid; grid-template-columns: 28px 1fr; grid-template-rows: auto auto; column-gap: 6px; align-items: center; text-align: left; background: none; border: 1px solid transparent; border-radius: 3px; padding: 2px 4px; cursor: pointer; color: inherit; font: inherit; }
+.bslist button:hover { background: var(--panel2); }
+.bslist button.on { border-color: var(--blue); background: var(--sel); }
+.bslist .bsico { grid-row: span 2; width: 28px; height: 20px; stroke: currentColor; fill: none; stroke-width: 0.35; }
+.num4 { width: 4em; }
+.convd { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; }
+.convd .cbar { flex: 0 0 90px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.convd .cbar i { display: block; height: 100%; background: var(--blue); }
 /* A PDF's pages to convert (0.11.10): thumbnails with their title blocks, ticked to convert. */
 .cvpages .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; max-height: 330px; overflow: auto; margin: 4px 0 10px; }
 .cvpages .pg { display: flex; flex-direction: column; gap: 2px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; min-width: 0; }

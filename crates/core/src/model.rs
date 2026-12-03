@@ -198,6 +198,24 @@ pub struct Underlay {
     pub print: bool,
     /// A fingerprint of `draw`, so the window fetches the drawing only when it changes.
     pub rev: String,
+    /// A converted page's lines not yet part of the sheet (0.11.12), in the symbol language in its
+    /// own millimetres: shown on request, used by Box to Symbol, and counted for how much is
+    /// converted. Kept with `draw` in the file's own table, never sent to the window.
+    #[serde(skip)]
+    pub rest: std::sync::Arc<String>,
+    /// A fingerprint of `rest`, so the window fetches it only when it changes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rest_rev: String,
+    /// The length of the page's lines when it was converted, and of those still not converted
+    /// (millimetres, in its own size): how much of it is done.
+    #[serde(skip_serializing_if = "zero")]
+    pub total: f64,
+    #[serde(skip_serializing_if = "zero")]
+    pub rest_len: f64,
+}
+
+fn zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// Underlays larger than this (in the symbol language) are refused.
@@ -870,6 +888,18 @@ impl Project {
             }
             if s.underlay.as_ref().is_some_and(|u| u.draw.is_empty() || u.draw.len() > MAX_UNDERLAY || !image_ok(&u.draw)) {
                 s.underlay = None;
+            }
+            // What is left to convert: within bounds, else none (the counts follow).
+            if let Some(u) = s.underlay.as_mut() {
+                if u.rest.len() > MAX_UNDERLAY {
+                    u.rest = Default::default();
+                }
+                if u.rest.is_empty() {
+                    u.rest_rev.clear();
+                    u.rest_len = 0.0;
+                }
+                u.total = if u.total.is_finite() { u.total.clamp(0.0, 1e9) } else { 0.0 };
+                u.rest_len = if u.rest_len.is_finite() { u.rest_len.clamp(0.0, u.total) } else { 0.0 };
             }
             // Snapshots without their contents (never issued here) are dropped; one per revision.
             s.snaps.retain(|x| x.body.is_some() && !x.rev.trim().is_empty());

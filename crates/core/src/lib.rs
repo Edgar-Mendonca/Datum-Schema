@@ -43,6 +43,7 @@ pub mod ops;
 pub mod query;
 pub mod recognise;
 pub mod tidy;
+pub mod cleanup;
 pub mod pdfin;
 pub mod pfd;
 pub mod pipes;

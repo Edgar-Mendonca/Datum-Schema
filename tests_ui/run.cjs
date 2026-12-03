@@ -1372,6 +1372,49 @@ const shots = process.env.SHOTS;
     await p.keyboard.press("Control+z"); await p.waitForTimeout(500);
     check("one Undo takes the whole set back", (await project()).sheets.length === n0); }
 
+  // 87. Finishing a converted sheet (0.11.12): how much is converted, what is left shown in orange,
+  // Box to Symbol round something left, Join Ends and Remove Stubs.
+  await openEx("Pump transfer");
+  await inv("test_pick", { kind: "pdf" });
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvpages .pg");
+  await p.click(".cvpages button.link:text-is('None')"); await p.click(".cvpages .pg:nth-child(1) input");
+  await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 }); await p.waitForTimeout(400);
+  { const sid = (await project()).sheets.find(s => s.number === "DS-PID-2001").id;
+    const conv = async () => (await project()).sheets.find(s => s.id === sid).underlay;
+    const u0 = await conv();
+    check("a converted page knows how much of it is left to convert", u0.total > 0 && u0.rest_len > 0 && !!u0.rest_rev, JSON.stringify({ t: u0.total, r: u0.rest_len }));
+    await side("inspector"); await p.waitForTimeout(200);
+    check("the Inspector says how much of it is converted", /\d+%/.test((await p.textContent(".convd").catch(() => "")) ?? ""));
+    await p.locator(".ubox label:has-text('Show what is left')").click(); await p.waitForTimeout(500);
+    check("what is left is shown on the sheet", (await p.$$(".dsvg .rest polygon, .dsvg .rest polyline")).length > 0);
+    // Box to Symbol round the title block's frame (left: no symbol was found in it).
+    await rb(".ribbon button:has-text('Box to Symbol')");
+    check("Box to Symbol asks for a box", ((await p.textContent(".toolbadge").catch(() => "")) ?? "").includes("Box to Symbol"));
+    await dragFrom([315, 238], [418, 285]); await p.waitForSelector(".dlg .bslist");
+    check("the place button waits for a symbol", await p.isDisabled(".dlg footer .btn.pri"));
+    await p.fill(".dlg .bsq", "package"); await p.waitForTimeout(150);
+    await p.click(".dlg .bslist button >> nth=0");
+    await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached" }); await p.waitForTimeout(300);
+    const q = await project(); const it = q.items.find(i => i.sheet === sid && i.sym === "package");
+    check("the box becomes the symbol, at its middle", !!it && Math.abs(it.x - 366.5) < 1 && Math.abs(it.y - 261.5) < 1, JSON.stringify(it));
+    const u1 = await conv();
+    check("and what it was drawn with is no longer left to convert", (u1.rest_len ?? 0) < u0.rest_len, `${u0.rest_len} → ${u1.rest_len}`);
+    // Join Ends and Remove Stubs: each says what it did, or why nothing.
+    await rb(".ribbon button:has-text('Join Ends')"); await p.waitForSelector(".dlg");
+    check("Join Ends asks for a distance", ((await p.textContent(".dlg")) ?? "").includes("line ends are free"));
+    await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500);
+    const said = ((await p.textContent("body")) ?? "");
+    check("and joins them or says why not", said.includes("Joined") || said.includes("No free end"));
+    if (await p.$(".ov .dlg")) await p.keyboard.press("Escape");
+    await rb(".ribbon button:has-text('Remove Stubs')"); await p.waitForSelector(".dlg");
+    await p.fill(".dlg input.num4", "60"); await p.waitForTimeout(100);
+    check("a length out of range waits", await p.isDisabled(".dlg footer .btn.pri"));
+    await p.fill(".dlg input.num4", "4"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500);
+    const said2 = ((await p.textContent("body")) ?? "");
+    check("Remove Stubs removes them or says why not", said2.includes("Removed") || said2.includes("No line with a free end"));
+    if (await p.$(".ov .dlg")) await p.keyboard.press("Escape");
+    await p.locator(".ubox label:has-text('Show what is left')").click().catch(() => {}); }
+
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without
   // scrolling, the drawing keeps its room, and a stale "big windows as tabs" choice from 0.11.2
