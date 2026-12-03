@@ -167,8 +167,11 @@
         "0.11.10: old PDF P&IDs open, fast and complete: every page on a sheet of its own, named from its title block, with the page itself behind it (done)",
         "0.11.11: the PDF understood: bubbles, valves, interlocks, signal lines and off-page pairs drawn as loose lines become live symbols and lines; tables, notes and the frame left alone; the page's own frame (done)",
         "0.11.12: tools to finish a converted sheet: how much is converted and what is left, Box to Symbol for every one drawn the same way, Join Ends, Remove Stubs (done)",
-        "0.11.13: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
-        "0.11.14: recorded steps replayed, and design variants: a working copy compared and merged back"
+        "0.11.13: fixes from testing on a real drawing set: File › Import, a clearer Home, sheet tabs that fit, outlines not read as pipes (done)",
+        "0.11.14: an old PDF becomes the drawing itself: every line, text and fill as editable drawing objects, identical to the page (the picture behind it an option), with a drafting layer to select, move, copy, delete, edit text and use layers",
+        "0.11.15: drafting tools: draw, snap, trim, extend, offset, fillet, mirror, rotate, scale, array; drawing lines made into pipes; everything exported",
+        "0.11.16: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
+        "0.11.17: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]
     },
     {
