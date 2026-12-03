@@ -427,7 +427,7 @@ pub fn title_block(d: &Dxf, w: f64, h: f64) -> TitleBlock {
     // Labels compared in capitals without spaces ("DRAW ING NO:" is a drawing number's label).
     let up = |s: &str| s.to_uppercase().replace(' ', "");
     let label = |s: &str, keys: &[&str]| { let u = up(s); keys.iter().any(|k| u.contains(&k.replace(' ', ""))) };
-    // After a label's colon, on the same text ("REV: E1").
+    // After a label's colon, on the same text ("REV: C2").
     let after = |s: &str| s.split_once(':').map(|x| x.1.trim().to_string()).filter(|x| !x.is_empty());
     // How near t is to label l: beside it on its line, else under it.
     let near = |l: &T, t: &T| -> Option<f64> {
@@ -557,13 +557,13 @@ pub fn sample_pages(n: usize) -> Vec<u8> {
     objs.push(stream(" /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[200, 0, 0, 0, 200, 0, 0, 0, 200, 200, 200, 0]));
     let cid = |s: &str| s.bytes().map(|b| format!("00{b:02X}")).collect::<String>();
     for i in 0..n {
-        let number = format!("TEST-PX-PID-{:05}", 10031 + i);
+        let number = format!("DS-PID-{:04}", 2001 + i);
         let content = format!(
             "q 2 w 60 300 m 380 300 l S 420 300 m 760 300 l S Q\n\
              q 1 0 0 1 400 300 cm /V Do Q\n\
              q 1 0 0 1 560 300 cm /V Do Q\n\
              q 1 w 417 380 m 417 390.5 427.5 401 438 401 c 448.5 401 459 390.5 459 380 c 459 369.5 448.5 359 438 359 c 427.5 359 417 369.5 417 380 c S Q\n\
-             BT /F1 8 Tf 1 0 0 1 430 382 Tm (FT) Tj ET BT /F1 8 Tf 1 0 0 1 427 372 Tm (6001A) Tj ET\n\
+             BT /F1 8 Tf 1 0 0 1 430 382 Tm (FT) Tj ET BT /F1 8 Tf 1 0 0 1 427 372 Tm (0301A) Tj ET\n\
              q 0.7 w [3 2] 0 d 438 359 m 438 310 l S Q\n\
              q 0.5 w 900 40 m 1180 40 l 1180 160 l 900 160 l h S Q\n\
              q 40 0 0 20 1110 130 cm /L Do Q\n\
@@ -572,7 +572,7 @@ pub fn sample_pages(n: usize) -> Vec<u8> {
              BT /F2 6 Tf 1 0 0 1 905 230 Tm <{r1}> Tj ET BT /F2 6 Tf 1 0 0 1 905 222 Tm <{r2}> Tj ET BT /F2 6 Tf 1 0 0 1 905 214 Tm <{r3}> Tj ET\n\
              BT /F2 6 Tf 1 0 0 1 905 80 Tm <{l2}> Tj ET BT /F2 8 Tf 1 0 0 1 905 70 Tm <{t1}> Tj ET BT /F2 8 Tf 1 0 0 1 905 60 Tm <{t2}> Tj ET\n\
              BT /F2 6 Tf 1 0 0 1 1100 48 Tm <{l3}> Tj ET BT /F2 8 Tf 1 0 0 1 1125 48 Tm <{rev}> Tj ET\n",
-            l1a = cid("COMPANY DRAW"), l1b = cid("ING NUMBER:"), c1 = cid("CONTRACTOR DRAWING NO:"), c2 = cid("C-9988-77"), r1 = cid("REFERENCE DRAWINGS"), r2 = cid("COMPANY DRAWING/DOCUMENT NUMBER"), r3 = cid("TEST-PX-PFD-10005"), num = cid(&number), l2 = cid("DRAWING TITLE:"), t1 = cid("PIPING AND INSTRUMENT DIAGRAM"), t2 = cid(&format!("TEST UNIT, SHEET {}", i + 1)), l3 = cid("REV:"), rev = cid("E1")
+            l1a = cid("COMPANY DRAW"), l1b = cid("ING NUMBER:"), c1 = cid("CONTRACTOR DRAWING NO:"), c2 = cid("K-4410-02"), r1 = cid("REFERENCE DRAWINGS"), r2 = cid("COMPANY DRAWING/DOCUMENT NUMBER"), r3 = cid("DS-PFD-0900"), num = cid(&number), l2 = cid("DRAWING TITLE:"), t1 = cid("PIPING AND INSTRUMENT DIAGRAM"), t2 = cid(&format!("TEST UNIT, SHEET {}", i + 1)), l3 = cid("REV:"), rev = cid("B3")
         );
         objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1191 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /V 6 0 R /L 7 0 R >> >> /Contents {} 0 R >>", 9 + 2 * i).into_bytes());
         objs.push(stream("", content.as_bytes()));
@@ -637,8 +637,8 @@ pub(crate) mod tests {
         let ps = pages(&b, true).unwrap();
         assert_eq!(ps.len(), 4);
         for (i, p) in ps.iter().enumerate() {
-            assert_eq!(p.number, format!("TEST-PX-PID-{:05}", 10031 + i), "{p:?}");
-            assert_eq!(p.rev, "E1");
+            assert_eq!(p.number, format!("DS-PID-{:04}", 2001 + i), "{p:?}");
+            assert_eq!(p.rev, "B3");
             assert!(p.title.starts_with("PIPING AND INSTRUMENT DIAGRAM, TEST UNIT, SHEET"), "{:?}", p.title);
             assert!((p.w_mm - 1191.0 * 25.4 / 72.0).abs() < 0.1 && p.thumb.starts_with("data:image/png;base64,"));
             assert!(p.images == 1 && p.paths >= 6 && p.texts >= 9, "{p:?}");
@@ -646,11 +646,11 @@ pub(crate) mod tests {
         // The valve drawn once (a form) and used twice; the bubble's tag in its two parts.
         let (d, _) = read(&b, 2).unwrap();
         let t = texts(&d);
-        assert!(t.contains(&"FT".to_string()) && t.contains(&"6001A".to_string()), "{t:?}");
+        assert!(t.contains(&"FT".to_string()) && t.contains(&"0301A".to_string()), "{t:?}");
         // A label shown in two pieces is read as one; the owner's number is chosen over a
         // contractor's and over the reference drawings' table (above, in the loop).
         assert!(t.contains(&"COMPANY DRAWING NUMBER:".to_string()) && !t.iter().any(|x| x == "ING NUMBER:"), "{t:?}");
-        assert!(t.contains(&"C-9988-77".to_string()) && t.contains(&"TEST-PX-PFD-10005".to_string()));
+        assert!(t.contains(&"K-4410-02".to_string()) && t.contains(&"DS-PFD-0900".to_string()));
         let triangles = d.ents.iter().filter(|e| matches!(e, Ent::Poly { pts, closed: true, .. } if pts.len() == 3)).count();
         assert_eq!(triangles, 4);
         // A picture of the page, logo and all, at the size asked.

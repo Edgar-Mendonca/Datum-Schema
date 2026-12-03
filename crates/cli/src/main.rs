@@ -347,7 +347,7 @@ mod tests {
         // A set of pages: listed with their title blocks, every page converted, or the ones asked for.
         std::fs::write(dir.join("set.pdf"), datum_core::pdfin::sample_pages(3)).unwrap();
         let list = run(&a(&["convert", &f("set.pdf")])).unwrap();
-        assert!(list.contains("PAGE") && list.contains("TEST-PX-PID-10031"), "{list}");
+        assert!(list.contains("PAGE") && list.contains("DS-PID-2001"), "{list}");
         assert!(run(&a(&["convert", &f("set.pdf"), "--save", &f("set.dschema")])).unwrap().contains("on 3 sheets"));
         assert_eq!(load(&f("set.dschema")).unwrap().p.sheets.len(), 3);
         run(&a(&["convert", &f("set.pdf"), "--save", &f("two.dschema"), "--pages", "1,3"])).unwrap();

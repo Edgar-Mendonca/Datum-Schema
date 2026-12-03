@@ -326,6 +326,11 @@ fn text(p: [f64; 2], h: f64, s: impl Into<String>, anchor: u8, bold: bool) -> Pr
 }
 
 /// The view of one sheet. `hyd` holds each run's hydraulics (from `hydraulics::all`).
+/// Does the old drawing behind the sheet stand in for its frame now (shown, and printed with it)?
+pub fn own_frame(s: &Sheet) -> bool {
+    s.own_frame && s.underlay.as_ref().is_some_and(|u| u.show && u.print)
+}
+
 pub fn sheet(p: &Project, s: &Sheet, net: &Net, hyd: &[Option<Hyd>]) -> SheetView {
     let (w, h) = s.dims();
     let routes = routes(p, s.id, None);
@@ -479,7 +484,7 @@ pub fn sheet(p: &Project, s: &Sheet, net: &Net, hyd: &[Option<Hyd>]) -> SheetVie
         })
         .collect();
     let notes = p.notes.iter().filter(|n| n.sheet == s.id).map(note_view).collect();
-    SheetView { id: s.id, number: s.number.clone(), title: s.title.clone(), w, h, legend: s.legend, frame: { let mut f = frame::frame(p, s); f.extend(crate::pfd::table(p, s)); f }, items, lines, notes, legend_rows: if s.legend { legend(p, s) } else { vec![] }, underlay: s.underlay.clone().filter(|u| u.show), clouds: crate::revs::clouds(p, s), hazop: { let mut h = crate::hazop::prims(p, s.id); h.extend(crate::testpack::prims(p, s.id)); h }, logo: frame::logo(p, s), pins: crate::review::pins(p, s.id) }
+    SheetView { id: s.id, number: s.number.clone(), title: s.title.clone(), w, h, legend: s.legend, frame: { let mut f = if own_frame(s) { vec![] } else { frame::frame(p, s) }; f.extend(crate::pfd::table(p, s)); f }, items, lines, notes, legend_rows: if s.legend { legend(p, s) } else { vec![] }, underlay: s.underlay.clone().filter(|u| u.show), clouds: crate::revs::clouds(p, s), hazop: { let mut h = crate::hazop::prims(p, s.id); h.extend(crate::testpack::prims(p, s.id)); h }, logo: if own_frame(s) { None } else { frame::logo(p, s) }, pins: crate::review::pins(p, s.id) }
 }
 
 /// Text lines of a note, and their box.

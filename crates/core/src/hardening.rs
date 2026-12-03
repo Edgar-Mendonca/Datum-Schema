@@ -266,6 +266,9 @@ fn random_dxf_never_panics() {
         // Loose shapes recognised in any drawing never panic.
         if let Ok(mut d) = crate::dxfin::read(&text) {
             crate::recognise::recognise(&mut d);
+            let n = d.ents.len();
+            crate::tidy::tidy(&mut d, Some([420.0, 297.0]));
+            assert!(d.ents.len() <= 2 * n + 1 && d.ents.len() == d.layers.len());
         }
         if let Ok((u, _)) = crate::dxfin::underlay(&text, HOSTILE[i % HOSTILE.len()], &sheet) {
             assert!(u.k.is_finite() && u.k > 0.0 && u.x.is_finite() && u.y.is_finite());

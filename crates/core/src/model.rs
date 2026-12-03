@@ -147,6 +147,11 @@ pub struct Sheet {
     pub clouds: String,
     /// Its drawing status (`sheetman::STATUSES`; "" for Draft).
     pub status: String,
+    /// The old drawing behind it brings its own frame and title block (a converted PDF page, at
+    /// full size on a sheet of its paper size): while it is shown and printed, the sheet's own
+    /// frame is not drawn over it (0.11.11).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_frame: bool,
 }
 
 /// The sheet as issued at a revision. Its contents are shared, not copied, by undo; kept in the
@@ -271,7 +276,7 @@ impl Underlay {
 
 impl Default for Sheet {
     fn default() -> Self {
-        Self { id: 0, number: "PID-001".into(), title: "Piping and instrument diagram".into(), size: "A3".into(), rev: "A".into(), date: String::new(), scale: "NTS".into(), revs: vec![], legend: false, underlay: None, pfd: false, snaps: vec![], clouds: String::new(), status: String::new() }
+        Self { id: 0, number: "PID-001".into(), title: "Piping and instrument diagram".into(), size: "A3".into(), rev: "A".into(), date: String::new(), scale: "NTS".into(), revs: vec![], legend: false, underlay: None, pfd: false, snaps: vec![], clouds: String::new(), status: String::new(), own_frame: false }
     }
 }
 

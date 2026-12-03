@@ -1352,7 +1352,7 @@ const shots = process.env.SHOTS;
   { const drawerOpen = () => p.evaluate(() => (document.querySelector(".drawer")?.getBoundingClientRect().height ?? 0) > 40);
     const cards = await p.$$(".cvpages .pg");
     const txt = (await p.textContent(".cvpages")) ?? "";
-    check("a PDF's pages are shown to choose from, with their pictures and title blocks", cards.length === 4 && txt.includes("TEST-PX-PID-10031") && txt.includes("Rev E1") && await p.evaluate(() => [...document.querySelectorAll(".cvpages .pg img")].every(i => i.naturalWidth > 100)), txt.slice(0, 200));
+    check("a PDF's pages are shown to choose from, with their pictures and title blocks", cards.length === 4 && txt.includes("DS-PID-2001") && txt.includes("Rev B3") && await p.evaluate(() => [...document.querySelectorAll(".cvpages .pg img")].every(i => i.naturalWidth > 100)), txt.slice(0, 200));
     check("every page starts ticked and the button counts them", ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("4 pages"));
     await p.click(".cvpages .pg:nth-child(2) input"); await p.click(".cvpages .pg:nth-child(4) input");
     check("unticking pages changes the count", ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("2 pages"));
@@ -1364,10 +1364,11 @@ const shots = process.env.SHOTS;
     await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 });
     const q = await project();
     const made = q.sheets.slice(n0);
-    check("each ticked page is a sheet, numbered and revised from its title block", made.length === 2 && made[0].number === "TEST-PX-PID-10031" && made[1].number === "TEST-PX-PID-10033" && made.every(s => s.rev === "E1"), made.map(s => s.number).join(", "));
+    check("each ticked page is a sheet, numbered and revised from its title block", made.length === 2 && made[0].number === "DS-PID-2001" && made[1].number === "DS-PID-2003" && made.every(s => s.rev === "B3"), made.map(s => s.number).join(", "));
+    check("on a sheet of the page's size, with the page's own frame in place of the sheet's (0.11.11)", made.every(s => s.own_frame && s.size === "A3" && s.underlay.k === 1 && s.underlay.print) && !(await p.$(".dsvg .frame line, .dsvg g.frame > *")));
     await p.waitForTimeout(400);
     check("with the page itself behind it as a picture, on the sheet now shown", made.every(s => s.underlay && s.underlay.rev) && ((await p.getAttribute(".dsvg .underlay image", "href", { timeout: 5000 }).catch(() => "")) ?? "").startsWith("data:image/png;base64,") && !(await p.evaluate(() => [...document.querySelectorAll(".dsvg text")].some(t => t.textContent === "T-101"))));
-    check("the window shows the first new sheet and leaves the drawer as it was", (await drawerOpen()) === drawer0 && ((await p.textContent(".stabs button.on")) ?? "").includes("TEST-PX-PID-10031"), await p.textContent(".stabs button.on"));
+    check("the window shows the first new sheet and leaves the drawer as it was", (await drawerOpen()) === drawer0 && ((await p.textContent(".stabs button.on")) ?? "").includes("DS-PID-2001"), await p.textContent(".stabs button.on"));
     await p.keyboard.press("Control+z"); await p.waitForTimeout(500);
     check("one Undo takes the whole set back", (await project()).sheets.length === n0); }
 
