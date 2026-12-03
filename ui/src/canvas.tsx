@@ -4,7 +4,7 @@
 // dropped on a line goes into it). Everything drawn comes from the engine (view.rs): this file
 // draws it and sends edits.
 import { screenCss } from "./colours";
-import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode } from "./store";
+import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode, backstage, dialogs } from "./store";
 import { createRoot, For, Show, JSX, createSignal, createMemo, createEffect, onMount, onCleanup, batch, on } from "solid-js";
 import { Pt, Prim, ItemView, LineView, End, Kind, Item, Line, Note } from "./api";
 import { derived, sel, setSel, act, proj, sheet, opts, tool, setTool, symOf, lib, openMenu, MenuItem, hiNumber, hidden, setSheetId, lineOf, onFit, bgs, loadBg, showRest, rests, loadRest, setPanel, setPanelOpen, showIssues } from "./store";
@@ -361,7 +361,8 @@ export const Canvas = () => {
   // A blank sheet (0.11.9): a short message that fades, not a card over the sheet.
   let hinted = 0;
   createEffect(on(loads, () => { hinted = 0; }));
-  createEffect(() => { const w = v(); if (w && !w.items.length && !w.lines.length && !w.legend && hinted !== w.id) { hinted = w.id; hint("A blank sheet: drag a symbol from Symbols (or double-click the sheet and type its name), then drag from port to port to draw lines. File › Examples has finished drawings."); } });
+  // Only once the blank sheet is in view: not over the File page, not under an open window (0.11.13).
+  createEffect(() => { const w = v(); if (w && !backstage() && !dialogs().length && !w.items.length && !w.lines.length && !w.legend && hinted !== w.id) { hinted = w.id; hint("A blank sheet: drag a symbol from Symbols (or double-click the sheet and type its name), then drag from port to port to draw lines. File › Home has finished examples."); } });
   const ctx = (e: MouseEvent) => {
     e.preventDefault();
     if (drag()?.k === "wire") { setDrag(null); return; }

@@ -1,7 +1,7 @@
 // Datum Schema window: layout (palette, sheet, inspector, bottom panel), the sheet tab bar, the
 // status bar, keyboard shortcuts, start-up and recovery.
 import { render } from "solid-js/web";
-import { For, Show, onMount, createEffect, on, untrack } from "solid-js";
+import { For, Show, onMount, onCleanup, createEffect, createSignal, on, untrack } from "solid-js";
 import "@fontsource/ibm-plex-sans/latin-400.css";
 import "@fontsource/ibm-plex-sans/latin-500.css";
 import "@fontsource/ibm-plex-sans/latin-600.css";
@@ -28,17 +28,41 @@ setCentre(goTo);
 setCopy(copySelection);
 setViewCentre(viewCenter);
 
+/** A sheet's tab name: its number, or for a long one the end of it ("PLANT-DS-PID-2001" is …PID-2001),
+ *  unless another sheet would read the same (0.11.13). */
+const tabName = (n: string, all: string[]) => {
+  if (n.length <= 18) return n;
+  const tail = (k: number) => n.split(/[-_ ]/).filter(Boolean).slice(-k).join("-");
+  for (const k of [2, 3, 4]) { const t = tail(k); if (all.filter(m => m !== n && m.split(/[-_ ]/).filter(Boolean).slice(-k).join("-") === t).length === 0) return `…${t}`; }
+  return `…${n.slice(-16)}`;
+};
+
 /** The document tabs, over the sheet (0.11.3): one tab per sheet (right-click for sheet commands),
- *  then the lists and the datasheet moved to tabs of their own. */
-const SheetTabs = () => (
-  <div class="stabs doctabs">
-    <For each={proj()?.sheets ?? []}>{s => <button classList={{ on: !activeDoc() && sheet()?.id === s.id, legend: s.legend }} onClick={() => { setActiveDoc(null); setSheetId(s.id); }} title={s.title}
-      onContextMenu={e => { setSheetId(s.id); openMenu(e, [{ label: "New sheet", run: () => C.addSheet() }, { label: "Legend sheet", run: () => C.addSheet(true) }, "-", { label: "Move left", run: () => C.moveSheet(-1) }, { label: "Move right", run: () => C.moveSheet(1) }, "-", { label: "Delete this sheet", icon: "del", run: C.deleteSheet }]); }}>
-      {s.number}</button>}</For>
-    <button class="sadd" title="New sheet" onClick={() => C.addSheet()}>+</button>
-    <For each={docTabs()}>{t => <span class="dtab" classList={{ on: activeDoc() === t.id }}><button onClick={() => setActiveDoc(t.id)} title={t.list ? "A list, full size (it stays in step with the drawing)" : t.title}>{t.title}</button><button class="dx" title="Close this tab" onClick={() => closeDoc(t.id)}>×</button></span>}</For>
-  </div>
-);
+ *  then the lists and the datasheet moved to tabs of their own. Too many for the width: they scroll
+ *  with the arrows or the mouse wheel, with no scroll bar to take the strip's height (0.11.13). */
+const SheetTabs = () => {
+  let strip!: HTMLDivElement;
+  const [over, setOver] = createSignal<[boolean, boolean]>([false, false]);
+  const measure = () => { if (strip) setOver([strip.scrollLeft > 2, strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2]); };
+  const by = (dx: number) => { strip.scrollBy({ left: dx, behavior: "smooth" }); setTimeout(measure, 300); };
+  onMount(() => { const ro = new ResizeObserver(measure); ro.observe(strip); onCleanup(() => ro.disconnect()); measure(); });
+  // The open sheet's tab in view.
+  createEffect(on(() => [sheet()?.id, proj()?.sheets.length], () => queueMicrotask(() => { strip?.querySelector<HTMLElement>(".stab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); measure(); })));
+  const numbers = () => (proj()?.sheets ?? []).map(s => s.number);
+  return (
+    <div class="tabsrow">
+      <Show when={over()[0]}><button class="tscroll" title="Earlier tabs" onClick={() => by(-240)}>‹</button></Show>
+      <div class="stabs doctabs" ref={strip} onScroll={measure} onWheel={e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { strip.scrollLeft += e.deltaY; e.preventDefault(); measure(); } }}>
+        <For each={proj()?.sheets ?? []}>{s => <button class="stab" classList={{ on: !activeDoc() && sheet()?.id === s.id, legend: s.legend }} onClick={() => { setActiveDoc(null); setSheetId(s.id); }} title={`${s.number}${s.title ? ` · ${s.title}` : ""}`}
+          onContextMenu={e => { setSheetId(s.id); openMenu(e, [{ label: "New sheet", run: () => C.addSheet() }, { label: "Legend sheet", run: () => C.addSheet(true) }, "-", { label: "Move left", run: () => C.moveSheet(-1) }, { label: "Move right", run: () => C.moveSheet(1) }, "-", { label: "Delete this sheet", icon: "del", run: C.deleteSheet }]); }}>
+          {tabName(s.number, numbers())}</button>}</For>
+        <button class="sadd" title="New sheet" onClick={() => C.addSheet()}>+</button>
+        <For each={docTabs()}>{t => <span class="dtab" classList={{ on: activeDoc() === t.id }}><button onClick={() => setActiveDoc(t.id)} title={t.list ? "A list, full size (it stays in step with the drawing)" : t.title}>{t.title}</button><button class="dx" title="Close this tab" onClick={() => closeDoc(t.id)}>×</button></span>}</For>
+      </div>
+      <Show when={over()[1]}><button class="tscroll" title="Later tabs" onClick={() => by(240)}>›</button></Show>
+    </div>
+  );
+};
 
 /** The status line's hint (0.11.5): the tool, the next step, and its keys. */
 const hint = () => {

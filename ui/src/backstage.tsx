@@ -60,11 +60,20 @@ const Home = () => {
     <div class="home">
       <div>
         <h1>Good {new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}</h1>
+        {/* New, examples, learning: each in its own row (0.11.13). */}
+        <h2>New</h2>
         <div class="tiles">
           <button class="tile" onClick={() => C.newProject(null)}><div class="pic"><ExampleArt id="blank" /></div><b>Blank project</b><span>One A3 sheet with its border and title block.</span></button>
-          <For each={ex() ?? []}>{t => <button class="tile" onClick={() => C.newProject(t.id)}><div class="pic"><ExampleArt id={t.id} /></div><b>{t.name}</b><span>{t.what}</span></button>}</For>
-          <button class="tile" onClick={() => import("./convert").then(m => m.convertDrawing())}><div class="pic"><svg class="ic"><use href="#i-import" /></svg></div><b>From an old P&ID (DXF or PDF)</b><span>Its blocks and drawn symbols become symbols, its lines are joined to them and its line numbers read, on a new live sheet with the old drawing behind it to compare.</span></button>
+          <button class="tile" onClick={() => import("./convert").then(m => m.convertDrawing())}><div class="pic"><svg class="ic"><use href="#i-import" /></svg></div><b>From an old P&ID (PDF, DXF or DWG)</b><span>Every page a live sheet: its symbols, lines and line numbers read, the old drawing behind it to compare.</span></button>
           <button class="tile" onClick={() => C.importDexpi()}><div class="pic"><svg class="ic"><use href="#i-import" /></svg></div><b>From a DEXPI file</b><span>Open a P&ID saved in the DEXPI exchange format (XML) by Datum Schema or another program.</span></button>
+        </div>
+        <h2>Examples</h2>
+        <div class="tiles small">
+          <For each={ex() ?? []}>{t => <button class="tile" onClick={() => C.newProject(t.id)}><div class="pic"><ExampleArt id={t.id} /></div><b>{t.name}</b><span>{t.what}</span></button>}</For>
+        </div>
+        <h2>Learn</h2>
+        <div class="tiles small">
+          <button class="tile" onClick={() => setBackstage("guide")}><div class="pic"><svg class="ic"><use href="#i-help" /></svg></div><b>User guide</b><span>How to do each thing, step by step.</span></button>
           <button class="tile" onClick={() => setBackstage("roadmap")}><div class="pic"><svg class="ic"><use href="#i-list" /></svg></div><b>Roadmap</b><span>Everything Datum Schema will do, and when.</span></button>
         </div>
         <h2>Recent</h2>
@@ -73,6 +82,30 @@ const Home = () => {
         </tbody></table>
       </div>
       <UpdateCard />
+    </div>
+  );
+};
+
+/** Everything Datum Schema reads from other files, in one place (0.11.13). */
+const ImportPage = () => {
+  // What changes the open project closes this page first; a new project replaces it.
+  const into = (f: () => void) => () => { if (out()) setBackstage(null); f(); };
+  return (
+    <div><h1>Import</h1>
+      <h2>Drawings</h2>
+      <div class="tiles">
+        <button class="tile" onClick={() => import("./convert").then(m => m.convertDrawing())}><div class="pic"><svg class="ic"><use href="#i-import" /></svg></div><b>Old P&ID as live sheets</b><span>A PDF, DXF or DWG: every page a sheet of its own, its symbols, lines and line numbers read, the old drawing behind it.</span></button>
+        <button class="tile" onClick={() => C.importDexpi()}><div class="pic"><svg class="ic"><use href="#i-import" /></svg></div><b>DEXPI file</b><span>A P&ID in the DEXPI exchange format (XML), opened as a new project.</span></button>
+        <button class="tile" onClick={into(C.underlay)}><div class="pic"><svg class="ic"><use href="#i-open" /></svg></div><b>Old drawing behind this sheet</b><span>A DXF, PDF or scan (PNG, JPEG) shown faintly behind the open sheet, to trace over.</span></button>
+        <button class="tile" onClick={() => setBackstage("libraries")}><div class="pic"><svg class="ic"><use href="#i-symbols" /></svg></div><b>A client's legend sheet</b><span>Their symbols (DXF, DWG or PDF) as a symbol library: Libraries › Read a legend sheet.</span></button>
+      </div>
+      <h2>Data</h2>
+      <div class="tiles small">
+        <button class="tile" onClick={into(() => import("./datasheet").then(m => m.importDatasheets()))}><div class="pic"><svg class="ic"><use href="#i-xlsx" /></svg></div><b>Datasheet values from Excel</b><span>A table by tag, or one worksheet per datasheet; previewed first.</span></button>
+        <button class="tile" onClick={into(() => import("./datasheet").then(m => m.importList()))}><div class="pic"><svg class="ic"><use href="#i-table" /></svg></div><b>A list edited in Excel</b><span>A list exported from Datum Schema, read back: the changed cells, previewed first.</span></button>
+        <button class="tile" onClick={into(() => import("./datasheet").then(m => m.importStreams()))}><div class="pic"><svg class="ic"><use href="#i-flow" /></svg></div><b>Stream results</b><span>A simulator's results (Excel or CSV) into the PFD streams; previewed first.</span></button>
+        <button class="tile" onClick={into(() => import("./review").then(m => m.importComments()))}><div class="pic"><svg class="ic"><use href="#i-note" /></svg></div><b>Review comments</b><span>Comments and replies from another copy of the project.</span></button>
+      </div>
     </div>
   );
 };
@@ -263,7 +296,7 @@ export const Backstage = () => (
   <div class="bs">
     <aside>
       <button class="back" onClick={() => out() && setBackstage(null)} title="Back">←</button>
-      <For each={[["home", "home", "Home"], ["new", "new", "New"], ["open", "open", "Open"], ["save", "save", "Save"], ["saveas", "save", "Save As"], ["export", "export", "Export"], ["print", "print", "Print"], ["libraries", "symbols", "Libraries"], ["guide", "help", "User guide"], ["roadmap", "list", "Roadmap"]]}>{([k, i, l]) =>
+      <For each={[["home", "home", "Home"], ["new", "new", "New"], ["open", "open", "Open"], ["import", "import", "Import"], ["save", "save", "Save"], ["saveas", "save", "Save As"], ["export", "export", "Export"], ["print", "print", "Print"], ["libraries", "symbols", "Libraries"], ["guide", "help", "User guide"], ["roadmap", "list", "Roadmap"]]}>{([k, i, l]) =>
         <button classList={{ on: backstage() === k }} onClick={() => {
           if (k === "open") C.open(); else if (k === "save") C.save(); else if (k === "saveas") C.save(true);
           else if (k === "libraries" && out()) import("./rail").then(m => m.openLibraries());
@@ -276,6 +309,7 @@ export const Backstage = () => (
     <section class="bsmain">
       <Show when={backstage() === "home"}><Home /></Show>
       <Show when={backstage() === "export"}><Export /></Show>
+      <Show when={backstage() === "import"}><ImportPage /></Show>
       <Show when={backstage() === "options"}><OptionsPage /></Show>
       <Show when={backstage() === "print"}><PrintPage /></Show>
       <Show when={backstage() === "roadmap"}><RoadmapPage /></Show>

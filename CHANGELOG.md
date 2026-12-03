@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.13 — 2026-12-03
+
+Fixes from testing on a real drawing set.
+
+- **No tip over the File page.** The blank sheet's tip appears once the blank sheet is in view, not over the File page at start or under a window that is asking something.
+- **File › Import.** Every import in one place:
+  - **Drawings:** an old P&ID as live sheets, a DEXPI file, an old drawing behind the sheet, a client's legend sheet.
+  - **Data:** datasheet values and edited lists from Excel, stream results, review comments.
+- **File › Home in rows:** New (Blank, from an old P&ID, from DEXPI), Examples, Learn (user guide, roadmap) and Recent.
+- **Sheet tabs that fit.** A long drawing number shows as its end ("…PID-2001"), with the full number and title on hover. When the tabs do not fit they scroll with ‹ › arrows or the mouse wheel. The strip no longer grows a scroll bar or covers the ribbon's group names.
+- **Safer Excel reading.** The spreadsheet reader is updated (calamine 0.39) for a published advisory: a crafted .xls, .xlsb or .ods file could crash the import or use up memory.
+- **Outlines are not pipes.** When converting, lines that meet only each other end to end in a closed ring (a compressor or motor drawn as lines, a box) are left in the old drawing for Box to Symbol, instead of becoming process lines.
+
 ## 0.11.12 — 2026-12-03
 
 Tools to finish a converted sheet.

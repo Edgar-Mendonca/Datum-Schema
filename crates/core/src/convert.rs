@@ -41,6 +41,9 @@ pub struct Scan {
 /// What a conversion did.
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Report {
+    /// Pieces of line that were outlines (closed rings), not pipes.
+    #[serde(default)]
+    pub outlines: usize,
     /// Off-page connectors placed, with the drawing each one's label names (to pair them).
     #[serde(skip)]
     pub offpage: Vec<(u32, String)>,
@@ -418,6 +421,7 @@ pub fn convert(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String, S
                     all.open_ends += r.open_ends;
                     all.split += r.split;
                     all.line_numbers += r.line_numbers;
+                    all.outlines += r.outlines;
                     for (b, c) in r.left_out {
                         match all.left_out.iter_mut().find(|x| x.0 == b) {
                             Some(x) => x.1 += c,
@@ -618,8 +622,18 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     rep.joined_ends = join_gaps(&mut chains, 4.0);
     // Short marks (ticks, arrow tails) are not lines; on a PDF page they are kept, with its closed
     // shapes no symbol was found in, as what is left to convert (0.11.12).
-    let (keep, marks): (Vec<_>, Vec<_>) = chains.into_iter().partition(|c| c.0.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() >= 4.0);
+    let (keep, mut marks): (Vec<_>, Vec<_>) = chains.into_iter().partition(|c| c.0.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() >= 4.0);
     chains = keep;
+    // An outline is not a pipe (0.11.13): lines that only meet each other end to end in a closed
+    // ring (a compressor drawn as lines, a package's boundary), no other line ending on the ring.
+    let outlines = closed_rings(&chains);
+    if !outlines.is_empty() {
+        let (ring, rest): (Vec<_>, Vec<_>) = chains.into_iter().enumerate().partition(|(i, _)| outlines.contains(i));
+        chains = rest.into_iter().map(|x| x.1).collect();
+        rep.outlines = ring.len();
+        notes.push(format!("{} lines forming closed outlines (equipment, boxes) were not read as pipes; Box to Symbol makes them symbols.", ring.len()));
+        marks.extend(ring.into_iter().map(|x| x.1));
+    }
     if is_pdf {
         let local = |q: [f64; 2]| [(q[0] - ux) / k, (q[1] - uy) / k];
         let mut rest: Vec<(Vec<[f64; 2]>, bool)> = marks.iter().map(|c| (c.0.iter().map(|q| local(*q)).collect(), false)).collect();
@@ -814,6 +828,60 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     }
     rep.notes = notes;
     Ok(rep)
+}
+
+/// The chains that form closed rings on their own: every end meets exactly one other end (within
+/// 0.5 mm), a ring of at most 16 pieces. A pipe never comes back to where it began.
+fn closed_rings(chains: &[(Vec<[f64; 2]>, Kind)]) -> HashSet<usize> {
+    let key = |p: [f64; 2]| ((p[0] / 0.5).round() as i64, (p[1] / 0.5).round() as i64);
+    let mut at: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
+    for (i, c) in chains.iter().enumerate() {
+        at.entry(key(c.0[0])).or_default().push((i, true));
+        at.entry(key(c.0[c.0.len() - 1])).or_default().push((i, false));
+    }
+    // The other ends at an end (its cell and the cells beside it, within 0.5 mm).
+    let others = |i: usize, own_first: bool, p: [f64; 2]| -> Vec<(usize, bool)> {
+        let (x, y) = key(p);
+        let mut v: Vec<(usize, bool)> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x.saturating_add(dx), y.saturating_add(dy)))).filter_map(|q| at.get(&q)).flatten().copied().filter(|(j, first)| { let c = &chains[*j].0; let e = if *first { c[0] } else { c[c.len() - 1] }; dist(e, p) <= 0.5 && !(*j == i && *first == own_first) }).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let mut out = HashSet::new();
+    let mut seen = HashSet::new();
+    for start in 0..chains.len() {
+        if seen.contains(&start) {
+            continue;
+        }
+        // Walk the ring from this chain's last end; it must come back to its first.
+        let mut ring = vec![start];
+        let mut cur = start;
+        let mut tip = chains[start].0[chains[start].0.len() - 1];
+        let mut tip_first = false;
+        let ok = loop {
+            let o = others(cur, tip_first, tip);
+            if o.len() != 1 || ring.len() > 16 {
+                break false;
+            }
+            let (j, first) = o[0];
+            if j == start {
+                break first && others(start, true, chains[start].0[0]).len() == 1;
+            }
+            if ring.contains(&j) {
+                break false;
+            }
+            ring.push(j);
+            cur = j;
+            let c = &chains[j].0;
+            tip = if first { c[c.len() - 1] } else { c[0] };
+            tip_first = !first;
+        };
+        if ok && (ring.len() >= 2 || chains[start].0.len() >= 4) {
+            seen.extend(ring.iter().copied());
+            out.extend(ring);
+        }
+    }
+    out
 }
 
 /// Off-page connectors placed on converted pages, paired with their partners: a connector whose
@@ -1096,6 +1164,25 @@ pub(crate) mod tests {
         // Labels naming their own sheet pair nothing.
         let mut q = p.clone();
         assert_eq!(pair_offpage(&mut q, &[(c, "DS-PID-2001".into()), (e, "DS-PID-2002".into())]), 0);
+    }
+
+    #[test]
+    fn outlines_are_not_pipes() {
+        let c = |pts: &[[f64; 2]]| (pts.to_vec(), Kind::Major);
+        let chains = vec![
+            // A box of four lines meeting end to end: an outline.
+            c(&[[0.0, 0.0], [20.0, 0.0]]), c(&[[20.0, 0.0], [20.0, 10.0]]), c(&[[20.0, 10.0], [0.0, 10.0]]), c(&[[0.0, 10.0], [0.0, 0.0]]),
+            // One line coming back to where it began (a trapezoid).
+            c(&[[50.0, 0.0], [60.0, 2.0], [60.0, 8.0], [50.0, 10.0], [50.0, 0.0]]),
+            // A box with a pipe ending on its corner: a pipe network, not an outline.
+            c(&[[100.0, 0.0], [120.0, 0.0]]), c(&[[120.0, 0.0], [120.0, 10.0]]), c(&[[120.0, 10.0], [100.0, 10.0]]), c(&[[100.0, 10.0], [100.0, 0.0]]), c(&[[120.0, 0.0], [150.0, 0.0]]),
+            // An open run of pipe.
+            c(&[[0.0, 50.0], [40.0, 50.0], [40.0, 80.0]]),
+        ];
+        let r = closed_rings(&chains);
+        let mut v: Vec<usize> = r.into_iter().collect();
+        v.sort_unstable();
+        assert_eq!(v, vec![0, 1, 2, 3, 4]);
     }
 
     pub(crate) fn tiny_png() -> Vec<u8> {

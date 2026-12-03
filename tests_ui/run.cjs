@@ -1415,6 +1415,38 @@ const shots = process.env.SHOTS;
     if (await p.$(".ov .dlg")) await p.keyboard.press("Escape");
     await p.locator(".ubox label:has-text('Show what is left')").click().catch(() => {}); }
 
+  // 88. Quick fixes (0.11.13): no tip over the File page; an Import page; Home in rows; sheet tabs
+  // with short names that never cover the ribbon.
+  await p.reload(); await p.waitForTimeout(1500);
+  check("at start the File page shows, with no tip over it", !!(await p.$(".bs")) && !((await p.textContent("body")) ?? "").includes("A blank sheet: drag"));
+  check("Home is in rows: New, Examples, Learn, Recent", await p.evaluate(() => [...document.querySelectorAll(".bsmain h2")].map(h => h.textContent.trim().toLowerCase()).join(",") === "new,examples,learn,recent"), await p.evaluate(() => [...document.querySelectorAll(".bsmain h2")].map(h => h.textContent).join(",")));
+  await p.click(".bs aside button:has-text('Import')"); await p.waitForTimeout(300);
+  { const t = (await p.textContent(".bsmain")) ?? "";
+    check("File › Import gathers every import", ["Old P&ID as live sheets", "DEXPI file", "Old drawing behind this sheet", "legend sheet", "Datasheet values from Excel", "A list edited in Excel", "Stream results", "Review comments"].every(w => t.includes(w)), t.slice(0, 200)); }
+  await p.click(".bs aside button:has-text('Home')"); await p.waitForTimeout(200);
+  await p.click(".bs .tile:has-text('Blank project')"); await p.waitForTimeout(400);
+  // The project open still has changes: the window asks first, and the tip waits for it.
+  if (await p.$(".ov .dlg header:has-text('Save changes')")) { check("the tip waits while a window asks something", !((await p.textContent("body")) ?? "").includes("A blank sheet: drag")); await p.click(".ov .dlg footer button:has-text(\"Don't save\")"); }
+  await p.waitForTimeout(800);
+  check("the tip comes once the blank sheet is in view", ((await p.textContent("body")) ?? "").includes("A blank sheet: drag"));
+  // Long drawing numbers: short tab names, full name on hover, and the strip under the ribbon.
+  { const s = (await project()).sheets[0];
+    await inv("apply", { op: { SetSheet: { sheet: { ...s, number: "PLANT-UNIT-123-DS-PID-2001" } } } });
+    for (let i = 2; i <= 9; i++) await inv("apply", { op: { AddSheet: { sheet: { ...s, id: 0, underlay: null, number: `PLANT-UNIT-123-DS-PID-200${i}` } } } });
+    // The window learns of them as of any change: Undo, then Redo (the keys: its buttons do not know yet).
+    await p.click(".canvhold").catch(() => {}); await p.keyboard.press("Escape");
+    await p.keyboard.press("Control+z"); await p.waitForTimeout(300); await p.keyboard.press("Control+y"); await p.waitForTimeout(500);
+    const names = await p.$$eval(".stabs .stab", b => b.map(x => x.textContent.trim()));
+    check("long drawing numbers make short tab names", names.length === 9 && names[0] === "…PID-2001" && names.every(n => n.length <= 12), names.join(" "));
+    check("with the full number on hover", ((await p.getAttribute(".stabs .stab >> nth=0", "title")) ?? "").startsWith("PLANT-UNIT-123-DS-PID-2001"));
+    await p.setViewportSize({ width: 1100, height: 760 }); await p.waitForTimeout(400);
+    const geo = await p.evaluate(() => { const r = document.querySelector(".ribbon").getBoundingClientRect(), t = document.querySelector(".tabsrow").getBoundingClientRect(), d = document.querySelector(".tabsrow .doctabs"); return { rb: r.bottom, tt: t.top, th: t.height, sh: d.scrollHeight, ch: d.clientHeight, more: !!document.querySelector(".tabsrow .tscroll") }; });
+    check("the tab strip keeps its own row under the ribbon, no taller for its many tabs", geo.tt >= geo.rb - 0.5 && geo.th <= 31 && geo.sh <= geo.ch + 1, JSON.stringify(geo));
+    check("and scrolls with an arrow when they do not fit", geo.more);
+    await p.click(".tabsrow .tscroll"); await p.waitForTimeout(400);
+    check("the arrow scrolls the tabs", await p.$eval(".tabsrow .doctabs", d => d.scrollLeft > 0));
+    await p.setViewportSize({ width: 1440, height: 900 }); await p.waitForTimeout(300); }
+
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without
   // scrolling, the drawing keeps its room, and a stale "big windows as tabs" choice from 0.11.2
