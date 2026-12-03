@@ -213,6 +213,8 @@ fn damaged_files_open_or_say_why() {
 #[test]
 fn damaged_pdf_sets_never_panic() {
     let mut r = Rng(0x0bad_0d0f);
+    // Conversions share Cancel and the progress callback: one at a time with the other PDF tests.
+    let _one = crate::convert::tests::PDF.lock().unwrap_or_else(|e| e.into_inner());
     let good = crate::pdfin::sample_pages(3);
     for i in 0..8 {
         let mut b = good.clone();

@@ -817,7 +817,7 @@ pub fn suggested(s: &Scan) -> BTreeMap<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::doc::Doc;
 
@@ -862,7 +862,7 @@ mod tests {
     }
 
     /// The PDF conversions, one at a time: Cancel and the progress callback are the process's own.
-    static PDF: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static PDF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn a_pdf_converts_with_its_shapes_recognised() {
@@ -918,8 +918,8 @@ mod tests {
         // The first page's number was taken by the one-page file: the next free number instead.
         let nums: Vec<String> = d.p.sheets.iter().map(|s| s.number.clone()).collect();
         assert_eq!(nums.iter().collect::<BTreeSet<_>>().len(), 5, "{nums:?}");
-        for i in 1..4 {
-            let sh = d.p.sheets.iter().find(|s| s.id == rep.sheets[i]).unwrap();
+        for (i, id) in rep.sheets.iter().enumerate().skip(1) {
+            let sh = d.p.sheets.iter().find(|s| s.id == *id).unwrap();
             assert_eq!(sh.number, format!("DS-PID-{:04}", 2001 + i));
             assert_eq!(sh.rev, "E1");
             assert!(!sh.title.starts_with("Converted"), "{}", sh.title);

@@ -314,8 +314,9 @@ pub fn picture(bytes: &[u8], page: usize, scale: f32) -> Result<(Vec<u8>, u32, u
 fn encode_png(px: &hayro::vello_cpu::Pixmap) -> Option<Vec<u8>> {
     // On white, every pixel is opaque, so its premultiplied colour is its colour.
     let rgba = px.data_as_u8_slice();
-    let grey = rgba.chunks_exact(4).all(|c| c[0] == c[1] && c[1] == c[2]);
-    let pixels: Vec<u8> = if grey { rgba.chunks_exact(4).map(|c| c[0]).collect() } else { rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect() };
+    let px4 = rgba.as_chunks::<4>().0;
+    let grey = px4.iter().all(|c| c[0] == c[1] && c[1] == c[2]);
+    let pixels: Vec<u8> = if grey { px4.iter().map(|c| c[0]).collect() } else { px4.iter().flat_map(|c| [c[0], c[1], c[2]]).collect() };
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, px.width() as u32, px.height() as u32);
     enc.set_color(if grey { png::ColorType::Grayscale } else { png::ColorType::Rgb });
