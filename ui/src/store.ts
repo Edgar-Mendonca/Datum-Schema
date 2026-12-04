@@ -36,22 +36,6 @@ export const allLibs = (): LibEntry[] => {
 /** Old drawings behind sheets, as SVG, by fingerprint: fetched once each. */
 export const [bgs, setBgs] = createSignal<Record<string, string>>({});
 const bgWant = new Set<string>();
-/** A sheet's drawing layer (0.11.14), as the engine draws it, by fingerprint: fetched once each. */
-export interface DrawLayer { name: string; show: boolean; lock: boolean }
-export interface DrawingView { svg: string; boxes: [number, [number, number, number, number]][]; layers: DrawLayer[]; counts: number[] }
-export const [drawings, setDrawings] = createSignal<Record<string, DrawingView>>({});
-const drawWant = new Set<string>();
-export const loadDrawing = async (sheet: number, rev: string) => {
-  if (!rev || drawWant.has(rev)) return;
-  drawWant.add(rev);
-  try { const v = await invoke<DrawingView>("sheet_drawing", { sheet }); setDrawings({ ...drawings(), [rev]: v }); } catch { drawWant.delete(rev); }
-};
-/** The open sheet's drawing, if it has one and it is fetched. */
-export const drawingNow = () => { const s = sheet(); return s?.drawing_rev ? drawings()[s.drawing_rev] : undefined; };
-/** Is this id a drawing object of the open sheet? */
-const shapeIds = createMemo(() => new Set((drawingNow()?.boxes ?? []).map(b => b[0])));
-export const isShape = (id: number) => shapeIds().has(id);
-
 /** What is left to convert of a sheet's old drawing (0.11.12): shown in orange on request. */
 export const [showRest, setShowRest] = createSignal(false);
 export const [rests, setRests] = createSignal<Record<string, string>>({});
@@ -71,6 +55,22 @@ export const loadBg = async (sheet: number, rev: string) => {
 const symMap = createMemo(() => new Map((lib()?.symbols ?? []).map(s => [s.key, s])));
 export const symOf = (k: string): SymInfo | undefined => symMap().get(k);
 export const sheet = () => proj()?.sheets.find(s => s.id === sheetId()) ?? proj()?.sheets[0];
+/** A sheet's drawing layer (0.11.14), as the engine draws it, by fingerprint: fetched once each. */
+export interface DrawLayer { name: string; show: boolean; lock: boolean }
+export interface DrawingView { svg: string; boxes: [number, [number, number, number, number]][]; layers: DrawLayer[]; counts: number[] }
+export const [drawings, setDrawings] = createSignal<Record<string, DrawingView>>({});
+const drawWant = new Set<string>();
+export const loadDrawing = async (sheet: number, rev: string) => {
+  if (!rev || drawWant.has(rev)) return;
+  drawWant.add(rev);
+  try { const v = await invoke<DrawingView>("sheet_drawing", { sheet }); setDrawings({ ...drawings(), [rev]: v }); } catch { drawWant.delete(rev); }
+};
+/** The open sheet's drawing, if it has one and it is fetched. */
+export const drawingNow = () => { const s = sheet(); return s?.drawing_rev ? drawings()[s.drawing_rev] : undefined; };
+/** Is this id a drawing object of the open sheet? */
+const shapeIds = createMemo(() => new Set((drawingNow()?.boxes ?? []).map(b => b[0])));
+export const isShape = (id: number) => shapeIds().has(id);
+
 export const itemOf = (id: number): Item | undefined => proj()?.items.find(i => i.id === id);
 export const lineOf = (id: number): Line | undefined => proj()?.lines.find(l => l.id === id);
 export const objOf = (id: number): Obj | undefined => proj()?.objects.find(o => o.id === id);
@@ -96,14 +96,16 @@ export const setSheetId = (id: number, fitIt = false) => {
 
 export const setOut = (o: Out | null | undefined) => {
   if (!o) return;
+  const keepShapes = new Set(sel().filter(isShape));
   // A symbol the window does not know yet (a nozzle just added, a project's own): read them again.
   if (lib() && (o.p.items.some(i => !symMap().has(i.sym)) || (o.p.settings.libraries ?? []).some(l => l.symbols.some(s => !symMap().has(s.key))))) void refreshLibs();
   batch(() => {
     setOutRaw(o);
     if (!o.p.sheets.some(s => s.id === sheetId())) setSheetIdRaw(o.p.sheets[0]?.id ?? 0);
-    // Drop selected things that no longer exist (deleted or undone away).
+    // Drop selected things that no longer exist (deleted or undone away); picked drawing objects
+    // stay (their drawing is fetched again after a change).
     const ids = new Set([...o.p.items, ...o.p.lines, ...o.p.notes].map(x => x.id));
-    const s = sel().filter(id => ids.has(id));
+    const s = sel().filter(id => ids.has(id) || keepShapes.has(id));
     if (s.length !== sel().length) setSel(s);
   });
   refresh();

@@ -30,7 +30,7 @@
     "A Selection tab and a quick bar with everything for what you pick; nothing opens or moves unless you ask",
     "Process flow diagrams: streams in diamonds, a stream table on the sheet, heat and mass balance checks",
     "A client's legend (DXF, DWG or PDF) becomes a symbol library, kept in one project or for all; draw a project to their standard and back, or draw the symbols that are missing",
-    "Old P&IDs (DXF, DWG or PDF) turned into live sheets, every page of a PDF on its own sheet with the page behind it; revision clouds round what changed since an issue",
+    "Old P&IDs (DXF, DWG or PDF) turned into live sheets: every page of a PDF on its own sheet, as an editable drawing that looks as the page did, its symbols and pipes live",
     "Send a line to Datum Pipe, a control loop to Datum Sim, and equipment and lines to Datum Calc as calculation sheets",
     "Sizing of control valves (IEC 60534-2-1), orifice plates (ISO 5167-2) and relief valves (API 520), written to their datasheets",
     "Stream compositions with a component balance; an I/O summary per control system with spare",
@@ -168,7 +168,7 @@
         "0.11.11: the PDF understood: bubbles, valves, interlocks, signal lines and off-page pairs drawn as loose lines become live symbols and lines; tables, notes and the frame left alone; the page's own frame (done)",
         "0.11.12: tools to finish a converted sheet: how much is converted and what is left, Box to Symbol for every one drawn the same way, Join Ends, Remove Stubs (done)",
         "0.11.13: fixes from testing on a real drawing set: File › Import, a clearer Home, sheet tabs that fit, outlines not read as pipes (done)",
-        "0.11.14: an old PDF becomes the drawing itself: every line, text and fill as editable drawing objects, identical to the page (the picture behind it an option), with a drafting layer to select, move, copy, delete, edit text and use layers",
+        "0.11.14: an old PDF becomes the drawing itself: every line, text and fill as editable drawing objects, identical to the page (the picture behind it an option), with a drafting layer to select, move, copy, delete, edit text and use layers (done)",
         "0.11.15: drafting tools: draw, snap, trim, extend, offset, fillet, mirror, rotate, scale, array; drawing lines made into pipes; everything exported",
         "0.11.16: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
         "0.11.17: recorded steps replayed, and design variants: a working copy compared and merged back"
