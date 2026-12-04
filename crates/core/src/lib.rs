@@ -45,6 +45,7 @@ pub mod recognise;
 pub mod tidy;
 pub mod cleanup;
 pub mod drawing;
+pub mod drafting;
 pub mod pdfin;
 pub mod pfd;
 pub mod pipes;

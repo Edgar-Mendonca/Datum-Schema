@@ -61,7 +61,7 @@ const shots = process.env.SHOTS;
   await p.click(".tile:has(b:text-is('Blank project'))"); await p.waitForTimeout(500);
 
   // 2. The window: ribbon tabs, the sheet with its frame and title block.
-  check("ribbon tabs", JSON.stringify(await p.$$eval(".tabs > button:not(.file):not(.rfold):not(.seltab)", els => els.map(e => e.textContent))) === JSON.stringify(["Home", "Draw", "Symbols", "Lines", "Instruments", "Check", "Lists", "Sheets", "View", "Help"]));
+  check("ribbon tabs", JSON.stringify(await p.$$eval(".tabs > button:not(.file):not(.rfold):not(.seltab)", els => els.map(e => e.textContent))) === JSON.stringify(["Home", "Draw", "Drafting", "Symbols", "Lines", "Instruments", "Check", "Lists", "Sheets", "View", "Help"]));
   const frame = await p.$$eval(".frame text", els => els.map(e => e.textContent));
   check("the sheet has zones and a title block", ["A", "H", "8", "PID-001", "DRAWING NO.", "1 of 1"].every(t => frame.includes(t)), JSON.stringify(frame.slice(0, 12)));
   check("the palette has about 80 symbols", (await p.$$(".psym")).length >= 50);
@@ -1502,6 +1502,77 @@ const shots = process.env.SHOTS;
       await p.keyboard.press("Control+z"); await p.waitForTimeout(500);
       check("and Undo makes it drawing again", (await project()).lines.length === before && !!(await p.$(`.dsvg .dw [data-sid="${stray[2]}"]`)));
     }
+  }
+
+  // 90. Drafting (0.11.16): draw a rectangle, lines, a circle with its radius typed; the pointer
+  // snaps to a corner; trim, offset, fillet, array; copy and paste; rotate; undo.
+  await openEx("Blank project");
+  {
+    const at = (x, y) => p.evaluate(([x, y]) => window.__toScreen(x, y), [x, y]);
+    const clickAt = async (x, y) => { const q = await at(x, y); await p.mouse.move(q[0], q[1], { steps: 2 }); await p.waitForTimeout(120); await p.mouse.click(q[0], q[1]); await p.waitForTimeout(250); };
+    const nShapes = () => p.$$eval(".dsvg .dw [data-sid]", e => e.length);
+    const shapes = async () => { const pr = await project(); const sh = pr.sheets[0]; return (await inv("drawing_shapes", { sheet: sh.id, ids: (await inv("sheet_drawing", { sheet: sh.id })).boxes.map(b => b[0]) })) ?? []; };
+    await p.click(".tabs button:text-is('Drafting')"); await p.waitForTimeout(200);
+    const labels = await p.$$eval(".ribbon .rb", bs => bs.map(b => [b.textContent.trim(), b.querySelector("use")?.getAttribute("href")]));
+    const want = ["Line", "Polyline", "Rectangle", "Circle", "Arc", "Text", "Move", "Copy", "Rotate", "Scale", "Mirror", "Offset", "Array", "Polar Array", "Trim", "Extend", "Fillet"];
+    check("the Drafting tab has every tool, each with its words and its own icon", want.every(w => labels.some(l => l[0] === w && l[1])) && new Set(labels.filter(l => want.includes(l[0])).map(l => l[1])).size === want.length, JSON.stringify(labels));
+    await p.click(".canvas", { position: { x: 5, y: 5 } }).catch(() => {});
+    // A rectangle by two corners.
+    await rb(".ribbon button:has-text('Rectangle')"); await p.waitForTimeout(150);
+    check("the bar says what to click", ((await p.textContent(".draftbar").catch(() => "")) ?? "").includes("first corner"));
+    await clickAt(60, 60); await clickAt(110, 90); await p.waitForTimeout(500);
+    let sh = await shapes();
+    check("two clicks draw a rectangle on the Drafting layer", sh.length === 1 && sh[0].g.k === "l" && sh[0].g.closed && (await nShapes()) === 1, JSON.stringify(sh));
+    // The pointer snaps to its corner (End).
+    await rb(".ribbon button:has-text('Line')"); await p.waitForTimeout(150);
+    { const q = await at(110.6, 59.5); await p.mouse.move(q[0], q[1], { steps: 3 }); await p.waitForTimeout(400); }
+    check("near a corner the pointer snaps to its end, marked", !!(await p.$(".dsvg .draft .dsnap.end")));
+    // A line across it, snapped to nothing (from left of it to right of it), then Esc.
+    await clickAt(40, 75); await clickAt(130, 75); await p.keyboard.press("Escape"); await p.waitForTimeout(500);
+    sh = await shapes();
+    check("two clicks draw a line, Esc stops", sh.length === 2 && !(await p.$(".draftbar")));
+    // A circle with its radius typed.
+    await rb(".ribbon button:has-text('Circle')"); await clickAt(160, 75);
+    await p.keyboard.type("8"); await p.keyboard.press("Enter"); await p.waitForTimeout(500);
+    sh = await shapes();
+    check("a circle with its radius typed", sh.some(x => x.g.k === "c" && Math.abs(x.g.r - 8) < 1e-6), JSON.stringify(sh.map(x => x.g)));
+    await p.keyboard.press("Escape");
+    // Trim the line's end outside the rectangle on the right: cut back to the rectangle.
+    await rb(".ribbon button:has-text('Trim')"); await clickAt(125, 75); await p.keyboard.press("Escape"); await p.waitForTimeout(400);
+    sh = await shapes();
+    const ln = sh.find(x => x.g.k === "l" && !x.g.closed);
+    check("Trim cuts the line back to the rectangle", !!ln && Math.abs(Math.max(...ln.g.p.map(q => q[0])) - 110) < 0.01, JSON.stringify(ln?.g));
+    // Offset the circle 5 mm outwards.
+    await rb(".ribbon button:has-text('Offset')"); await p.keyboard.type("5"); await p.keyboard.press("Enter"); await p.waitForTimeout(150);
+    await clickAt(168, 75); await clickAt(180, 75); await p.keyboard.press("Escape"); await p.waitForTimeout(400);
+    sh = await shapes();
+    check("Offset makes a circle 5 mm bigger", sh.some(x => x.g.k === "c" && Math.abs(x.g.r - 13) < 1e-6), JSON.stringify(sh.map(x => x.g)));
+    // Two lines meeting: filleted with a radius of 4.
+    await rb(".ribbon button:has-text('Line')"); await clickAt(60, 150); await clickAt(100, 150); await p.keyboard.press("Escape");
+    await rb(".ribbon button:has-text('Line')"); await clickAt(110, 160); await clickAt(110, 200); await p.keyboard.press("Escape"); await p.waitForTimeout(300);
+    await rb(".ribbon button:has-text('Fillet')"); await p.keyboard.type("4"); await p.keyboard.press("Enter"); await p.waitForTimeout(150);
+    await clickAt(80, 150); await clickAt(110, 180); await p.keyboard.press("Escape"); await p.waitForTimeout(400);
+    sh = await shapes();
+    check("Fillet rounds the corner with an arc", sh.some(x => x.g.k === "a" && Math.abs(x.g.r - 4) < 1e-6) && sh.some(x => x.g.k === "l" && x.g.p.some(q => Math.abs(q[0] - 106) < 0.01 && Math.abs(q[1] - 150) < 0.01)), JSON.stringify(sh.map(x => x.g)));
+    // Pick the small circle, make a 2 × 2 array of it.
+    const n0 = sh.length;
+    await p.click(".canvas", { position: { x: 5, y: 5 } }).catch(() => {});
+    await p.keyboard.press("Escape");
+    { const q = await at(168, 75); await p.mouse.click(q[0], q[1]); await p.waitForTimeout(400); }
+    await rb(".ribbon button:has-text('Array')"); await p.waitForSelector(".dlg header:has-text('Array')", { timeout: 3000 }).catch(() => {});
+    if (await p.$(".dlg header:has-text('Array')")) { await p.fill(".darr input[data-k=rows]", "2"); await p.fill(".darr input[data-k=cols]", "2"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500); }
+    check("Array makes copies in rows and columns", (await shapes()).length === n0 + 3, `${n0} → ${(await shapes()).length}`);
+    // Copy and paste a drawing object; R turns it.
+    await p.keyboard.press("Escape"); await p.waitForTimeout(100);
+    { const q = await at(85, 60); await p.mouse.click(q[0], q[1]); await p.waitForTimeout(400); }
+    const n1 = (await shapes()).length;
+    await p.keyboard.press("Control+c"); await p.waitForTimeout(300); await p.keyboard.press("Control+v"); await p.waitForTimeout(600);
+    check("Copy and Paste take drawing objects", (await shapes()).length === n1 + 1);
+    const before = JSON.stringify((await shapes()).at(-1).g);
+    await p.keyboard.press("r"); await p.waitForTimeout(500);
+    check("R turns picked drawing objects", JSON.stringify((await shapes()).at(-1).g) !== before);
+    await p.keyboard.press("Control+z"); await p.waitForTimeout(400);
+    check("and Undo turns it back", JSON.stringify((await shapes()).at(-1).g) === before);
   }
 
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of

@@ -238,6 +238,44 @@ fn damaged_pdf_sets_never_panic() {
     }
 }
 
+/// A PDF nested deep (a chain of 300 forms, each using the next, under 5,000 saved states), read,
+/// converted as a drawing and put behind a sheet on a thread of 1 MB, the least Windows gives one:
+/// running out of stack would end the app without a word, so it must not happen.
+#[test]
+fn deep_pdfs_fit_a_small_stack() {
+    let _one = crate::convert::tests::PDF.lock().unwrap_or_else(|e| e.into_inner());
+    let stream = |dict: &str, data: &[u8]| { let mut s = format!("<< /Length {}{dict} >>\nstream\n", data.len()).into_bytes(); s.extend_from_slice(data); s.extend_from_slice(b"\nendstream"); s };
+    let (depth, saves) = (300, 5000);
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1190 842] /Resources << /XObject << /X 6 0 R >> /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+    ];
+    let c = format!("{}1 w 100 100 m 500 100 l S /X Do BT /F1 8 Tf 100 120 Td (DS-201) Tj ET {}", "q ".repeat(saves), "Q ".repeat(saves));
+    objs.push(stream("", c.as_bytes()));
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    for i in 0..depth {
+        let body = if i + 1 < depth { format!("1 w 100 {0} m 500 {0} l S q 1 0 0 1 0.5 0.5 cm /X Do Q", 200 + i) } else { "1 w 100 600 m 500 600 l S".into() };
+        objs.push(stream(&format!(" /Type /XObject /Subtype /Form /BBox [0 0 1190 842] /Resources << /XObject << /X {} 0 R >> >>", 7 + i), body.as_bytes()));
+    }
+    let mut b = b"%PDF-1.7\n".to_vec();
+    for (i, o) in objs.iter().enumerate() {
+        b.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        b.extend_from_slice(o);
+        b.extend_from_slice(b"\nendobj\n");
+    }
+    b.extend_from_slice(b"trailer << /Root 1 0 R >>\n%%EOF\n");
+    let ok = std::thread::Builder::new().stack_size(1 << 20).spawn(move || {
+        let text = crate::dxfin::source(&b);
+        assert_eq!(crate::convert::scan(&text).unwrap().pages.len(), 1);
+        let mut p = Project::new();
+        let r = crate::convert::convert_as(&mut p, &text, "deep.pdf", &Default::default(), Some(&[0]), crate::convert::Look::Both, &mut vec![]).unwrap();
+        assert!(r.drawn > 10, "{r:?}");
+        crate::dxfin::underlay(&text, "deep.pdf", &Sheet::default()).unwrap();
+    }).unwrap().join();
+    assert!(ok.is_ok());
+}
+
 /// Random and damaged DXF into the legend scan and the sheet background: an answer or a clear
 /// error, never a panic; whatever is read is a sound library or background.
 #[test]

@@ -346,6 +346,14 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             let (x, y, tol) = (a["x"].as_f64().unwrap_or(0.0), a["y"].as_f64().unwrap_or(0.0), a["tol"].as_f64().unwrap_or(1.0));
             json!(s.doc.p.sheets.iter().find(|q| q.id == id).and_then(|q| datum_core::drawing::pick(&q.drawing.0, [x, y], tol.clamp(0.1, 20.0))))
         }
+        "draft_snap" => {
+            let id = a["sheet"].as_u64().unwrap_or(0) as u32;
+            let (x, y, tol) = (a["x"].as_f64().unwrap_or(0.0), a["y"].as_f64().unwrap_or(0.0), a["tol"].as_f64().unwrap_or(1.0));
+            let from: Option<[f64; 2]> = serde_json::from_value(a["from"].clone()).ok().flatten();
+            let on: datum_core::drafting::Snaps = serde_json::from_value(a["snaps"].clone()).unwrap_or_default();
+            json!(s.doc.p.sheets.iter().find(|q| q.id == id).and_then(|q| datum_core::drafting::snap(&q.drawing.0, [x, y], tol, from, &on)))
+        }
+        "draft_preview" => json!(serde_json::from_value::<datum_core::drafting::Sketch>(a["sketch"].clone()).map(|k| datum_core::drafting::preview(&k)).unwrap_or_default()),
         "underlay_rest" => {
             let id = a["sheet"].as_u64().unwrap_or(0) as u32;
             json!(s.doc.p.sheets.iter().find(|x| x.id == id).and_then(|x| x.underlay.as_ref()).map(datum_core::cleanup::rest_svg).unwrap_or_default())

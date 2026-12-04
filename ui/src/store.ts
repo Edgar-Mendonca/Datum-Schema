@@ -141,7 +141,7 @@ export const toggleRibbon = () => {
 // ---------- selection and tools ----------
 /** Selected items, lines and notes (ids are unique across all three). */
 export const [sel, setSel] = createSignal<number[]>([]);
-export type Tool = { k: "select" } | { k: "boxsym" } | { k: "line"; kind: Kind } | { k: "place"; sym: string; tag?: string; obj?: number } | { k: "note"; kind: NoteKind } | { k: "comment" } | { k: "assembly"; name: string } | { k: "nozzle"; item: number };
+export type Tool = { k: "select" } | { k: "boxsym" } | { k: "line"; kind: Kind } | { k: "place"; sym: string; tag?: string; obj?: number } | { k: "note"; kind: NoteKind } | { k: "comment" } | { k: "assembly"; name: string } | { k: "nozzle"; item: number } | { k: "draft"; cmd: import("./drafting").Cmd };
 export const [tool, setTool] = createSignal<Tool>({ k: "select" });
 /** Problems (errors and warnings) marked on the sheet, with their rule number. */
 export const [showIssues, setShowIssues] = createSignal(false);

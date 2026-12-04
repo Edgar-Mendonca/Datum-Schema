@@ -3,12 +3,16 @@ import { Out, Pt, Item, Line, Note, NoteKind, Kind, Example, invoke } from "./ap
 import { noteRecent, quietPick, setOut, act, call, sel, setSel, setBackstage, loadOut, toast, proj, sheet, setSheetId, itemOf, lineOf, derived, symOf, setTool, openMenu, setHiNumber, hidden, setHidden, setPanel, setPanelOpen } from "./store";
 import * as D from "./dialogs";
 import { sheetSvg } from "./print";
+import { isShape } from "./store";
+import { turnShapes } from "./drafting";
+import type { Shape } from "./drawtools";
 
 let fitHook: () => void = () => {};
 export const setFit = (f: () => void) => { fitHook = f; };
 let centreHook: (ids: number[], sheet: number) => void = () => {};
 export const setCentre = (f: (ids: number[], sheet: number) => void) => { centreHook = f; };
-let clip: { items: Item[]; lines: Line[]; notes: Note[] } | null = null;
+// Drawing objects copied too (0.11.16), with the sheet they came from.
+let clip: { items: Item[]; lines: Line[]; notes: Note[]; shapes?: Shape[]; from?: number } | null = null;
 let copyHook: () => { items: Item[]; lines: Line[]; notes: Note[] } = () => ({ items: [], lines: [], notes: [] });
 export const setCopy = (f: typeof copyHook) => { copyHook = f; };
 let viewCentre: () => Pt = () => [150, 100];
@@ -58,9 +62,16 @@ export const C = {
     if (!lastView.length) return run(false);
     D.deleteChoice(lastView.length, () => run(false), () => run(true));
   },
-  rotate: () => { const ids = sel().filter(id => itemOf(id)); if (!ids.length) return toast("Select a symbol to turn."); act({ Rotate: { ids } }); },
-  flip: () => { const ids = sel().filter(id => itemOf(id)); if (!ids.length) return toast("Select a symbol to mirror."); act({ Flip: { ids } }); },
-  copy: () => { clip = copyHook(); if (clip.items.length + clip.lines.length + clip.notes.length) toast(`Copied ${clip.items.length + clip.lines.length + clip.notes.length} things.`, true); },
+  // Only drawing objects picked: they turn a quarter counter-clockwise, or mirror left to right (0.11.16).
+  rotate: async () => { const ids = sel().filter(id => itemOf(id)); if (!ids.length) { if (await turnShapes("rotate")) return; return toast("Select a symbol to turn."); } act({ Rotate: { ids } }); },
+  flip: async () => { const ids = sel().filter(id => itemOf(id)); if (!ids.length) { if (await turnShapes("mirror")) return; return toast("Select a symbol to mirror."); } act({ Flip: { ids } }); },
+  copy: async () => {
+    clip = copyHook();
+    const ids = sel().filter(isShape);
+    if (ids.length) { clip.shapes = (await call<Shape[]>("drawing_shapes", { sheet: sid(), ids })) ?? []; clip.from = sid(); }
+    const n = clip.items.length + clip.lines.length + clip.notes.length + (clip.shapes?.length ?? 0);
+    if (n) toast(`Copied ${n} things.`, true);
+  },
   paste: async () => {
     if (!clip) return toast("Copy something first (Ctrl+C).");
     const c = viewCentre(), xs = clip.items.map(i => i.x), ys = clip.items.map(i => i.y);
@@ -68,10 +79,13 @@ export const C = {
     const g = proj()?.settings.grid || 2.5;
     const same = clip.items.some(i => i.sheet === sid());
     const [dx, dy] = same ? [10, 10] : [Math.round((c[0] - at[0]) / g) * g, Math.round((c[1] - at[1]) / g) * g];
-    const o = await act({ Paste: { sheet: sid(), items: clip.items, lines: clip.lines, notes: clip.notes, dx, dy } });
-    if (o) { quietPick(); setSel(o.created); }
+    const made: number[] = [];
+    if (clip.items.length + clip.lines.length + clip.notes.length) { const o = await act({ Paste: { sheet: sid(), items: clip.items, lines: clip.lines, notes: clip.notes, dx, dy } }); if (o) made.push(...o.created); }
+    // Drawing objects: beside the originals on their own sheet, else where they were.
+    if (clip.shapes?.length) { const o = await act({ AddShapes: { sheet: sid(), shapes: clip.shapes, d: clip.from === sid() || same ? [10, 10] : [0, 0] } }); if (o) made.push(...o.created); }
+    if (made.length) { quietPick(); setSel(made); }
   },
-  duplicate: () => { C.copy(); C.paste(); },
+  duplicate: async () => { await C.copy(); C.paste(); },
   reverse: (id: number) => { const l = lineOf(id); if (l) act({ SetLine: { line: { ...l, flip: !l.flip } } }); },
   /** Every drawn piece of the selected line's number. */
   selectRun: (id: number) => {
