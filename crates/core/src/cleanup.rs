@@ -314,12 +314,17 @@ pub fn box_to_symbol(p: &mut Project, sheet: u32, b: [f64; 4], sym: &str, all: b
 /// Join Ends: each free end of a line on `sheet` within `tol` mm of a free connection of a symbol,
 /// another line, or another free end, is joined to it. Returns how many were joined.
 pub fn join_ends(p: &mut Project, sheet: u32, tol: f64) -> Result<usize, String> {
+    join_ends_of(p, sheet, tol, None)
+}
+
+/// `join_ends`, for the lines in `only` (all on the sheet when none).
+fn join_ends_of(p: &mut Project, sheet: u32, tol: f64, only: Option<&HashSet<u32>>) -> Result<usize, String> {
     if !(0.1..=50.0).contains(&tol) {
         return Err("Join ends within 0.1 to 50 mm.".into());
     }
     let mut used: HashSet<(u32, u8)> = p.lines.iter().flat_map(|l| [&l.a, &l.b]).filter_map(|e| match e { End::Port { item, port } => Some((*item, *port)), _ => None }).collect();
     let ports: Vec<(u32, u8, Pt)> = p.items.iter().filter(|i| i.sheet == sheet && !i.virt).flat_map(|i| (0..symbols::get(&i.sym).map_or(0, |s| s.ports.len()) as u8).filter_map(move |k| port_pos(i, k).map(|x| (i.id, k, x.0)))).collect();
-    let ids: Vec<u32> = p.lines.iter().filter(|l| l.sheet == sheet).map(|l| l.id).collect();
+    let ids: Vec<u32> = p.lines.iter().filter(|l| l.sheet == sheet && only.is_none_or(|o| o.contains(&l.id))).map(|l| l.id).collect();
     let mut n = 0;
     for id in ids {
         for first in [true, false] {
@@ -374,6 +379,60 @@ pub fn remove_stubs(p: &mut Project, sheet: u32, len: f64) -> Result<usize, Stri
         exec_op(p, Op::Delete { ids, keep: false }, &mut vec![])?;
     }
     Ok(n)
+}
+
+/// Make Pipe (0.11.15): drawing lines on `sheet` become live lines of `kind`: pieces that meet end
+/// to end (within 0.5 mm) are one line, its corners kept; their ends are joined to a symbol's free
+/// connection or a line within 2 mm; the drawing pieces go.
+pub fn make_pipe(p: &mut Project, sheet: u32, ids: &[u32], kind: crate::model::Kind, created: &mut Vec<u32>) -> Result<(), String> {
+    use crate::drawing::Geom;
+    let s = p.sheet(sheet).ok_or("That sheet no longer exists.")?;
+    let want: HashSet<u32> = ids.iter().copied().collect();
+    let used: Vec<u32> = s.drawing.0.shapes.iter().filter(|x| want.contains(&x.id) && s.drawing.0.free(x) && matches!(&x.g, Geom::Line { p: q, closed: false } if q.len() >= 2)).map(|x| x.id).collect();
+    let mut pieces: Vec<Vec<Pt>> = s.drawing.0.shapes.iter().filter(|x| used.contains(&x.id)).filter_map(|x| match &x.g { Geom::Line { p: q, .. } => Some(q.clone()), _ => None }).collect();
+    if pieces.is_empty() {
+        return Err("Pick drawing lines (not text, closed shapes or pictures) to make a pipe of.".into());
+    }
+    // Chain the pieces that meet end to end.
+    let mut chains: Vec<Vec<Pt>> = vec![];
+    while let Some(mut c) = pieces.pop() {
+        loop {
+            let (a, z) = (c[0], c[c.len() - 1]);
+            let Some((k, rev, front)) = pieces.iter().enumerate().find_map(|(k, q)| {
+                let (qa, qz) = (q[0], q[q.len() - 1]);
+                if dist(z, qa) < 0.5 { Some((k, false, false)) } else if dist(z, qz) < 0.5 { Some((k, true, false)) } else if dist(a, qz) < 0.5 { Some((k, false, true)) } else if dist(a, qa) < 0.5 { Some((k, true, true)) } else { None }
+            }) else { break };
+            let mut q = pieces.remove(k);
+            if rev {
+                q.reverse();
+            }
+            if front {
+                q.pop();
+                q.extend(c);
+                c = q;
+            } else {
+                c.extend(q.into_iter().skip(1));
+            }
+        }
+        chains.push(c);
+    }
+    let mut made: HashSet<u32> = HashSet::new();
+    for c in chains {
+        let (a, z) = (c[0], c[c.len() - 1]);
+        if dist(a, z) < 0.05 {
+            continue;
+        }
+        let mut o = vec![];
+        exec_op(p, Op::AddLine { line: crate::model::Line { sheet, kind, a: End::Free { x: a[0], y: a[1] }, b: End::Free { x: z[0], y: z[1] }, pts: c[1..c.len() - 1].to_vec(), ..Default::default() } }, &mut o)?;
+        made.extend(o.iter().copied());
+        created.extend(o);
+    }
+    if made.is_empty() {
+        return Err("Those lines go nowhere: nothing to make a pipe of.".into());
+    }
+    let _ = join_ends_of(p, sheet, 2.0, Some(&made));
+    exec_op(p, Op::Delete { ids: used, keep: false }, &mut vec![])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -451,6 +510,39 @@ mod tests {
         assert!(w.is_empty(), "{w:?}");
         let (a, b) = (d.p.sheets[0].underlay.as_ref().unwrap(), q.sheets[0].underlay.as_ref().unwrap());
         assert_eq!((a.rest.as_str(), &a.rest_rev, a.rest_len, a.total), (b.rest.as_str(), &b.rest_rev, b.rest_len, b.total));
+    }
+
+    #[test]
+    fn drawing_lines_become_a_pipe() {
+        use crate::drawing::{Drawing, DrawingRef, Geom, Shape, Style};
+        let mut d = Doc::new(Project::new());
+        let sid = d.p.sheets[0].id;
+        let v = d.apply(Op::AddItem { item: Item { sheet: sid, sym: "gate".into(), x: 100.0, y: 100.0, ..Item::default() }, on: None, tag: String::new(), obj: None }).unwrap()[0];
+        let gp = port_pos(d.p.item(v).unwrap(), 0).unwrap().0;
+        // Two drawing lines meeting end to end, ending 1 mm from the valve; a text beside them.
+        let mut dr = Drawing::default();
+        let l = dr.layer(crate::drawing::LINES);
+        let mut sheet = d.p.sheets[0].clone();
+        dr.shapes = vec![
+            Shape { id: 9001, layer: l, g: Geom::Line { p: vec![[20.0, 60.0], [gp[0] - 30.0, 60.0]], closed: false }, s: Style::default() },
+            Shape { id: 9002, layer: l, g: Geom::Line { p: vec![[gp[0] - 30.0, 60.0], [gp[0] - 30.0, gp[1]], [gp[0] - 1.0, gp[1]]], closed: false }, s: Style::default() },
+            Shape { id: 9003, layer: l, g: Geom::Text { p: [20.0, 50.0], h: 2.5, s: "NOTE".into(), rot: 0.0 }, s: Style::default() },
+        ];
+        sheet.drawing = DrawingRef(std::sync::Arc::new(dr));
+        sheet.drawing_rev = "r1".into();
+        d.apply(Op::SetSheet { sheet }).unwrap();
+        d.p.next = d.p.next.max(10_000);
+        let made = d.apply(Op::MakePipe { sheet: sid, ids: vec![9001, 9002, 9003], kind: crate::model::Kind::Major }).unwrap();
+        let ln = d.p.lines.iter().find(|l| made.contains(&l.id)).cloned().unwrap();
+        assert_eq!(d.p.lines.iter().filter(|l| made.contains(&l.id)).count(), 1, "one line of the two pieces");
+        assert_eq!(ln.pts.len(), 2, "its corners kept");
+        assert!([&ln.a, &ln.b].iter().any(|e| **e == End::Port { item: v, port: 0 }), "joined to the valve");
+        // The lines it was made of are gone; the text was not a line and stays.
+        let left: Vec<u32> = d.p.sheets[0].drawing.0.shapes.iter().map(|x| x.id).collect();
+        assert_eq!(left, vec![9003]);
+        assert!(d.apply(Op::MakePipe { sheet: sid, ids: vec![9003], kind: crate::model::Kind::Major }).is_err(), "a text is no pipe");
+        d.undo();
+        assert_eq!(d.p.sheets[0].drawing.0.shapes.len(), 3);
     }
 
     #[test]

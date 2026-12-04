@@ -359,6 +359,8 @@ struct PdfPage {
     tb: crate::pdfin::TitleBlock,
     picture: String,
     look: Look,
+    /// Its page number (from 1).
+    page: usize,
 }
 
 /// Converts an old drawing into new sheets: a DXF or DWG into one, a PDF's `pages` (from 0; none
@@ -430,7 +432,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                     let (w, h) = crate::pdfin::page_size(&bytes, pg)?;
                     let tb = crate::pdfin::title_block(&d, w, h);
                     let page_name = if n > 1 { format!("{}, page {}", name, pg + 1) } else { name.to_string() };
-                    let r = convert_one(p, d, notes, &page_name, map, Some(PdfPage { w, h, tb, picture, look }), created).map_err(one)?;
+                    let r = convert_one(p, d, notes, &page_name, map, Some(PdfPage { w, h, tb, picture, look, page: pg + 1 }), created).map_err(one)?;
                     if all.sheets.is_empty() {
                         all.sheet = r.sheet;
                     }
@@ -486,7 +488,11 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let for_drawing = pdf.as_ref().filter(|x| x.look != Look::Picture).map(|x| (x.picture.clone(), [x.w, x.h]));
     let look = pdf.as_ref().map_or(Look::Picture, |x| x.look);
     let is_pdf = pdf.is_some();
-    let number = if !tb.number.is_empty() && !p.sheets.iter().any(|s| s.number.eq_ignore_ascii_case(&tb.number)) { tb.number.clone() } else { next_number(p) };
+    // Its title block's number; for the next sheet of one drawing (the same number on every page),
+    // that number and its page ("DS-PID-2001/2", 0.11.15); else the next free one.
+    let free = |n: &str| !n.is_empty() && !p.sheets.iter().any(|s| s.number.eq_ignore_ascii_case(n));
+    let page_no = pdf.as_ref().map_or(0, |x| x.page);
+    let number = [tb.number.clone(), format!("{}/{}", tb.number, page_no)].into_iter().find(|n| !tb.number.is_empty() && free(n)).unwrap_or_else(|| next_number(p));
     let title = if tb.title.is_empty() { format!("Converted from {}", crate::clip(name, 80)) } else { tb.title.clone() };
     let mut sheet = Sheet { number, title, rev: if tb.rev.is_empty() { "A".into() } else { tb.rev.clone() }, ..Sheet::default() };
     // A PDF page of a paper size Datum Schema has: a sheet of that size, the page at full size with
@@ -659,6 +665,64 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         rep.outlines = ring.len();
         notes.push(format!("{} lines forming closed outlines (equipment, boxes) were not read as pipes; Box to Symbol makes them symbols.", ring.len()));
         marks.extend(ring.into_iter().map(|x| x.1));
+    }
+    // A PDF's lines become pipes only on evidence (0.11.15): one ending on a symbol's connection, one
+    // with a line number beside it, then those starting from an accepted pipe (a branch from its
+    // side, or one carrying on from its end). Everything else stays drawing: a vessel's wall that
+    // pipes end on, a table, a symbol the converter did not know.
+    if is_pdf && !chains.is_empty() {
+        // Each connection and the symbol's middle: a pipe comes in along that line.
+        let ports: Vec<([f64; 2], [f64; 2])> = placed.iter().filter_map(|id| p.item(*id)).flat_map(|it| (0..symbols::get(&it.sym).map_or(0, |s| s.ports.len()) as u8).filter_map(move |k| crate::graph::port_pos(it, k).map(|x| (x.0, [it.x, it.y])))).collect();
+        let on_axis = |e: [f64; 2], q: [f64; 2], c: [f64; 2]| {
+            let (ax, l) = ([q[0] - c[0], q[1] - c[1]], dist(q, c));
+            if l < 1e-6 {
+                return dist(e, q) < 2.5;
+            }
+            let (u, v) = ([ax[0] / l, ax[1] / l], [e[0] - q[0], e[1] - q[1]]);
+            dist(e, q) < 8.0 && (v[0] * u[1] - v[1] * u[0]).abs() < 1.5 && v[0] * u[0] + v[1] * u[1] > -1.0
+        };
+        let numbers: Vec<[f64; 2]> = texts.iter().filter(|t| number_like(&t.1)).map(|t| t.0).collect();
+        let near_seg = |c: &[[f64; 2]], q: [f64; 2], tol: f64| c.windows(2).any(|w| to_seg(q, w[0], w[1]).0 < tol);
+        let ends = |c: &[[f64; 2]]| [c[0], c[c.len() - 1]];
+        let mut ok: Vec<bool> = chains.iter().map(|c| ends(&c.0).iter().any(|e| ports.iter().any(|(q, m)| on_axis(*e, *q, *m))) || numbers.iter().any(|q| near_seg(&c.0, *q, 6.0))).collect();
+        // Spread from the accepted ones: an end on an accepted pipe's side or end.
+        let cell = |q: [f64; 2]| ((q[0] / 8.0).floor() as i64, (q[1] / 8.0).floor() as i64);
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (i, c) in chains.iter().enumerate() {
+            for w in c.0.windows(2) {
+                let (lo, hi) = (cell([w[0][0].min(w[1][0]), w[0][1].min(w[1][1])]), cell([w[0][0].max(w[1][0]), w[0][1].max(w[1][1])]));
+                if (hi.0 as i128 - lo.0 as i128 + 1) * (hi.1 as i128 - lo.1 as i128 + 1) > 50_000 {
+                    continue;
+                }
+                for x in lo.0..=hi.0 {
+                    for y in lo.1..=hi.1 {
+                        grid.entry((x, y)).or_default().push(i);
+                    }
+                }
+            }
+        }
+        let mut todo: Vec<usize> = (0..chains.len()).filter(|i| ok[*i]).collect();
+        while let Some(i) = todo.pop() {
+            let c = &chains[i].0;
+            let mut near: Vec<usize> = c.windows(2).flat_map(|w| { let (a, b) = (cell(w[0]), cell(w[1])); (a.0.min(b.0) - 1..=a.0.max(b.0) + 1).flat_map(move |x| (a.1.min(b.1) - 1..=a.1.max(b.1) + 1).map(move |y| (x, y))) }).filter_map(|k| grid.get(&k)).flatten().copied().filter(|j| !ok[*j]).collect();
+            near.sort_unstable();
+            near.dedup();
+            for j in near {
+                let d = &chains[j].0;
+                // Its end on this pipe (a branch, or carrying on from its end).
+                if ends(d).iter().any(|e| near_seg(c, *e, 1.0)) {
+                    ok[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        let n0 = chains.len();
+        let (keep, drawn): (Vec<_>, Vec<_>) = chains.into_iter().zip(ok).partition(|x| x.1);
+        chains = keep.into_iter().map(|x| x.0).collect();
+        if !drawn.is_empty() {
+            notes.push(format!("{} of {} lines had nothing to show they are pipes (no symbol at an end, no line number, no pipe they start from) and stay on the drawing layer; Make Pipe makes one a pipe.", drawn.len(), n0));
+            marks.extend(drawn.into_iter().map(|x| x.0));
+        }
     }
     if is_pdf {
         let local = |q: [f64; 2]| [(q[0] - ux) / k, (q[1] - uy) / k];
@@ -1314,6 +1378,12 @@ pub(crate) mod tests {
         let net = crate::graph::Net::new(&d.p);
         let hyd = crate::hydraulics::all(&d.p, &net);
         assert!(crate::view::sheet(&d.p, &sh, &net, &hyd).frame.is_empty());
+        // A line with nothing to show it is a pipe (no symbol, no number, no pipe it starts from)
+        // stays drawing; the pipes stay live.
+        let stray_y = 297.0 - 650.0 * 25.4 / 72.0;
+        assert!(!d.p.lines.iter().any(|l| l.sheet == sh.id && [&l.a, &l.b].iter().any(|e| (crate::graph::end_pt(&d.p, e)[1] - stray_y).abs() < 0.5)), "the stray line is not a pipe");
+        assert!(dr.shapes.iter().any(|x| matches!(&x.g, Geom::Line { p, .. } if p.iter().any(|q| (q[1] - stray_y).abs() < 0.5))), "it is on the drawing layer");
+        assert!(d.p.lines.iter().filter(|l| l.sheet == sh.id && l.kind.process()).count() >= 2, "the pipes through the valves are live");
         // Edited: moved, its text changed, a layer locked (then not moved), deleted; undone.
         let t = dr.shapes.iter().find(|x| matches!(&x.g, Geom::Text { s, .. } if s == "DS-PID-2001")).unwrap().clone();
         d.apply(Op::Move { ids: vec![t.id], dx: 5.0, dy: 0.0 }).unwrap();

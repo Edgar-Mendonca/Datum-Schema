@@ -359,8 +359,10 @@ pub fn recognise(d: &mut Dxf) -> usize {
         let letters = inner.iter().find(|t| t.2.chars().all(|c| c.is_ascii_alphabetic()) && t.2.len() <= 5);
         // The number, its spaces dropped ("1501 A" is 1501A).
         let number = inner.iter().find(|t| t.2.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.2.len() <= 9);
+        // A third line under the number ("FZI / 2401 / 02B"): its suffix.
+        let suffix = number.and_then(|nn| inner.iter().find(|t| t.0 != nn.0 && Some(t.0) != letters.map(|l| l.0) && (1..=4).contains(&t.2.len()) && t.2.chars().all(|c| c.is_ascii_alphanumeric()) && t.2.chars().any(|c| c.is_ascii_digit()) && t.1[1] < nn.1[1]));
         let tag = match (letters, number) {
-            (Some(l), Some(nn)) => Some(format!("{}-{}", l.2.to_uppercase(), nn.2.replace(' ', ""))),
+            (Some(l), Some(nn)) => Some(match suffix { Some(x) => format!("{}-{}-{}", l.2.to_uppercase(), nn.2.replace(' ', ""), x.2.to_uppercase()), None => format!("{}-{}", l.2.to_uppercase(), nn.2.replace(' ', "")) }),
             _ => inner.iter().map(|t| t.2.replace(' ', "-").to_uppercase()).find(|t| crate::tags::split(t).1.is_some() && t.chars().next().is_some_and(|c| c.is_ascii_alphabetic())),
         };
         let Some(tag) = tag else { continue };
@@ -808,6 +810,11 @@ mod tests {
             poly(&(0..=24).map(|k| { let a = k as f64 * std::f64::consts::TAU / 24.0; [60.0 + 6.35 * a.cos(), 100.0 + 6.35 * a.sin()] }).collect::<Vec<_>>(), false, false),
             lt([57.0, 101.5], "PT"),
             lt([55.0, 96.0], "1502 A"),
+            // A bubble of three lines: letters, number, suffix.
+            poly(&circle_pts([230.0, 100.0], 6.35), true, false),
+            lt([227.0, 103.0], "FZI"),
+            lt([226.0, 99.0], "2401"),
+            lt([227.5, 95.0], "02B"),
             // A revision mark: one triangle with its revision, not a valve.
             poly(&[[100.0, 100.0], [106.0, 100.0], [103.0, 105.0], [100.0, 100.0]], false, false),
             lt([101.5, 101.0], "B3"),
@@ -849,7 +856,8 @@ mod tests {
         assert!(has("~gate", [76.0, 50.0], ""), "a hand valve's small handle is not an actuator: {got:?}");
         assert!(has("~inst_interlock", [120.0, 80.0], "I-201") && has("~inst_interlock", [132.7, 80.0], "I-202"), "{got:?}");
         assert!(got.iter().any(|g| g.0 == "~offpage" && dist(g.1, [191.5, 52.5]) < 0.6 && g.2 == 180.0 && g.3 == "DS-PID-2002"), "{got:?}");
-        assert_eq!(got.len(), 8, "the revision triangle is not a valve: {got:?}");
+        assert!(has("~inst_field", [230.0, 100.0], "FZI-2401-02B"), "{got:?}");
+        assert_eq!(got.len(), 9, "the revision triangle is not a valve: {got:?}");
         // The lines they were drawn with are gone; the line leaving the connector stays.
         assert!(!d.ents.iter().any(|e| matches!(e, Ent::Poly { pts, .. } if pts.len() == 2 && pts[0] == [68.1, 46.2])));
         assert!(d.ents.iter().any(|e| matches!(e, Ent::Poly { pts, .. } if pts.len() == 2 && pts[1] == [210.0, 52.5])));

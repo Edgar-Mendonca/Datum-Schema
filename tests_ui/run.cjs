@@ -1489,6 +1489,19 @@ const shots = process.env.SHOTS;
       check("a hidden layer is not drawn", (await p.$$(".dsvg .dw text")).length === 0);
       await p.locator(".dlayers tr:has-text('Text') label:has-text('Show') input").check(); await p.waitForTimeout(500);
     }
+    // Make Pipe (0.11.15): a stray drawing line (no symbol, no line number) stays drawing; picked, it
+    // becomes a live line, and the drawing line it was is gone.
+    const stray = await p.evaluate(() => { for (const e of document.querySelectorAll(".dsvg .dw polyline")) { const pts = e.getAttribute("points").trim().split(/\s+/).map(q => q.split(",").map(Number)); if (pts.length >= 2 && pts.some(q => Math.abs(q[1] - 67.69) < 0.6) && Math.abs(pts[0][1] - pts[1][1]) < 0.1 && Math.abs(pts[1][0] - pts[0][0]) > 40) { const m = e.getScreenCTM(); const x = (pts[0][0] + pts[1][0]) / 2, y = pts[0][1]; return [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f, e.getAttribute("data-sid")]; } } return null; });
+    check("a stray line on the page stays a drawing line", !!stray);
+    if (stray) {
+      const before = (await project()).lines.length;
+      await p.mouse.click(stray[0], stray[1]); await p.waitForTimeout(400);
+      check("picked, the Inspector offers Make Pipe", !!(await p.$(".shp button:has-text('Make Pipe')")));
+      await p.click(".shp button:has-text('Make Pipe')"); await p.waitForTimeout(600);
+      check("Make Pipe makes it a live line", (await project()).lines.length === before + 1 && !(await p.$(`.dsvg .dw [data-sid="${stray[2]}"]`)), `${before} → ${(await project()).lines.length}`);
+      await p.keyboard.press("Control+z"); await p.waitForTimeout(500);
+      check("and Undo makes it drawing again", (await project()).lines.length === before && !!(await p.$(`.dsvg .dw [data-sid="${stray[2]}"]`)));
+    }
   }
 
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of

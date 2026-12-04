@@ -921,6 +921,8 @@ tr.behind td { background: var(--err-bg); }
 .dsvg .dw .sel { stroke: var(--blue) !important; outline: none; }
 .dsvg .dw text.sel { fill: var(--blue) !important; }
 .dsvg .dw image.sel { outline: 0.5px solid var(--blue); }
+.mkpipe { display: flex; gap: 6px; align-items: center; margin: 8px 0 4px; }
+.mkpipe select { flex: 1 1 auto; min-width: 0; }
 .dlayers { width: 100%; border-collapse: collapse; margin: 4px 0 8px; }
 .dlayers td { padding: 2px 4px; border-bottom: 1px solid var(--line2); }
 .dlayers label { display: inline-flex; gap: 3px; align-items: center; cursor: pointer; }
