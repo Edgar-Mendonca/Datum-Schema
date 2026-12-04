@@ -1,6 +1,6 @@
 [package]
 name = "datum-core"
-version = "0.11.14"
+version = "0.11.15"
 license = "MIT"
 edition = "2021"
 description = "Datum Schema engine: the P&ID model and its edits, the symbol library, connectivity, tags, checks, line hydraulics, lists, the sheet frame and the DXF writer."
@@ -25,4 +25,6 @@ acadrust = { version = "0.6.8", default-features = false }
 hayro = "0.9.0"
 # The pages' pictures written as PNG, quickly (MIT OR Apache-2.0; already used by hayro).
 png = "0.18.1"
+# A PDF font's own character table, for text whose letters the PDF does not name (MIT OR Apache-2.0; already used by hayro).
+skrifa = "0.49.0"
 

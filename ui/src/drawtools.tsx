@@ -3,7 +3,7 @@
 // text. The window asks; the engine changes the drawing (Op::SetShapes, Op::SetLayers, Op::Move,
 // Op::Delete).
 import { For, Show, createResource, createSignal } from "solid-js";
-import { act, call, sheet, sel, setSel, openDialog, drawingNow, toast } from "./store";
+import { act, call, sheet, sel, setSel, openDialog, drawingNow, toast, lib } from "./store";
 import { Dialog } from "./ui";
 import { Help } from "./help";
 import { C } from "./cmds";
@@ -38,6 +38,13 @@ export const ShapePanel = (p: { ids: number[] }) => {
   const kinds = () => [...new Set((list() ?? []).map(x => KIND[x.g.k]))];
   const one = () => (list()?.length === 1 ? list()![0] : undefined);
   const change = async (f: (x: Shape) => Shape) => { const l = list(); if (l?.length) { await put(l.map(f)); refetch(); } };
+  // Make Pipe (0.11.15): the picked drawing lines as a live line of this kind.
+  const [kind, setKind] = createSignal("major");
+  const makePipe = async () => {
+    const s = sheet(); if (!s) return;
+    const o = await act({ MakePipe: { sheet: s.id, ids: p.ids, kind: kind() } });
+    if (o) { const made = o.created.length; setSel(o.created); toast(made === 1 ? "Made a live line of them." : `Made ${made} live lines of them.`, true); }
+  };
   const same = <T,>(f: (x: Shape) => T) => { const l = list() ?? []; return l.length && l.every(x => f(x) === f(l[0])) ? f(l[0]) : undefined; };
   return (
     <div class="shp">
@@ -54,6 +61,10 @@ export const ShapePanel = (p: { ids: number[] }) => {
           <label>Height (mm)</label><input class="mono" value={(x().g as Extract<Geom, { k: "t" }>).h.toFixed(2)} onChange={e => { const h = parseFloat(e.currentTarget.value); if (h > 0 && h < 100) change(y => ({ ...y, g: { ...(y.g as Extract<Geom, { k: "t" }>), h }, s: { ...y.s, tw: 0 } })); }} />
         </>}</Show>
       </div>
+      <Show when={kinds().includes("line")}>
+        <div class="mkpipe"><select value={kind()} onChange={e => setKind(e.currentTarget.value)} title="The kind of line it becomes"><For each={lib()?.kinds ?? []}>{k => <option value={k[0]}>{k[1]}</option>}</For></select>
+          <button class="btn sm pri" title="These drawing lines become one live line (pieces meeting end to end are one), joined to the symbols and lines at its ends" onClick={makePipe}>Make Pipe</button></div>
+      </Show>
       <div class="ibtns"><button class="btn sm" onClick={C.del}>Delete</button><button class="btn sm" onClick={() => setSel([])}>Done</button></div>
     </div>
   );

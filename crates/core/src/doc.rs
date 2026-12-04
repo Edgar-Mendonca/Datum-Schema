@@ -149,6 +149,8 @@ pub enum Op {
     JoinEnds { sheet: u32, tol: f64 },
     /// Lines on a sheet shorter than `len` mm with a free end, removed.
     RemoveStubs { sheet: u32, len: f64 },
+    /// Drawing lines on a sheet made a live line of `kind` (pieces meeting end to end are one line).
+    MakePipe { sheet: u32, ids: Vec<u32>, #[serde(default)] kind: crate::model::Kind },
     /// Accept a problem (its rule, ids and message as the checks give them) with a reason.
     Accept { rule: u8, ids: Vec<u32>, msg: String, reason: String, #[serde(default)] by: String, #[serde(default)] date: String },
     /// Open an accepted problem again.
@@ -818,6 +820,7 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
                 return Err(format!("No free end is within {} mm of anything to join it to.", crate::fmt_num(tol)));
             }
         }
+        Op::MakePipe { sheet, ids, kind } => crate::cleanup::make_pipe(p, sheet, &ids, kind, created)?,
         Op::RemoveStubs { sheet, len } => {
             if crate::cleanup::remove_stubs(p, sheet, len)? == 0 {
                 return Err(format!("No line with a free end is shorter than {} mm.", crate::fmt_num(len)));

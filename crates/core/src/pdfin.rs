@@ -13,6 +13,55 @@ use crate::dxfin::{Dxf, Ent};
 /// Millimetres in a point.
 const MM: f64 = 25.4 / 72.0;
 
+/// A glyph number's letter from its font's own tables, when the PDF does not name it (0.11.15):
+/// CAD programs often embed a TrueType font with no character map in the PDF, the glyphs chosen by
+/// number. The font's own `cmap` read backwards gives each number's letter; else its glyph names;
+/// else the standard TrueType order (glyph 3 is a space, glyph n is the letter n + 29).
+fn font_letters(data: &[u8]) -> HashMap<u32, char> {
+    use skrifa::MetadataProvider;
+    let mut m: HashMap<u32, char> = HashMap::new();
+    let Ok(f) = skrifa::FontRef::new(data) else { return m };
+    for (cp, gid) in f.charmap().mappings() {
+        // A symbol font maps its letters at U+F020 and up.
+        let cp = if (0xF020..=0xF0FF).contains(&cp) { cp - 0xF000 } else { cp };
+        if let Some(c) = char::from_u32(cp).filter(|c| !c.is_control()) {
+            m.entry(gid.to_u32()).and_modify(|x| if (c as u32) < (*x as u32) { *x = c }).or_insert(c);
+        }
+    }
+    let names = f.glyph_names();
+    for g in 0..names.num_glyphs().min(5000) {
+        if m.contains_key(&g) {
+            continue;
+        }
+        if let Some(c) = names.get(skrifa::GlyphId::new(g)).and_then(|n| name_letter(n.as_str())) {
+            m.insert(g, c);
+        }
+    }
+    m
+}
+
+/// A glyph name's letter: one character, a uniXXXX name, or a common name.
+fn name_letter(n: &str) -> Option<char> {
+    let mut cs = n.chars();
+    if let (Some(c), None) = (cs.next(), cs.next()) {
+        return c.is_ascii_graphic().then_some(c);
+    }
+    if let Some(h) = n.strip_prefix("uni").or_else(|| n.strip_prefix('u')).filter(|h| (4..=6).contains(&h.len())) {
+        return u32::from_str_radix(h, 16).ok().and_then(char::from_u32);
+    }
+    let named = [("space", ' '), ("exclam", '!'), ("quotedbl", '"'), ("numbersign", '#'), ("dollar", '$'), ("percent", '%'), ("ampersand", '&'), ("quotesingle", '\''), ("quoteright", '\''), ("parenleft", '('), ("parenright", ')'), ("asterisk", '*'), ("plus", '+'), ("comma", ','), ("hyphen", '-'), ("minus", '-'), ("period", '.'), ("slash", '/'), ("zero", '0'), ("one", '1'), ("two", '2'), ("three", '3'), ("four", '4'), ("five", '5'), ("six", '6'), ("seven", '7'), ("eight", '8'), ("nine", '9'), ("colon", ':'), ("semicolon", ';'), ("less", '<'), ("equal", '='), ("greater", '>'), ("question", '?'), ("at", '@'), ("bracketleft", '['), ("backslash", '\\'), ("bracketright", ']'), ("underscore", '_'), ("braceleft", '{'), ("bar", '|'), ("braceright", '}'), ("degree", '°'), ("plusminus", '±'), ("multiply", '×'), ("mu", 'µ'), ("twosuperior", '²'), ("threesuperior", '³'), ("diameter", 'Ø'), ("Oslash", 'Ø')];
+    named.iter().find(|x| x.0 == n).map(|x| x.1)
+}
+
+/// The standard TrueType glyph order's letters (the first 98 glyphs of a font that keeps it).
+fn standard_order(g: u32) -> Option<char> {
+    match g {
+        3 => Some(' '),
+        4..=97 => char::from_u32(g + 29),
+        _ => None,
+    }
+}
+
 /// A paint as 0xRRGGBB (a pattern as black).
 fn rgb(p: &Paint<'_>) -> u32 {
     match p {
@@ -20,7 +69,7 @@ fn rgb(p: &Paint<'_>) -> u32 {
         _ => 0,
     }
 }
-use hayro::hayro_interpret::font::GlyphRun;
+use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, Paint, InterpreterSettings, SoftMask};
@@ -73,6 +122,8 @@ struct Grab {
     full: bool,
     /// The last run of text, kept until the next shows whether it carries on from it.
     pend: Option<Run>,
+    /// Fonts' letters by glyph number, read once a font (0.11.15).
+    fonts: HashMap<u128, HashMap<u32, char>>,
 }
 
 /// A run of glyphs on one baseline: where it starts and ends (the interpreter's points, y down),
@@ -270,7 +321,23 @@ impl<'a> Device<'a> for Grab {
             match g.as_unicode() {
                 Some(BfString::Char(c)) if !c.is_control() => s.push(c),
                 Some(BfString::String(x)) => s.extend(x.chars().filter(|c| !c.is_control())),
-                _ => {}
+                // Not named by the PDF: from the font's own tables (0.11.15).
+                _ => {
+                    if let Glyph::Outline(og) = &**g {
+                        let gid = og.glyph_id().to_u32();
+                        let c = og.font_data().and_then(|fd| {
+                            let key = fd.cache_key;
+                            if !self.fonts.contains_key(&key) && self.fonts.len() < 200 {
+                                let letters = font_letters(fd.data.as_ref().as_ref());
+                                self.fonts.insert(key, letters);
+                            }
+                            self.fonts.get(&key).and_then(|m| m.get(&gid).copied())
+                        }).or_else(|| standard_order(gid));
+                        if let Some(c) = c {
+                            s.push(c);
+                        }
+                    }
+                }
             }
             prev = Some(o);
         }
@@ -300,7 +367,7 @@ fn grab(pdf: &Pdf, page: usize) -> Result<(Grab, f64, f64), String> {
     let (w, h) = (w as f64, h as f64);
     let cache = InterpreterCache::new();
     let mut ctx = Context::new(pg.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, w, h), &cache, pg.xref(), InterpreterSettings::default());
-    let mut g = Grab { ents: vec![], layers: vec![], styles: vec![], pictures: vec![], h, images: 0, full: false, pend: None };
+    let mut g = Grab { ents: vec![], layers: vec![], styles: vec![], pictures: vec![], h, images: 0, full: false, pend: None, fonts: HashMap::new() };
     interpret_page(pg, &mut ctx, &mut g);
     g.flush();
     Ok((g, w, h))
@@ -643,6 +710,7 @@ pub fn sample_pages(n: usize) -> Vec<u8> {
         let number = format!("DS-PID-{:04}", 2001 + i);
         let content = format!(
             "q 2 w 60 300 m 380 300 l S 420 300 m 760 300 l S Q\n\
+             q 2 w 100 650 m 300 650 l 300 700 l S Q\n\
              q 1 0 0 1 400 300 cm /V Do Q\n\
              q 1 0 0 1 560 300 cm /V Do Q\n\
              q 1 w 417 380 m 417 390.5 427.5 401 438 401 c 448.5 401 459 390.5 459 380 c 459 369.5 448.5 359 438 359 c 427.5 359 417 369.5 417 380 c S Q\n\
@@ -739,6 +807,23 @@ pub(crate) mod tests {
         // A picture of the page, logo and all, at the size asked.
         let (png, w, h) = picture(&b, 3, 1.0).unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']) && w == 1191 && h == 842);
+    }
+
+    #[test]
+    fn letters_not_named_by_the_pdf_are_found() {
+        // The standard TrueType order: glyph 3 a space, glyph n the letter n + 29 ("LEGEND").
+        let s: String = [47, 40, 42, 40, 49, 39, 3, 20].iter().filter_map(|g| standard_order(*g)).collect();
+        assert_eq!(s, "LEGEND 1");
+        assert_eq!(standard_order(0), None);
+        assert_eq!(standard_order(500), None);
+        // Glyph names.
+        for (n, c) in [("A", 'A'), ("hyphen", '-'), ("uni00B0", '°'), ("degree", '°'), ("five", '5'), ("quotedbl", '"')] {
+            assert_eq!(name_letter(n), Some(c), "{n}");
+        }
+        assert_eq!(name_letter("g1234"), None);
+        // A font that cannot be read gives no letters, never a panic.
+        assert!(font_letters(b"not a font").is_empty());
+        assert!(font_letters(&[]).is_empty());
     }
 
     #[test]

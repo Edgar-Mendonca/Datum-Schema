@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.15 — 2026-12-04
+
+A converted PDF comes in as it was drawn: nothing guessed, nothing lost.
+
+**Lines become pipes only on evidence.** A line of a PDF page becomes a live pipe only when there is a reason: one of its ends meets a recognised symbol on the axis of its connection, or a line number is written along it, or it carries on from a line that is already a pipe. Everything else (equipment outlines, actuators, boxes, tables, leader lines) stays on the sheet as drawing, exactly as on the page.
+
+**Make Pipe.** Pick drawing lines and press Make Pipe in the Inspector (choose the kind of line first): they become one live line, pieces meeting end to end joined into one, its ends joined to the symbols and lines they touch. Undo takes it back.
+
+**No text lost.** A PDF whose fonts do not say which letter each glyph is (no text map) is now read from the font itself, so its text comes in instead of nothing.
+
+**Also:**
+- An instrument bubble with its tag in three lines (letters, number, suffix) keeps the suffix in its tag.
+- Pages of one PDF with the same drawing number in their title blocks get the page after it (…/2, …/3), so every sheet is told apart.
+
 ## 0.11.14 — 2026-12-04
 
 An old PDF becomes the drawing itself.
