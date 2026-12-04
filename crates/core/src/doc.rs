@@ -138,6 +138,14 @@ pub enum Op {
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
     PlaceTags { sheet: u32, #[serde(default)] tags: Vec<String> },
+    /// Draw on a sheet's drawing layer (the Drafting layer): a line, polyline, rectangle, circle,
+    /// arc or text from the points given (0.11.16).
+    Draw { sheet: u32, sketch: crate::drafting::Sketch },
+    /// Drawing objects added to a sheet (pasted), with new ids, moved by `d`.
+    AddShapes { sheet: u32, shapes: Vec<crate::drawing::Shape>, #[serde(default)] d: [f64; 2] },
+    /// Drawing objects copied, turned, scaled, mirrored, offset, arrayed, trimmed, extended or
+    /// filleted (the ids in order: Trim and Extend the one to change, Fillet the two to join).
+    EditShapes { sheet: u32, ids: Vec<u32>, edit: crate::drafting::Edit },
     /// Drawing objects on a sheet's drawing layer changed (their shape, layer, look or text), by id.
     SetShapes { sheet: u32, shapes: Vec<crate::drawing::Shape> },
     /// A sheet's drawing layers: renamed, shown, hidden, locked.
@@ -820,6 +828,9 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
                 return Err(format!("No free end is within {} mm of anything to join it to.", crate::fmt_num(tol)));
             }
         }
+        Op::Draw { sheet, sketch } => crate::drafting::draw(p, sheet, &sketch, created)?,
+        Op::AddShapes { sheet, shapes, d } => crate::drafting::add_shapes(p, sheet, shapes, d, created)?,
+        Op::EditShapes { sheet, ids, edit } => crate::drafting::edit(p, sheet, &ids, &edit, created)?,
         Op::MakePipe { sheet, ids, kind } => crate::cleanup::make_pipe(p, sheet, &ids, kind, created)?,
         Op::RemoveStubs { sheet, len } => {
             if crate::cleanup::remove_stubs(p, sheet, len)? == 0 {

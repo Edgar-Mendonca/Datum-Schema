@@ -18,6 +18,7 @@ import { designReport } from "./reports";
 import { applyArrangement, arrangementNames, developPid, makePfd, placeLoop } from "./arrangements";
 import { openLoops } from "./loops";
 import { openCause } from "./cause";
+import { startDraft, cmd as draftCmd, Cmd, NAMES, SNAPS, snaps, setSnap, snapOn, setSnapOn, ortho, setOrtho } from "./drafting";
 
 const GH = "https://github.com/Edgar-Mendonca/Datum-Schema";
 
@@ -60,7 +61,7 @@ export const palette = () => openDialog(() => {
   );
 });
 
-export const TABS: [string, string][] = [["home", "Home"], ["draw", "Draw"], ["symbols", "Symbols"], ["lines", "Lines"], ["instruments", "Instruments"], ["check", "Check"], ["lists", "Lists"], ["sheets", "Sheets"], ["view", "View"], ["help", "Help"]];
+export const TABS: [string, string][] = [["home", "Home"], ["draw", "Draw"], ["drafting", "Drafting"], ["symbols", "Symbols"], ["lines", "Lines"], ["instruments", "Instruments"], ["check", "Check"], ["lists", "Lists"], ["sheets", "Sheets"], ["view", "View"], ["help", "Help"]];
 
 export const TitleBar = (p: { update: string | null }) => {
   return (
@@ -115,6 +116,8 @@ const symMenu = (cats: Cat[]) => (e: MouseEvent) => openMenu(e, (lib()?.symbols 
 const placing = (key: string) => { const t = tool(); return t.k === "place" && t.sym === key; };
 const Sym = (p: { k: string; i: string; l?: string; big?: boolean; tag?: string }) => <B i={p.i} l={p.l ?? lib()?.symbols.find(s => s.key === p.k)?.name ?? p.k} big={p.big} on={placing(p.k)} run={() => C.placeTool(p.k, p.tag)} title={`Place: click the sheet (or drag from the palette)`} />;
 const LineB = (p: { k: Kind; i: string; big?: boolean; l?: string }) => <B i={p.i} l={p.l ?? lib()?.kinds.find(x => x[0] === p.k)?.[1] ?? p.k} big={p.big} on={tool().k === "line" && (tool() as any).kind === p.k} run={() => C.lineTool(p.k)} title="Drag from a port, a line or anywhere on the sheet" />;
+/** A drafting command's button: its words, its own icon, lit while it runs. */
+const DB = (p: { c: Cmd; i: string; t: string; big?: boolean }) => <B i={p.i} l={NAMES[p.c]} big={p.big} on={draftCmd() === p.c} run={() => startDraft(p.c)} title={`${NAMES[p.c]}: ${p.t}`} />;
 const counts = () => { const i = derived()?.issues ?? []; return { e: i.filter(x => x.level === "error").length, w: i.filter(x => x.level === "warning").length, n: i.filter(x => x.level === "note").length }; };
 const presetMenu = (e: MouseEvent) => openMenu(e, PRESETS.map(([l, k, name]) => ({ label: `${l}: ${name}`, run: () => C.placeTool(k, l) })));
 const layer = (l: string, name: string) => <label class="chk"><input type="checkbox" checked={!hidden().includes(l)} onChange={() => C.toggleLayer(l)} />{name}</label>;
@@ -149,6 +152,15 @@ export const Ribbon = () => {
         <G l="Text" h="notes"><B big i="note" l="Note" on={tool().k === "note"} run={() => C.noteTool("note")} /><S><B i="leader" l="Leader Note" run={() => C.noteTool("leader")} /><B i="hold" l="Hold Cloud" run={() => C.noteTool("hold")} /></S></G>
         <G l="Arrange" h="edit"><S><B i="rotate" l="Rotate (R)" run={C.rotate} off={!sel().length} /><B i="flip" l="Mirror (M)" run={C.flip} off={!sel().length} /><B i="dup" l="Duplicate" run={C.duplicate} off={!sel().length} /></S></G>
         <G l="Tags" h="tags"><B big i="renum" l="Renumber" run={C.renumber} title="Number every tag again: per prefix, per sheet, left to right" /></G>
+      </Show>
+      {/* Drafting (0.11.16): plain drawing objects on the sheet's Drafting layer, and the tools to change them. */}
+      <Show when={tab() === "drafting"}>
+        <G l="Draw" h="drafting"><DB big c="line" i="dline" t="Lines one after another: click each point" /><S><DB c="pline" i="dpline" t="One line of many pieces: click each point, Enter to finish" /><DB c="rect" i="drect" t="Two corners, or one and its width,height typed" /><DB c="circle" i="dcircle" t="The centre and a point on it, or its radius typed" /></S><S><DB c="arc" i="darc" t="Where it starts, a point on it, where it ends" /><DB c="text" i="dtext" t="Click where it starts and type it" /></S></G>
+        <G l="Change" h="drafting"><S><DB c="move" i="dmove" t="From a base point to another (or dx,dy typed)" /><DB c="copy" i="dcopy" t="Copies from a base point, as many as you click" /><DB c="rotate" i="drotate" t="Round a point, to a direction or an angle typed" /></S><S><DB c="scale" i="dscale" t="From a base point, by a factor typed" /><DB c="mirror" i="dmirror" t="In a line through two points, keeping the originals or not" /><DB c="offset" i="doffset" t="A copy a distance away, on the side you click" /></S></G>
+        <G l="Array" h="drafting"><S><DB c="array" i="darray" t="Copies in rows and columns" /><DB c="polar" i="dpolar" t="Copies round a centre" /></S></G>
+        <G l="Cut and Join" h="drafting"><S><DB c="trim" i="dtrim" t="Cut a piece back to the lines that cross it" /><DB c="extend" i="dextend" t="Draw a line on to the next line it meets" /><DB c="fillet" i="dfillet" t="Two lines meet at a corner, or a round one of the radius typed" /></S></G>
+        <G l="Snaps" h="drafting"><B big i="snapend" l="Snap (F3)" on={snapOn()} run={() => setSnapOn(!snapOn())} title="Snap to points on the drawing while drafting" /><B big i="ortho" l="Ortho (F8)" on={ortho()} run={() => setOrtho(!ortho())} title="Straight across or up and down only" />
+          <div class="snapchk"><For each={SNAPS}>{([k, l, t]) => <label class="chk" title={t}><input type="checkbox" checked={!!snaps()[k]} onChange={e => setSnap(k, e.currentTarget.checked)} />{l}</label>}</For></div></G>
       </Show>
       <Show when={tab() === "symbols"}>
         <G l="Equipment" h="cat:vessel"><B big i="vessel" l="Vessels" dd={symMenu(["vessel"])} /><B big i="pump" l="Rotating" dd={symMenu(["rotating"])} /><B big i="hx" l="Heat Transfer" dd={symMenu(["heat"])} /></G>

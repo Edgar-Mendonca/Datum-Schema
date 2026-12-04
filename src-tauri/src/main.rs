@@ -60,6 +60,21 @@ fn guard<T>(f: impl FnOnce() -> R<T>) -> R<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("Datum Schema met an internal error and stopped that action; your drawing is as it was. Details are in crash.log; please report it (Help › Report an Issue).".into()))
 }
 
+/// Runs reading or converting an old drawing on a thread of its own with room to spare (256 MB of
+/// stack, reserved and used only as needed): a deeply nested PDF must not run out of stack, which
+/// ends the app at once on Windows (a thread there has 1 to 2 MB). An internal error becomes a
+/// message, as with `guard`.
+fn deep<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    let h = std::thread::Builder::new().name("convert".into()).stack_size(256 << 20).spawn(move || guard(f)).map_err(|e| format!("Could not start converting: {e}"))?;
+    h.join().unwrap_or_else(|_| Err("Datum Schema met an internal error and stopped that action; your drawing is as it was. Details are in crash.log; please report it (Help › Report an Issue).".into()))
+}
+
+/// A quick command for the window that must never end the app: an internal error gives nothing
+/// (and is written to crash.log) instead.
+fn quiet<T: Default>(f: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_default()
+}
+
 /// What the window needs after every change: the project and the document's state.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +97,18 @@ fn dir(app: &AppHandle, data: bool) -> Option<PathBuf> {
     let d = if data { app.path().app_data_dir() } else { app.path().app_config_dir() }.ok()?;
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
+}
+
+/// Notes what a long action is doing (`Some`) until it ends (`None`). Should the app close in the
+/// middle (a crash Windows does not let it report), the note is still there at the next start and
+/// goes into crash.log, so an issue report says what it was doing.
+fn doing(app: &AppHandle, what: Option<&str>) {
+    if let Some(f) = dir(app, true).map(|d| d.join("doing.txt")) {
+        match what {
+            Some(w) => { let _ = std::fs::write(&f, format!("{} Datum Schema {}: {w}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), env!("CARGO_PKG_VERSION"))); }
+            None => { let _ = std::fs::remove_file(&f); }
+        }
+    }
 }
 
 /// A new project gets the user's defaults: units, company and project settings.
@@ -407,7 +434,10 @@ async fn convert_scan(app: AppHandle, path: Option<String>) -> R<Option<(String,
     let Some(path) = path.map(PathBuf::from).or_else(|| pick(&app, "Old P&ID (DXF, DWG, or a PDF drawn by a CAD program)", &["dxf", "dwg", "pdf"])) else { return Ok(None) };
     let text = datum_core::dxfin::source_checked(&std::fs::read(&path).map_err(|e| format!("Could not open {}: {e}", path.display()))?)?;
     let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let scan = guard(|| datum_core::convert::scan(&text))?;
+    doing(&app, Some(&format!("reading {name} ({} KB) to convert", text.len() / 1024)));
+    let scan_r = tauri::async_runtime::spawn_blocking(move || deep(move || datum_core::convert::scan(&text).map(|s| (text, s)))).await.map_err(|e| e.to_string()).and_then(|r| r);
+    doing(&app, None);
+    let (text, scan) = scan_r?;
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((name.clone(), text));
     Ok(Some((name, scan)))
 }
@@ -426,17 +456,20 @@ async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections:
     datum_core::convert::on_progress(Some(Box::new(move |done, of| { let _ = tell.emit("convert-progress", (done, of)); })));
     // Worked out on a copy, off the lock: the window can still draw and ask while it runs.
     let base = st.lock().doc.p.clone();
+    doing(&app, Some(&format!("converting {name}, pages {}, as {look:?}", pages.as_ref().map(|v| v.iter().map(|n| (n + 1).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_else(|| "all".into()))));
     let job = tauri::async_runtime::spawn_blocking(move || {
-        guard(|| {
+        deep(move || {
             let (q, created) = datum_core::doc::Doc::run(&base, Op::ConvertDxf { text, name, map, pages, look })?;
             Ok((base, q, created, datum_core::convert::last_report().unwrap_or_default()))
         })
     })
     .await;
     datum_core::convert::on_progress(None);
-    let (base, q, created, rep) = job.map_err(|e| e.to_string())??;
+    let (base, q, created, rep) = job.map_err(|e| e.to_string()).and_then(|r| r).inspect_err(|_| doing(&app, None))?;
     let mut a = st.lock();
-    a.doc.commit(&base, q)?;
+    let done = a.doc.commit(&base, q);
+    doing(&app, None);
+    done?;
     let mut o = out(&a);
     o.created = created;
     Ok((o, rep))
@@ -454,10 +487,15 @@ async fn underlay_import(app: AppHandle, st: State<'_, St>, sheet: u32) -> R<Opt
     let Some(path) = pick(&app, "Old drawing (DXF, DWG, PDF, or a scan as PNG or JPEG)", &["dxf", "dwg", "pdf", "png", "jpg", "jpeg"]) else { return Ok(None) };
     let text = datum_core::dxfin::source_checked(&std::fs::read(&path).map_err(|e| format!("Could not open {}: {e}", path.display()))?)?;
     let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    // Read off the lock, on a thread with room (a PDF page is drawn as a picture).
+    let s0 = st.lock().doc.p.sheets.iter().find(|s| s.id == sheet).cloned().ok_or("That sheet no longer exists.")?;
+    doing(&app, Some(&format!("putting {name} behind a sheet")));
+    let r = tauri::async_runtime::spawn_blocking(move || deep(move || datum_core::dxfin::underlay(&text, &name, &s0))).await.map_err(|e| e.to_string()).and_then(|r| r);
+    doing(&app, None);
+    let (u, warnings) = r?;
     guard(|| {
         let mut a = st.lock();
         let mut s = a.doc.p.sheets.iter().find(|s| s.id == sheet).cloned().ok_or("That sheet no longer exists.")?;
-        let (u, warnings) = datum_core::dxfin::underlay(&text, &name, &s)?;
         s.underlay = Some(u);
         a.doc.apply(Op::SetSheet { sheet: s })?;
         let mut o = out(&a);
@@ -541,37 +579,62 @@ fn tags_to_place(st: State<St>, sheet: u32) -> Vec<datum_core::convert::Place> {
 /// The old drawing behind a sheet, as SVG in its own millimetres.
 #[tauri::command]
 fn underlay_svg(st: State<St>, sheet: u32) -> String {
-    let a = st.lock();
-    a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.underlay.as_ref()).map(|u| u.svg()).unwrap_or_default()
+    quiet(|| {
+        let a = st.lock();
+        a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.underlay.as_ref()).map(|u| u.svg()).unwrap_or_default()
+    })
 }
 
 /// A sheet's drawing layer for the window: its SVG, the boxes to pick by, its layers (0.11.14).
 #[tauri::command]
 fn sheet_drawing(st: State<St>, sheet: u32) -> datum_core::drawing::View {
-    let a = st.lock();
-    a.doc.p.sheets.iter().find(|s| s.id == sheet).map(|s| datum_core::drawing::view(&s.drawing.0)).unwrap_or_default()
+    quiet(|| {
+        let a = st.lock();
+        a.doc.p.sheets.iter().find(|s| s.id == sheet).map(|s| datum_core::drawing::view(&s.drawing.0)).unwrap_or_default()
+    })
 }
 
 /// Drawing objects by id (for the Inspector and text editing).
 #[tauri::command]
 fn drawing_shapes(st: State<St>, sheet: u32, ids: Vec<u32>) -> Vec<datum_core::drawing::Shape> {
-    let a = st.lock();
-    let set: std::collections::HashSet<u32> = ids.into_iter().take(10_000).collect();
-    a.doc.p.sheets.iter().find(|s| s.id == sheet).map(|s| s.drawing.0.shapes.iter().filter(|x| set.contains(&x.id)).cloned().collect()).unwrap_or_default()
+    quiet(|| {
+        let a = st.lock();
+        let set: std::collections::HashSet<u32> = ids.into_iter().take(10_000).collect();
+        a.doc.p.sheets.iter().find(|s| s.id == sheet).map(|s| s.drawing.0.shapes.iter().filter(|x| set.contains(&x.id)).cloned().collect()).unwrap_or_default()
+    })
 }
 
 /// The drawing object under the pointer (within `tol` mm), if one can be picked.
 #[tauri::command]
 fn pick_shape(st: State<St>, sheet: u32, x: f64, y: f64, tol: f64) -> Option<u32> {
-    let a = st.lock();
-    a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| datum_core::drawing::pick(&s.drawing.0, [x, y], tol.clamp(0.1, 20.0)))
+    quiet(|| {
+        let a = st.lock();
+        a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| datum_core::drawing::pick(&s.drawing.0, [x, y], tol.clamp(0.1, 20.0)))
+    })
+}
+
+/// The point the pointer snaps to on a sheet's drawing objects while drafting (0.11.16).
+#[tauri::command]
+fn draft_snap(st: State<St>, sheet: u32, x: f64, y: f64, tol: f64, from: Option<[f64; 2]>, snaps: Option<datum_core::drafting::Snaps>) -> Option<datum_core::drafting::Snap> {
+    quiet(|| {
+        let a = st.lock();
+        a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| datum_core::drafting::snap(&s.drawing.0, [x, y], tol, from, &snaps.unwrap_or_default()))
+    })
+}
+
+/// What is being drawn, as SVG, while drafting.
+#[tauri::command]
+fn draft_preview(sketch: datum_core::drafting::Sketch) -> String {
+    quiet(|| datum_core::drafting::preview(&sketch))
 }
 
 /// What is left to convert of a sheet's old drawing, as SVG in its own millimetres (0.11.12).
 #[tauri::command]
 fn underlay_rest(st: State<St>, sheet: u32) -> String {
-    let a = st.lock();
-    a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.underlay.as_ref()).map(datum_core::cleanup::rest_svg).unwrap_or_default()
+    quiet(|| {
+        let a = st.lock();
+        a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.underlay.as_ref()).map(datum_core::cleanup::rest_svg).unwrap_or_default()
+    })
 }
 
 #[tauri::command]
@@ -965,15 +1028,27 @@ fn main() {
             // Anything that ever panics is written to crash.log (version, place, message) for an issue report.
             if let Some(log) = dir(app.handle(), true).map(|d| d.join("crash.log")) {
                 let default = std::panic::take_hook();
+                let hook_log = log.clone();
                 std::panic::set_hook(Box::new(move |info| {
+                    let log = &hook_log;
                     use std::io::Write;
-                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
                         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
                         let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
                         let _ = writeln!(f, "{} Datum Schema {} panicked at {at}: {what}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), env!("CARGO_PKG_VERSION"));
                     }
                     default(info);
                 }));
+                // Closed in the middle of a long action last time: say so in crash.log.
+                if let Some(f) = dir(app.handle(), true).map(|d| d.join("doing.txt")) {
+                    if let Ok(w) = std::fs::read_to_string(&f) {
+                        use std::io::Write;
+                        if let Ok(mut l) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                            let _ = writeln!(l, "Datum Schema closed while {}", w.chars().take(400).collect::<String>());
+                        }
+                        let _ = std::fs::remove_file(&f);
+                    }
+                }
             }
             // The user's symbol libraries are drawable from the start (projects may use them).
             if let Ok(d) = lib_dir(app.handle()) {
@@ -999,7 +1074,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())

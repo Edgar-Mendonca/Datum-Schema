@@ -1558,3 +1558,16 @@ button.link { background: none; border: 0; padding: 0; color: var(--blue); curso
 /* Above the drawing and panels (a folded group opens over them), under the File page (10) and windows. */
 .rhold:not(.folded) { position: relative; z-index: 9; }
 .rhold.folded { z-index: 9; }
+
+/* Drafting (0.11.16): the command bar, what is being drawn, the points so far and the snap. */
+.draftbar { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--blue); box-shadow: 0 2px 8px rgba(0, 0, 0, .15); padding: 4px 6px 4px 12px; font-size: 12px; max-width: calc(100% - 40px); z-index: 5; }
+.draftbar .dprompt { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.draftbar .dval { width: 90px; }
+.draftbar .chk { white-space: nowrap; }
+.dsvg .draft .dpre > * { stroke: var(--blue); stroke-width: .35; fill: none; }
+.dsvg .draft .dpre text { fill: var(--blue); stroke: none; }
+.dsvg .draft .drub { stroke: var(--blue); stroke-width: .25; stroke-dasharray: 1 .7; }
+.dsvg .draft .dpt { fill: var(--blue); }
+.dsvg .draft .dsnap > :first-child { fill: none; stroke: #E07A10; stroke-width: .4; }
+.dsvg .draft .dsnap text { fill: #E07A10; font-family: var(--mono); }
+.ribbon .snapchk { display: grid; grid-template-columns: repeat(4, auto); gap: 0 10px; align-content: center; font-size: 11.5px; padding: 0 4px; }

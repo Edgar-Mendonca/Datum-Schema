@@ -11,6 +11,7 @@ import { derived, sel, setSel, act, proj, sheet, opts, tool, setTool, symOf, lib
 import { C } from "./cmds";
 import { focus, setFocus, newComment } from "./review";
 import { helpCard } from "./help";
+import { draftClick, draftMove, draftKey, draftEnter, draftBox, DraftLayer, DraftBar, ds } from "./drafting";
 
 export const [zoom, setZoom] = createSignal(2);
 export const [pan, setPan] = createSignal<Pt>([20, 20]);
@@ -142,7 +143,7 @@ type Drag =
   // A line being drawn: pressed and dragged, or clicked at its start and following the mouse
   // (`sticky`) until the click at its end.
   | { k: "wire"; from: End; a: Pt; b: Pt; kind: Kind; sticky?: boolean }
-  | { k: "box"; a: Pt; b: Pt; add: boolean; to?: "symbol" }
+  | { k: "box"; a: Pt; b: Pt; add: boolean; to?: "symbol" | "draft" }
   | { k: "pan"; cx: number; cy: number; p0: Pt }
   | { k: "bend"; id: number; a: Pt; b: Pt; seg: number }
   | { k: "end"; id: number; which: "a" | "b"; b: Pt };
@@ -207,6 +208,8 @@ export const Canvas = () => {
     if (d0?.k === "wire" && d0.sticky) { finishWire(d0, p); return; }
     const t = tool();
     const add = e.shiftKey || e.ctrlKey || e.metaKey;
+    // Drafting (0.11.16): picking objects for a change (a click or a box), else the command's next step.
+    if (t.k === "draft") { if (ds().pick) setDrag({ k: "box", a: p, b: p, add: true, to: "draft" }); else draftClick(p, tol() * 1.5); return; }
     if (t.k === "place") { placeAt(t.sym, p, t.tag, t.obj); if (!e.shiftKey || t.obj) setTool({ k: "select" }); return; }
     // Box to Symbol (0.11.12): a box drawn round what the old drawing shows.
     if (t.k === "boxsym") { setDrag({ k: "box", a: p, b: p, add: false, to: "symbol" }); return; }
@@ -265,7 +268,7 @@ export const Canvas = () => {
   };
 
   const move = (e: MouseEvent) => {
-    if (svgEl) { const r = svgEl.getBoundingClientRect(); if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) setMouse(toSheet(e.clientX, e.clientY)); }
+    if (svgEl) { const r = svgEl.getBoundingClientRect(); if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) { const m = toSheet(e.clientX, e.clientY); setMouse(m); if (tool().k === "draft") draftMove(m, tol() * 2); } }
     const d = drag(); if (!d) return;
     const p = svgEl ? toSheet(e.clientX, e.clientY) : [0, 0] as Pt;
     if (d.k === "pan") setPan([d.p0[0] + e.clientX - d.cx, d.p0[1] + e.clientY - d.cy]);
@@ -305,6 +308,11 @@ export const Canvas = () => {
       act({ SetLine: { line: { ...l, [d.which]: endAt(p) } } });
     } else if (d.k === "box") {
       const [x0, x1] = [Math.min(d.a[0], d.b[0]), Math.max(d.a[0], d.b[0])], [y0, y1] = [Math.min(d.a[1], d.b[1]), Math.max(d.a[1], d.b[1])];
+      if (d.to === "draft") {
+        if (x1 - x0 < 1 && y1 - y0 < 1) { draftClick(d.a, tol() * 1.5); return; }
+        draftBox((drawingNow()?.boxes ?? []).filter(b => b[1][0] >= x0 && b[1][2] <= x1 && b[1][1] >= y0 && b[1][3] <= y1).map(b => b[0]));
+        return;
+      }
       if (d.to === "symbol") { setTool({ k: "select" }); if (x1 - x0 >= 1 && y1 - y0 >= 1) import("./cleanup").then(m => m.openBoxToSymbol([x0, y0, x1, y1])); return; }
       const inside = (b: number[]) => b[0] >= x0 && b[2] <= x1 && b[1] >= y0 && b[3] <= y1;
       // A click on nothing near a drawing object: the engine finds the one within reach.
@@ -347,11 +355,12 @@ export const Canvas = () => {
 
   const keys = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+    if (draftKey(e)) return;
     const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (k === " ") { setSpace(true); return; }
     if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); C.del(); }
     else if (ctrl && k === "c") { e.preventDefault(); C.copy(); }
-    else if (ctrl && k === "x") { e.preventDefault(); C.copy(); C.del(); }
+    else if (ctrl && k === "x") { e.preventDefault(); C.copy().then(() => { C.del(); }); }
     else if (ctrl && k === "v") { e.preventDefault(); C.paste(); }
     else if (ctrl && k === "d") { e.preventDefault(); C.duplicate(); }
     else if (ctrl && k === "a") { e.preventDefault(); setSel([...items().map(i => i.id), ...lines().map(l => l.id), ...notes().map(x => x.id)]); }
@@ -405,6 +414,8 @@ export const Canvas = () => {
   const ctx = (e: MouseEvent) => {
     e.preventDefault();
     if (drag()?.k === "wire") { setDrag(null); return; }
+    // Drafting: a right click is Enter.
+    if (tool().k === "draft") { draftEnter(); return; }
     const p = toSheet(e.clientX, e.clientY);
     const it = itemAt(p), ln = it ? null : lineAt(p, lines(), tol());
     if (it && !selSet().has(it.id)) setSel([it.id]);
@@ -521,12 +532,14 @@ export const Canvas = () => {
             if (x.k === "bend" || x.k === "end") return <circle cx={x.b[0]} cy={x.b[1]} r={1} class="bendpt" />;
             return null;
           }}</Show>
+          <Show when={tool().k === "draft"}><DraftLayer zoom={zoom()} /></Show>
           <Show when={tool().k === "place" && mouse()}>{m => { const t = tool() as { k: "place"; sym: string }; return <g transform={`translate(${snap(m()[0])} ${snap(m()[1])})`} class="ghost"><use href={`#s-${t.sym}`} /></g>; }}</Show>
         </g>}</Show>
       </svg>
       <div class="zoomctl"><Show when={backStack().length}><button class="zback" title="Back to where you were before the last jump (Alt+←)" onClick={goBack}>← Back</button></Show><button title="Zoom out" onClick={() => zoomBy(1 / 1.25)}>−</button><span>{Math.round(zoom() / 3.78 * 100)}%</span><button title="Zoom in" onClick={() => zoomBy(1.25)}>+</button><button title="Fit the drawing in the window (F)" onClick={fit}>Fit</button><button title="The whole sheet (Shift+F)" onClick={fitSheet}>Sheet</button></div>
       <Show when={mouse()}>{m => <div class="coords">{v() && sheet() ? zoneOf(m()) : ""} · {Math.round(m()[0])}, {Math.round(m()[1])} mm</div>}</Show>
-      <Show when={tool().k !== "select"}><div class="toolbadge" onClick={() => setTool({ k: "select" })}>{toolText()} · Esc to stop</div></Show>
+      <DraftBar />
+      <Show when={tool().k !== "select" && tool().k !== "draft"}><div class="toolbadge" onClick={() => setTool({ k: "select" })}>{toolText()} · Esc to stop</div></Show>
     </div>
   );
 };
