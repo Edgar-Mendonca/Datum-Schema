@@ -366,45 +366,52 @@ fn encode_png(px: &hayro::vello_cpu::Pixmap) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A box of a page's picture (a PNG data URL of the whole page, `page` its size in points) cut out
-/// as a PNG data URL of its own (0.11.14: a logo or stamp for the drawing layer). `b`: (x0, y0, x1,
-/// y1) in points, y up.
-pub fn crop_picture(url: &str, page: [f64; 2], b: [f64; 4]) -> Option<String> {
+/// Boxes of a page's picture (a PNG data URL of the whole page, `page` its size in points) cut out
+/// as PNG data URLs of their own (0.11.14: logos and stamps for the drawing layer), the picture
+/// read once. `boxes`: (x0, y0, x1, y1) in points, y up; a box that cannot be cut is `None`.
+pub fn crop_pictures(url: &str, page: [f64; 2], boxes: &[[f64; 4]]) -> Vec<Option<String>> {
     use base64::Engine;
-    let data = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/png;base64,")?).ok()?;
+    let none = || vec![None; boxes.len()];
+    if boxes.is_empty() || page[0] <= 0.0 || page[1] <= 0.0 {
+        return none();
+    }
+    let Some(data) = url.strip_prefix("data:image/png;base64,").and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()) else { return none() };
     let mut dec = png::Decoder::new(std::io::Cursor::new(data));
     dec.set_transformations(png::Transformations::EXPAND);
-    let mut r = dec.read_info().ok()?;
-    let mut buf = vec![0; r.output_buffer_size()?];
-    let info = r.next_frame(&mut buf).ok()?;
+    let Ok(mut r) = dec.read_info() else { return none() };
+    let Some(size) = r.output_buffer_size() else { return none() };
+    let mut buf = vec![0; size];
+    let Ok(info) = r.next_frame(&mut buf) else { return none() };
+    let ch = match info.color_type { png::ColorType::Grayscale => 1, png::ColorType::GrayscaleAlpha => 2, png::ColorType::Rgb => 3, png::ColorType::Rgba => 4, _ => return none() };
+    if info.bit_depth != png::BitDepth::Eight {
+        return none();
+    }
     let (w, h) = (info.width as f64, info.height as f64);
-    let ch = match info.color_type { png::ColorType::Grayscale => 1, png::ColorType::GrayscaleAlpha => 2, png::ColorType::Rgb => 3, png::ColorType::Rgba => 4, _ => return None };
-    if info.bit_depth != png::BitDepth::Eight || page[0] <= 0.0 || page[1] <= 0.0 {
-        return None;
-    }
     let (sx, sy) = (w / page[0], h / page[1]);
-    // y up in points; rows down in the picture.
-    let x0 = (b[0] * sx).floor().clamp(0.0, w) as usize;
-    let x1 = (b[2] * sx).ceil().clamp(0.0, w) as usize;
-    let y0 = ((page[1] - b[3]) * sy).floor().clamp(0.0, h) as usize;
-    let y1 = ((page[1] - b[1]) * sy).ceil().clamp(0.0, h) as usize;
-    if x1 <= x0 + 1 || y1 <= y0 + 1 || (x1 - x0) * (y1 - y0) > 40_000_000 {
-        return None;
-    }
     let stride = info.line_size;
-    let mut px = Vec::with_capacity((x1 - x0) * (y1 - y0) * ch);
-    for row in y0..y1 {
-        px.extend_from_slice(&buf[row * stride + x0 * ch..row * stride + x1 * ch]);
-    }
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, (x1 - x0) as u32, (y1 - y0) as u32);
-    enc.set_color(info.color_type);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.set_deflate_compression(png::DeflateCompression::Level(3));
-    let mut wr = enc.write_header().ok()?;
-    wr.write_image_data(&px).ok()?;
-    wr.finish().ok()?;
-    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    boxes.iter().map(|b| {
+        // y up in points; rows down in the picture.
+        let x0 = (b[0] * sx).floor().clamp(0.0, w) as usize;
+        let x1 = (b[2] * sx).ceil().clamp(0.0, w) as usize;
+        let y0 = ((page[1] - b[3]) * sy).floor().clamp(0.0, h) as usize;
+        let y1 = ((page[1] - b[1]) * sy).ceil().clamp(0.0, h) as usize;
+        if x1 <= x0 + 1 || y1 <= y0 + 1 || (x1 - x0) * (y1 - y0) > 40_000_000 {
+            return None;
+        }
+        let mut px = Vec::with_capacity((x1 - x0) * (y1 - y0) * ch);
+        for row in y0..y1 {
+            px.extend_from_slice(buf.get(row * stride + x0 * ch..row * stride + x1 * ch)?);
+        }
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, (x1 - x0) as u32, (y1 - y0) as u32);
+        enc.set_color(info.color_type);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_deflate_compression(png::DeflateCompression::Level(3));
+        let mut wr = enc.write_header().ok()?;
+        wr.write_image_data(&px).ok()?;
+        wr.finish().ok()?;
+        Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    }).collect()
 }
 
 /// A page as a data URL picture (for the page chooser, or behind a sheet).

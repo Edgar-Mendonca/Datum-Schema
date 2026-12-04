@@ -895,8 +895,8 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             add(p, e, l, st.clone(), false, &mut shapes);
         }
         // Its pictures (logos, stamps), cut from the page's picture.
-        for b in &d.pictures {
-            if let Some(src) = crate::pdfin::crop_picture(&picture, page_pt, *b) {
+        for (b, src) in d.pictures.iter().zip(crate::pdfin::crop_pictures(&picture, page_pt, &d.pictures)) {
+            if let Some(src) = src {
                 let (a, z) = (to([b[0], b[3]]), to([b[2], b[1]]));
                 shapes.push(Shape { id: p.id(), layer: pics_l, g: Geom::Image { x: a[0].min(z[0]), y: a[1].min(z[1]), w: (z[0] - a[0]).abs(), h: (z[1] - a[1]).abs(), src: src.trim_start_matches(crate::model::IMAGE).to_string() }, s: Default::default() });
             }
