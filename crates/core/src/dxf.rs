@@ -184,6 +184,19 @@ pub fn write(p: &Project, s: &Sheet) -> String {
     for pr in s.underlay.iter().filter(|u| u.show && u.print).flat_map(|u| u.prims()) {
         w.prim(&pr, "BACKGROUND", true, false);
     }
+    // The drawing layer (0.11.14), each of its layers shown as DRAWING-<name> (pictures are not in R12).
+    let dr = &s.drawing.0;
+    for x in dr.shapes.iter().filter(|x| dr.layers.get(x.layer as usize).is_none_or(|l| l.show)) {
+        let layer = format!("DRAWING-{}", dr.layers.get(x.layer as usize).map_or("LINES".to_string(), |l| l.name.to_uppercase().replace(' ', "-")));
+        let pr = match &x.g {
+            crate::drawing::Geom::Line { p, closed } => Prim::Poly { pts: p.clone(), closed: *closed, fill: x.s.fill.is_some() && x.s.w == 0.0, dash: !x.s.dash.is_empty(), w: x.s.w as f64 },
+            crate::drawing::Geom::Circle { c, r } => Prim::Circle { c: *c, r: *r, fill: x.s.fill.is_some(), w: x.s.w as f64 },
+            crate::drawing::Geom::Arc { c, r, a0, a1 } => Prim::Arc { c: *c, r: *r, a0: *a0, a1: *a1, w: x.s.w as f64 },
+            crate::drawing::Geom::Text { p, h, s: t, .. } => Prim::Text { p: [p[0], p[1] - 0.35 * h], h: *h, s: t.clone(), anchor: 0, bold: false },
+            crate::drawing::Geom::Image { .. } => continue,
+        };
+        w.prim(&pr, &layer, true, !x.s.dash.is_empty());
+    }
     for pr in &v.hazop {
         w.prim(pr, "HAZOP", true, false);
     }

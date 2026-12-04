@@ -90,6 +90,7 @@ pub fn rest_svg(u: &Underlay) -> String {
 enum Src {
     Rest(usize),
     Line(u32),
+    Shape(u32),
 }
 
 /// Every stroke of a sheet: what is left of its old drawing, and its lines.
@@ -110,6 +111,19 @@ fn strokes(p: &Project, sheet: u32) -> Vec<(Src, Pt, Pt)> {
         let path: Vec<Pt> = std::iter::once(end_pt(p, &l.a)).chain(l.pts.iter().copied()).chain(std::iter::once(end_pt(p, &l.b))).collect();
         for w in path.windows(2) {
             v.push((Src::Line(l.id), w[0], w[1]));
+        }
+    }
+    // The drawing layer's lines (0.11.14).
+    if let Some(s) = p.sheet(sheet) {
+        for x in s.drawing.0.shapes.iter().filter(|x| s.drawing.0.free(x)) {
+            if let crate::drawing::Geom::Line { p: q, closed } = &x.g {
+                for w in q.windows(2) {
+                    v.push((Src::Shape(x.id), w[0], w[1]));
+                }
+                if *closed && q.len() > 2 {
+                    v.push((Src::Shape(x.id), q[q.len() - 1], q[0]));
+                }
+            }
         }
     }
     v
@@ -150,7 +164,11 @@ fn place(p: &mut Project, sheet: u32, sym: &str, c: Pt, half: Pt, rot: u8, flip:
         let keep: Vec<(Vec<Pt>, bool)> = rest_local(u).into_iter().filter(|(pts, _)| !pts.iter().all(|q| inside(on_sheet(u, *q)))).collect();
         set_rest(u, &keep);
     }
-    let gone: Vec<u32> = p.lines.iter().filter(|l| l.sheet == sheet && inside(end_pt(p, &l.a)) && inside(end_pt(p, &l.b)) && l.pts.iter().all(|q| inside(*q))).map(|l| l.id).collect();
+    let mut gone: Vec<u32> = p.lines.iter().filter(|l| l.sheet == sheet && inside(end_pt(p, &l.a)) && inside(end_pt(p, &l.b)) && l.pts.iter().all(|q| inside(*q))).map(|l| l.id).collect();
+    // The drawing objects wholly in the box (its lines and text on the drawing layer, 0.11.14).
+    if let Some(s) = p.sheet(sheet) {
+        gone.extend(s.drawing.0.shapes.iter().filter(|x| s.drawing.0.free(x) && { let bb = crate::drawing::bbox(x); inside([bb[0], bb[1]]) && inside([bb[2], bb[3]]) }).map(|x| x.id));
+    }
     if !gone.is_empty() {
         exec_op(p, Op::Delete { ids: gone, keep: false }, &mut vec![])?;
     }
@@ -210,7 +228,7 @@ pub fn box_to_symbol(p: &mut Project, sheet: u32, b: [f64; 4], sym: &str, all: b
     let all_here = strokes(p, sheet);
     let mut by_src: HashMap<(u8, u32), Vec<(Pt, Pt)>> = HashMap::new();
     for (src, a, z) in &all_here {
-        let key = match src { Src::Rest(k) => (0, *k as u32), Src::Line(id) => (1, *id) };
+        let key = match src { Src::Rest(k) => (0, *k as u32), Src::Line(id) => (1, *id), Src::Shape(id) => (2, *id) };
         by_src.entry(key).or_default().push((*a, *z));
     }
     let tpl: Vec<(Pt, Pt)> = by_src.values().filter(|v| v.iter().all(|(a, z)| inb(*a) && inb(*z))).flatten().map(|(a, z)| ([a[0] - c0[0], a[1] - c0[1]], [z[0] - c0[0], z[1] - c0[1]])).filter(|(a, z)| dist(*a, *z) > 0.2).collect();

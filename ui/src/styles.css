@@ -909,6 +909,23 @@ tr.behind td { background: var(--err-bg); }
 .ctbl tr.accepted td { color: var(--muted); }
 .ctbl tr.accepted td.lvl { color: var(--ok, #2e7d32); }
 .cvtbl select { max-width: 320px; }
+/* The drawing layer (0.11.14): black and white follow the theme; thin lines can be clicked. */
+:root { --dw-ink: #111; --dw-paper: #fff; }
+:root[data-theme="dark"] { --dw-ink: #E6EDF5; --dw-paper: #101823; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --dw-ink: #E6EDF5; --dw-paper: #101823; } }
+.dsvg .dw { color: var(--dw-ink); }
+.dsvg .dw .pw { fill: var(--dw-paper); }
+.dsvg .dw text { font-family: var(--sans, sans-serif); white-space: pre; }
+.dsvg .dw polyline, .dsvg .dw polygon, .dsvg .dw path, .dsvg .dw circle { pointer-events: visiblePainted; stroke-linecap: round; stroke-linejoin: round; }
+.dsvg .dw .locked { pointer-events: none; opacity: .75; }
+.dsvg .dw .sel { stroke: var(--blue) !important; outline: none; }
+.dsvg .dw text.sel { fill: var(--blue) !important; }
+.dsvg .dw image.sel { outline: 0.5px solid var(--blue); }
+.dlayers { width: 100%; border-collapse: collapse; margin: 4px 0 8px; }
+.dlayers td { padding: 2px 4px; border-bottom: 1px solid var(--line2); }
+.dlayers label { display: inline-flex; gap: 3px; align-items: center; cursor: pointer; }
+.cvlook { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 4px 0 10px; }
+.cvlook label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 /* Clean-up tools (0.11.12): what is left of an old drawing, the symbol chooser, how much is done. */
 .dsvg .rest { fill: none; stroke: #E8770E; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .bsq { width: 100%; margin: 4px 0 6px; }

@@ -36,6 +36,22 @@ export const allLibs = (): LibEntry[] => {
 /** Old drawings behind sheets, as SVG, by fingerprint: fetched once each. */
 export const [bgs, setBgs] = createSignal<Record<string, string>>({});
 const bgWant = new Set<string>();
+/** A sheet's drawing layer (0.11.14), as the engine draws it, by fingerprint: fetched once each. */
+export interface DrawLayer { name: string; show: boolean; lock: boolean }
+export interface DrawingView { svg: string; boxes: [number, [number, number, number, number]][]; layers: DrawLayer[]; counts: number[] }
+export const [drawings, setDrawings] = createSignal<Record<string, DrawingView>>({});
+const drawWant = new Set<string>();
+export const loadDrawing = async (sheet: number, rev: string) => {
+  if (!rev || drawWant.has(rev)) return;
+  drawWant.add(rev);
+  try { const v = await invoke<DrawingView>("sheet_drawing", { sheet }); setDrawings({ ...drawings(), [rev]: v }); } catch { drawWant.delete(rev); }
+};
+/** The open sheet's drawing, if it has one and it is fetched. */
+export const drawingNow = () => { const s = sheet(); return s?.drawing_rev ? drawings()[s.drawing_rev] : undefined; };
+/** Is this id a drawing object of the open sheet? */
+const shapeIds = createMemo(() => new Set((drawingNow()?.boxes ?? []).map(b => b[0])));
+export const isShape = (id: number) => shapeIds().has(id);
+
 /** What is left to convert of a sheet's old drawing (0.11.12): shown in orange on request. */
 export const [showRest, setShowRest] = createSignal(false);
 export const [rests, setRests] = createSignal<Record<string, string>>({});

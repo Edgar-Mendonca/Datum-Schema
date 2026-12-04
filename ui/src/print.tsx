@@ -7,7 +7,7 @@ import { printMode } from "./store";
 import { For, Show, JSX, createSignal, createMemo, createResource, onMount, onCleanup } from "solid-js";
 import { Portal } from "solid-js/web";
 import { SheetView, Prim, List, Datasheet, LoopInfo, LoopView, CauseMatrix } from "./api";
-import { call, proj, lib, sheet, setBackstage, symOf, bgs, loadBg } from "./store";
+import { call, proj, lib, sheet, setBackstage, symOf, bgs, loadBg, drawings, loadDrawing } from "./store";
 import { Help } from "./help";
 import { Check, Pick } from "./ui";
 import { DatasheetTable, RevBlock, revLine } from "./datasheet";
@@ -45,6 +45,8 @@ export const svgString = (v: SheetView, opts: { width?: number; height?: number 
   body.push(`<rect width="${n(v.w)}" height="${n(v.h)}" fill="#fff" stroke="none"/>`);
   const u = v.underlay;
   if (u?.print) body.push(`<g transform="translate(${n(u.x)} ${n(u.y)}) scale(${u.k})" stroke="#8a8a8a" stroke-width="${n(0.18 / u.k)}" opacity="0.7">${(bgs()[u.rev] ?? "").replace(/class="sf"/g, 'fill="#8a8a8a"').replace(/class="st"/g, 'fill="#8a8a8a" stroke="none" dominant-baseline="central"')}</g>`);
+  // The drawing layer (0.11.14), black on white.
+  if (v.drawing_rev) body.push(`<g color="#000" font-family="sans-serif">${(drawings()[v.drawing_rev]?.svg ?? "").replace(/ data-sid="\d+"/g, "").replace(/ class="pw"/g, "")}</g>`);
   body.push(`<g>${v.frame.map(p => prim(p)).join("")}</g>`);
   const lg = proj()?.settings.ds_layout.logo;
   if (v.logo && lg) body.push(`<image href="${esc(lg)}" x="${n(v.logo[0])}" y="${n(v.logo[1])}" width="${n(v.logo[2])}" height="${n(v.logo[3])}" preserveAspectRatio="xMidYMid meet"/>`);
@@ -83,6 +85,7 @@ export const primsSvg = (ps: Prim[], w: number, h: number, opts: { width?: numbe
 const viewsForPrint = async () => {
   const vs = await call<SheetView[]>("views");
   await Promise.all((vs ?? []).filter(v => v.underlay?.print).map(v => loadBg(v.id, v.underlay!.rev)));
+  await Promise.all((vs ?? []).filter(v => v.drawing_rev).map(v => loadDrawing(v.id, v.drawing_rev!)));
   return vs;
 };
 

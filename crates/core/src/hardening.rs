@@ -229,7 +229,7 @@ fn damaged_pdf_sets_never_panic() {
         let text = crate::dxfin::source(&b);
         let pages = crate::convert::scan(&text).map(|s| s.pages.iter().map(|p| p.n).collect::<Vec<_>>()).unwrap_or_else(|_| vec![0, 1, 2]);
         let mut d = crate::doc::Doc::new(Project::new());
-        if d.apply(crate::doc::Op::ConvertDxf { text: text.clone(), name: HOSTILE[i % HOSTILE.len()].into(), map: Default::default(), pages: Some(pages) }).is_ok() {
+        if d.apply(crate::doc::Op::ConvertDxf { text: text.clone(), name: HOSTILE[i % HOSTILE.len()].into(), map: Default::default(), pages: Some(pages), look: Default::default() }).is_ok() {
             assert!(d.p.clone().normalize().is_empty());
             exercise(&d.p);
         }

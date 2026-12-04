@@ -417,8 +417,9 @@ async fn convert_scan(app: AppHandle, path: Option<String>) -> R<Option<(String,
 /// it is ("convert-progress": pages done, pages); Cancel (convert_cancel) stops it between pages,
 /// with nothing converted. The drawing is converted once, as one undoable step.
 #[tauri::command]
-async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections::BTreeMap<String, String>, pages: Option<Vec<usize>>) -> R<(Out, datum_core::convert::Report)> {
+async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections::BTreeMap<String, String>, pages: Option<Vec<usize>>, look: Option<datum_core::convert::Look>) -> R<(Out, datum_core::convert::Report)> {
     use tauri::Emitter;
+    let look = look.unwrap_or_default();
     let (name, text) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("Read a drawing first.")?;
     datum_core::convert::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     let tell = app.clone();
@@ -427,7 +428,7 @@ async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections:
     let base = st.lock().doc.p.clone();
     let job = tauri::async_runtime::spawn_blocking(move || {
         guard(|| {
-            let (q, created) = datum_core::doc::Doc::run(&base, Op::ConvertDxf { text, name, map, pages })?;
+            let (q, created) = datum_core::doc::Doc::run(&base, Op::ConvertDxf { text, name, map, pages, look })?;
             Ok((base, q, created, datum_core::convert::last_report().unwrap_or_default()))
         })
     })
@@ -542,6 +543,28 @@ fn tags_to_place(st: State<St>, sheet: u32) -> Vec<datum_core::convert::Place> {
 fn underlay_svg(st: State<St>, sheet: u32) -> String {
     let a = st.lock();
     a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.underlay.as_ref()).map(|u| u.svg()).unwrap_or_default()
+}
+
+/// A sheet's drawing layer for the window: its SVG, the boxes to pick by, its layers (0.11.14).
+#[tauri::command]
+fn sheet_drawing(st: State<St>, sheet: u32) -> datum_core::drawing::View {
+    let a = st.lock();
+    a.doc.p.sheets.iter().find(|s| s.id == sheet).map(|s| datum_core::drawing::view(&s.drawing.0)).unwrap_or_default()
+}
+
+/// Drawing objects by id (for the Inspector and text editing).
+#[tauri::command]
+fn drawing_shapes(st: State<St>, sheet: u32, ids: Vec<u32>) -> Vec<datum_core::drawing::Shape> {
+    let a = st.lock();
+    let set: std::collections::HashSet<u32> = ids.into_iter().take(10_000).collect();
+    a.doc.p.sheets.iter().find(|s| s.id == sheet).map(|s| s.drawing.0.shapes.iter().filter(|x| set.contains(&x.id)).cloned().collect()).unwrap_or_default()
+}
+
+/// The drawing object under the pointer (within `tol` mm), if one can be picked.
+#[tauri::command]
+fn pick_shape(st: State<St>, sheet: u32, x: f64, y: f64, tol: f64) -> Option<u32> {
+    let a = st.lock();
+    a.doc.p.sheets.iter().find(|s| s.id == sheet).and_then(|s| datum_core::drawing::pick(&s.drawing.0, [x, y], tol.clamp(0.1, 20.0)))
 }
 
 /// What is left to convert of a sheet's old drawing, as SVG in its own millimetres (0.11.12).
@@ -976,7 +999,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())

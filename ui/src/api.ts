@@ -16,7 +16,7 @@ export interface Title { company: string; project: string; client: string; unit:
 export interface TbCell { x: number; y: number; w: number; h: number; label: string; field: string; size: number; bold: boolean }
 export interface TitleBlock { on: boolean; name: string; w: number; h: number; cells: TbCell[] }
 export interface Rev { rev: string; date: string; desc: string; by: string; checked: string; approved: string }
-export interface Sheet { id: number; number: string; title: string; size: string; rev: string; date: string; scale: string; revs: Rev[]; legend: boolean; underlay: Underlay | null; pfd: boolean; snaps: Snap[]; clouds: string; status: string; own_frame?: boolean }
+export interface Sheet { id: number; number: string; title: string; size: string; rev: string; date: string; scale: string; revs: Rev[]; legend: boolean; underlay: Underlay | null; pfd: boolean; snaps: Snap[]; clouds: string; status: string; own_frame?: boolean; drawing_rev?: string }
 /** A sheet as issued at a revision (its contents stay in the engine). */
 export interface Snap { rev: string; date: string }
 export interface SheetChange { kind: "added" | "removed" | "changed"; what: string; ids: number[]; bbox: [number, number, number, number] }
@@ -80,7 +80,7 @@ export interface ItemView { id: number; obj: number; sym: string; cat: Cat; x: n
 export interface LineView { id: number; obj: number; kind: Kind; path: Pt[]; segs: Pt[][]; marks: Prim[]; number: string; badge: number | null; run: number | null; layer: string }
 export interface NoteView { id: number; kind: NoteKind; prims: Prim[]; bbox: [number, number, number, number] }
 export interface LegendRow { sym: string | null; kind: Kind | null; x: number; y: number; name: string; code: string }
-export interface SheetView { id: number; number: string; title: string; w: number; h: number; legend: boolean; frame: Prim[]; items: ItemView[]; lines: LineView[]; notes: NoteView[]; legend_rows: LegendRow[]; underlay: Underlay | null; clouds: Prim[]; hazop: Prim[]; logo: [number, number, number, number] | null; pins: Pin[] }
+export interface SheetView { drawing_rev?: string; id: number; number: string; title: string; w: number; h: number; legend: boolean; frame: Prim[]; items: ItemView[]; lines: LineView[]; notes: NoteView[]; legend_rows: LegendRow[]; underlay: Underlay | null; clouds: Prim[]; hazop: Prim[]; logo: [number, number, number, number] | null; pins: Pin[] }
 export interface Issue { rule: number; level: "error" | "warning" | "note" | "accepted"; msg: string; ids: number[]; sheet: number; at: Pt }
 export interface Hyd { id: number; v: number; re: number; f: number; dp100: number; dp: number; length: number; service: string; service_name: string; vmin: number; vmax: number; dpmax: number; status: number; reason: string }
 export interface Derived { view: SheetView | null; issues: Issue[]; hyd: (Hyd | null)[]; runs: number[][]; numbers: Record<string, string>; attrs: Record<string, Field[]> }

@@ -81,6 +81,9 @@ pub struct LegendRow {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct SheetView {
+    /// Its drawing layer's fingerprint (0.11.14; the window fetches it by `sheet_drawing`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub drawing_rev: String,
     pub id: u32,
     pub number: String,
     pub title: String,
@@ -326,9 +329,10 @@ fn text(p: [f64; 2], h: f64, s: impl Into<String>, anchor: u8, bold: bool) -> Pr
 }
 
 /// The view of one sheet. `hyd` holds each run's hydraulics (from `hydraulics::all`).
-/// Does the old drawing behind the sheet stand in for its frame now (shown, and printed with it)?
+/// Does the old drawing stand in for the sheet's frame now: behind it (shown, and printed with it),
+/// or on its drawing layer (0.11.14)?
 pub fn own_frame(s: &Sheet) -> bool {
-    s.own_frame && s.underlay.as_ref().is_some_and(|u| u.show && u.print)
+    s.own_frame && (s.underlay.as_ref().is_some_and(|u| u.show && u.print) || !s.drawing.is_empty())
 }
 
 pub fn sheet(p: &Project, s: &Sheet, net: &Net, hyd: &[Option<Hyd>]) -> SheetView {
@@ -484,7 +488,7 @@ pub fn sheet(p: &Project, s: &Sheet, net: &Net, hyd: &[Option<Hyd>]) -> SheetVie
         })
         .collect();
     let notes = p.notes.iter().filter(|n| n.sheet == s.id).map(note_view).collect();
-    SheetView { id: s.id, number: s.number.clone(), title: s.title.clone(), w, h, legend: s.legend, frame: { let mut f = if own_frame(s) { vec![] } else { frame::frame(p, s) }; f.extend(crate::pfd::table(p, s)); f }, items, lines, notes, legend_rows: if s.legend { legend(p, s) } else { vec![] }, underlay: s.underlay.clone().filter(|u| u.show), clouds: crate::revs::clouds(p, s), hazop: { let mut h = crate::hazop::prims(p, s.id); h.extend(crate::testpack::prims(p, s.id)); h }, logo: if own_frame(s) { None } else { frame::logo(p, s) }, pins: crate::review::pins(p, s.id) }
+    SheetView { drawing_rev: s.drawing_rev.clone(), id: s.id, number: s.number.clone(), title: s.title.clone(), w, h, legend: s.legend, frame: { let mut f = if own_frame(s) { vec![] } else { frame::frame(p, s) }; f.extend(crate::pfd::table(p, s)); f }, items, lines, notes, legend_rows: if s.legend { legend(p, s) } else { vec![] }, underlay: s.underlay.clone().filter(|u| u.show), clouds: crate::revs::clouds(p, s), hazop: { let mut h = crate::hazop::prims(p, s.id); h.extend(crate::testpack::prims(p, s.id)); h }, logo: if own_frame(s) { None } else { frame::logo(p, s) }, pins: crate::review::pins(p, s.id) }
 }
 
 /// Text lines of a note, and their box.
