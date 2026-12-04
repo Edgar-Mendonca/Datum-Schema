@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.16 — 2026-12-04
+
+Drafting on the sheet, and a sturdier PDF import.
+
+**Fixed: converting a PDF could close the app on Windows.** Reading and converting a PDF now run with plenty of room, an internal error in the window's quick requests can no longer close the app, and the app keeps more room for its own work. Should it ever close in the middle of reading or converting, the next start notes in crash.log what it was doing, so a report says exactly where.
+
+**Drafting.** A new Drafting tab draws plain objects on a sheet's Drafting layer and changes them, or the drawing objects of a converted page:
+- **Draw:** Line, Polyline, Rectangle, Circle, Arc (three points) and Text.
+- **Change:** Move, Copy, Rotate, Scale, Mirror (keeping the originals or not) and Offset.
+- **Array:** in rows and columns, or round a centre (Polar Array).
+- **Cut and Join:** Trim back to the lines that cross, Extend to the next line, Fillet to a corner or a round one.
+- **Snaps:** the ends, middles and centres of what is drawn, a circle's quadrants, where lines cross, square on from the point before, anywhere on a line, and the grid, each marked and named as the pointer finds it. F3 turns snapping off and on; F8 keeps lines straight across or up and down.
+- **Typed values:** a bar at the top of the sheet says what to click next; type a length, width,height, radius, dx,dy, angle, scale, distance or radius and press Enter. A right click is Enter; Esc stops.
+- **Copy and Paste** take drawing objects too; R turns picked drawing objects a quarter and M mirrors them. Undo takes back every step.
+
 ## 0.11.15 — 2026-12-04
 
 A converted PDF comes in as it was drawn: nothing guessed, nothing lost.
