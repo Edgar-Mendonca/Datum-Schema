@@ -1559,7 +1559,7 @@ const shots = process.env.SHOTS;
     await p.click(".canvas", { position: { x: 5, y: 5 } }).catch(() => {});
     await p.keyboard.press("Escape");
     { const q = await at(168, 75); await p.mouse.click(q[0], q[1]); await p.waitForTimeout(400); }
-    await rb(".ribbon button[title^='Array:']"); await p.waitForSelector(".dlg header:has-text('Array')", { timeout: 3000 }).catch(() => {});
+    await rb(".ribbon button:not(.gfold)[title^='Array:']"); await p.waitForSelector(".dlg header:has-text('Array')", { timeout: 3000 }).catch(() => {});
     if (await p.$(".dlg header:has-text('Array')")) { await p.fill(".darr input[data-k=rows]", "2"); await p.fill(".darr input[data-k=cols]", "2"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500); }
     check("Array makes copies in rows and columns", (await shapes()).length === n0 + 3, `${n0} → ${(await shapes()).length}`);
     // Copy and paste a drawing object; R turns it.
