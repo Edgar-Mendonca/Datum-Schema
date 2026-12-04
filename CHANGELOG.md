@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.14 — 2026-12-04
+
+An old PDF becomes the drawing itself.
+
+**As a drawing, a picture, or both.** Converting a PDF, choose how each page comes in:
+- **As a drawing** (the default): every line, arc, text, filled shape and logo of the page becomes a drawing object on the sheet, in the page's own colours, line widths and dashes, with the text at its own size and width. The sheet looks as the page did, and nothing of it is a picture.
+- **As a picture behind:** the page faintly behind the sheet, as before.
+- **Both:** the drawing, with the picture faintly behind it to compare.
+
+The page's picture is kept either way: tick Show under Old drawing behind to compare. Symbols and pipes Datum Schema recognises are live objects on top, and what they were drawn with is not drawn twice. Tables, notes, the frame, the title block and equipment outlines stay on the sheet as drawing.
+
+**Editable.** Click a drawing object (a thin line near it), or drag a box round several:
+- **Change them:** move them by dragging, delete them, Undo takes it back. The Inspector changes their layer, colour and line width, and a text's words and height.
+- **Edit text:** double-click a text to change it.
+- **Layers:** with nothing picked, the Inspector lists the sheet's drawing layers (Lines, Text, Fills, Pictures) with how many objects each has. Hide one (not printed either), or lock it so it cannot be picked or changed.
+
+Box to Symbol takes the drawing objects in its box too. The page's own frame and title block stand in for the sheet's. Prints and SVG include the drawing; DXF has it on DRAWING-… layers (DXF R12 has no pictures, so logos are left out). The command line converts as a drawing unless told `--as picture` or `--as both`.
+
+**Fixed:** "Fit" on a converted sheet fits the whole sheet; the blank sheet's tip no longer shows for a moment after converting.
+
 ## 0.11.13 — 2026-12-03
 
 Fixes from testing on a real drawing set.

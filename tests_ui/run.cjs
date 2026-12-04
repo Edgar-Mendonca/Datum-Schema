@@ -1353,6 +1353,7 @@ const shots = process.env.SHOTS;
     const cards = await p.$$(".cvpages .pg");
     const txt = (await p.textContent(".cvpages")) ?? "";
     check("a PDF's pages are shown to choose from, with their pictures and title blocks", cards.length === 4 && txt.includes("DS-PID-2001") && txt.includes("Rev B3") && await p.evaluate(() => [...document.querySelectorAll(".cvpages .pg img")].every(i => i.naturalWidth > 100)), txt.slice(0, 200));
+    await p.click(".cvlook label:has-text('As a picture behind') input");
     check("every page starts ticked and the button counts them", ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("4 pages"));
     await p.click(".cvpages .pg:nth-child(2) input"); await p.click(".cvpages .pg:nth-child(4) input");
     check("unticking pages changes the count", ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("2 pages"));
@@ -1446,6 +1447,49 @@ const shots = process.env.SHOTS;
     await p.click(".tabsrow .tscroll"); await p.waitForTimeout(400);
     check("the arrow scrolls the tabs", await p.$eval(".tabsrow .doctabs", d => d.scrollLeft > 0));
     await p.setViewportSize({ width: 1440, height: 900 }); await p.waitForTimeout(300); }
+
+  // 89. A PDF page as an editable drawing (0.11.14): the page's lines, text and logo on the sheet as
+  // drawing objects; pick one, change it, edit a text, hide and lock a layer, delete; printed too.
+  await openEx("Pump transfer");
+  await inv("test_pick", { kind: "pdf" });
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvpages .pg");
+  check("the page can come in as a drawing (the default), a picture behind, or both", (await p.$$(".cvlook input[type=radio]")).length === 3 && await p.isChecked(".cvlook label:has-text('As a drawing') input"));
+  await p.click(".cvpages button.link:text-is('None')"); await p.click(".cvpages .pg:nth-child(2) input");
+  await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 });
+  await p.waitForSelector(".dsvg .dw [data-sid]", { timeout: 10000 }).catch(() => {});
+  { const sh = (await project()).sheets.find(s => s.number === "DS-PID-2002");
+    check("the page is on its sheet as drawing objects", !!sh?.drawing_rev && (await p.$$(".dsvg .dw [data-sid]")).length > 5 && !sh.underlay.show, JSON.stringify({ rev: sh?.drawing_rev, n: (await p.$$(".dsvg .dw [data-sid]")).length }));
+    check("its text, boxes and logo, looking as they did", await p.evaluate(() => { const t = [...document.querySelectorAll(".dsvg .dw text")].map(x => x.textContent); return t.includes("DS-PID-2002") && !!document.querySelector(".dsvg .dw image") && !!document.querySelector(".dsvg .dw polygon"); }));
+    check("and the sheet's own frame gives way to the page's", (await p.$$(".dsvg .frame > *")).length === 0);
+    // Pick the drawing number's text: the Inspector shows a drawing object.
+    const box = await p.evaluate(() => { const t = [...document.querySelectorAll(".dsvg .dw text")].find(x => x.textContent === "DS-PID-2002"); const r = t.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, t.getAttribute("data-sid")]; });
+    await side("inspector");
+    await p.mouse.click(box[0], box[1]); await p.waitForTimeout(400);
+    check("a click picks a drawing object, marked, and the Inspector says what it is", ((await p.textContent(".insp")) ?? "").includes("A drawing text") && !!(await p.$(`.dsvg .dw [data-sid="${box[2]}"].sel`)));
+    // Change its text in the Inspector.
+    await p.fill(".shp input:not([type=color])", "DS-PID-2002 B"); await p.keyboard.press("Tab"); await p.waitForTimeout(500);
+    check("its text changes", await p.evaluate(id => document.querySelector(`.dsvg .dw [data-sid="${id}"]`)?.textContent === "DS-PID-2002 B", box[2]));
+    // Double-click a text: a window to edit it.
+    const box2 = await p.evaluate(id => { const r = document.querySelector(`.dsvg .dw [data-sid="${id}"]`).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, box[2]);
+    await p.mouse.dblclick(box2[0], box2[1]); await p.waitForSelector(".dlg header:has-text('Edit text')", { timeout: 3000 }).catch(() => {});
+    check("double-clicking a text opens it to edit", !!(await p.$(".dlg header:has-text('Edit text')")));
+    if (await p.$(".dlg header:has-text('Edit text')")) { await p.fill(".dlg input", "DS-PID-2002 C"); await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500); }
+    check("and the edit is made", await p.evaluate(id => document.querySelector(`.dsvg .dw [data-sid="${id}"]`)?.textContent === "DS-PID-2002 C", box[2]));
+    // Delete it; Undo brings it back.
+    await p.mouse.click(box2[0], box2[1]); await p.waitForTimeout(300); await p.keyboard.press("Delete"); await p.waitForTimeout(500);
+    check("Delete removes a drawing object", !(await p.$(`.dsvg .dw [data-sid="${box[2]}"]`)));
+    await p.keyboard.press("Control+z"); await p.waitForTimeout(500);
+    check("and Undo brings it back", !!(await p.$(`.dsvg .dw [data-sid="${box[2]}"]`)));
+    // The layers: hide Text, then show it again.
+    await p.keyboard.press("Escape"); await p.waitForTimeout(200); await side("inspector");
+    const layersShown = ((await p.textContent(".insp")) ?? "").includes("Drawing layers");
+    check("with nothing picked, the Inspector lists the drawing layers", layersShown);
+    if (layersShown) {
+      await p.locator(".dlayers tr:has-text('Text') label:has-text('Show') input").uncheck(); await p.waitForTimeout(500);
+      check("a hidden layer is not drawn", (await p.$$(".dsvg .dw text")).length === 0);
+      await p.locator(".dlayers tr:has-text('Text') label:has-text('Show') input").check(); await p.waitForTimeout(500);
+    }
+  }
 
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without

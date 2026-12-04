@@ -47,7 +47,7 @@ export const convertDrawing = async () => {
       const [out, rep] = o;
       setOut(out); setBackstage(null); setSheetId(rep.sheet, true);
       const n = rep.sheets?.length ?? 1;
-      toast(`Converted${n > 1 ? ` into ${n} sheets` : ""}: ${rep.symbols} symbols, ${rep.lines} lines, ${rep.line_numbers} line numbers; ${rep.open_ends} ends left open. The old drawing is behind ${n > 1 ? "each sheet" : "the sheet"}; Checks lists what is left to finish.`, true);
+      toast(`Converted${n > 1 ? ` into ${n} sheets` : ""}: ${rep.symbols} symbols, ${rep.lines} lines, ${rep.line_numbers} line numbers; ${rep.open_ends} ends left open. ${look() === "picture" || !pages.length ? `The old drawing is behind ${n > 1 ? "each sheet" : "the sheet"}` : `Each page's lines, text and pictures are drawing objects you can change`}; Checks lists what is left to finish.`, true);
       return true;
     };
     const okText = () => (pages.length > 1 ? (picked().length === 1 ? "Convert 1 page to a new sheet" : `Convert ${picked().length} pages to new sheets`) : "Convert to a new sheet");

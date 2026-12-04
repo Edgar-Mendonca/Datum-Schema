@@ -47,6 +47,8 @@ export const fitSheet = () => { const v = derived()?.view; if (v) fitBox(-10, -1
 /** Fit the drawing (everything on the sheet) in the window; a blank sheet fits whole. */
 export const fit = () => {
   const v = derived()?.view; if (!v) return;
+  // A sheet with a drawing layer (a converted page, 0.11.14) fits whole.
+  if (v.drawing_rev) return fitSheet();
   const xs: number[] = [], ys: number[] = [];
   for (const i of v.items) { xs.push(i.bbox[0], i.bbox[2]); ys.push(i.bbox[1], i.bbox[3] + 6); }
   for (const l of v.lines) for (const q of l.path) { xs.push(q[0]); ys.push(q[1]); }
@@ -373,7 +375,8 @@ export const Canvas = () => {
   // Fitted once the panels round it have their size (and again a moment later, when they have settled).
   createEffect(on(hasView, has => { if (has) { requestAnimationFrame(fit); setTimeout(fit, 220); } }));
   createEffect(() => { const sv = v(); if (sv?.underlay) loadBg(sv.id, sv.underlay.rev); });
-  createEffect(() => { const sv = v(); if (showRest() && sv?.underlay?.rest_rev) loadRest(sv.id, sv.underlay.rest_rev); });
+  // What is left, whether or not the picture behind is shown (as a drawing it is hidden, 0.11.14).
+  createEffect(() => { const s = sheet(); if (showRest() && s?.underlay?.rest_rev) loadRest(s.id, s.underlay.rest_rev); });
   // The drawing layer (0.11.14): fetched when it changes; the picked objects marked.
   createEffect(() => { const s = sheet(); if (s?.drawing_rev) loadDrawing(s.id, s.drawing_rev); });
   let dwEl: SVGGElement | undefined;
@@ -398,7 +401,7 @@ export const Canvas = () => {
   let hinted = 0;
   createEffect(on(loads, () => { hinted = 0; }));
   // Only once the blank sheet is in view: not over the File page, not under an open window (0.11.13).
-  createEffect(() => { const w = v(); if (w && !backstage() && !dialogs().length && !w.items.length && !w.lines.length && !w.legend && hinted !== w.id) { hinted = w.id; hint("A blank sheet: drag a symbol from Symbols (or double-click the sheet and type its name), then drag from port to port to draw lines. File › Home has finished examples."); } });
+  createEffect(() => { const w = v(); if (w && !backstage() && !dialogs().length && !w.items.length && !w.lines.length && !w.legend && !w.drawing_rev && hinted !== w.id && proj()?.sheets.some(s => s.id === w.id && !s.drawing_rev && !s.underlay)) { hinted = w.id; hint("A blank sheet: drag a symbol from Symbols (or double-click the sheet and type its name), then drag from port to port to draw lines. File › Home has finished examples."); } });
   const ctx = (e: MouseEvent) => {
     e.preventDefault();
     if (drag()?.k === "wire") { setDrag(null); return; }
@@ -458,7 +461,7 @@ export const Canvas = () => {
           <rect x={0} y={0} width={sv().w} height={sv().h} class="paper" />
           <Show when={sv().underlay}>{u => <g class="underlay" transform={`translate(${u().x} ${u().y}) scale(${u().k})`} innerHTML={bgs()[u().rev] ?? ""} />}</Show>
           <g class="dw" ref={dwEl} innerHTML={drawingNow()?.svg ?? ""} />
-          <Show when={showRest() && sv().underlay?.rest_rev ? sv().underlay : undefined}>{u => <g class="rest" transform={`translate(${u().x} ${u().y}) scale(${u().k})`} style={{ "stroke-width": `${0.4 / u().k}` }} innerHTML={rests()[u().rest_rev ?? ""] ?? ""} />}</Show>
+          <Show when={showRest() && sheet()?.underlay?.rest_rev ? sheet()!.underlay! : undefined}>{u => <g class="rest" transform={`translate(${u().x} ${u().y}) scale(${u().k})`} style={{ "stroke-width": `${0.4 / u().k}` }} innerHTML={rests()[u().rest_rev ?? ""] ?? ""} />}</Show>
           <g class="frame"><For each={sv().frame}>{p => <PrimEl p={p} />}</For></g>
           <Show when={sv().logo && proj()?.settings.ds_layout.logo}><image class="tblogo" href={proj()!.settings.ds_layout.logo} x={sv().logo![0]} y={sv().logo![1]} width={sv().logo![2]} height={sv().logo![3]} preserveAspectRatio="xMidYMid meet" /></Show>
           <Show when={sv().legend}><g class="legend"><For each={sv().legend_rows}>{r => <LegendEl r={r} />}</For></g></Show>

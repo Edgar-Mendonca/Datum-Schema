@@ -1284,6 +1284,75 @@ pub(crate) mod tests {
         assert_eq!(v, vec![0, 1, 2, 3, 4]);
     }
 
+    #[test]
+    fn a_pdf_page_comes_in_as_an_editable_drawing() {
+        let _one = PDF.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::drawing::{Geom, Style};
+        let text = dxfin::source(&crate::pdfin::sample_pages(1));
+        let s = scan(&text).unwrap();
+        // As a picture (the default before 0.11.14): no drawing layer, the picture shown.
+        let mut d = Doc::new(Project::new());
+        d.apply(Op::ConvertDxf { text: text.clone(), name: "one.pdf".into(), map: suggested(&s), pages: None, look: Look::Picture }).unwrap();
+        assert!(d.p.sheets[0].drawing.is_empty() && d.p.sheets[0].underlay.as_ref().unwrap().show);
+        // As a drawing: the page's lines, text, fills and logo as drawing objects; the picture kept, hidden.
+        let mut d = Doc::new(Project::new());
+        d.apply(Op::ConvertDxf { text, name: "one.pdf".into(), map: suggested(&s), pages: None, look: Look::Drawing }).unwrap();
+        let sh = d.p.sheets[0].clone();
+        let dr = sh.drawing.0.clone();
+        let u = sh.underlay.as_ref().unwrap();
+        assert!(!u.show && !u.print && sh.own_frame && !sh.drawing_rev.is_empty());
+        let texts: Vec<&str> = dr.shapes.iter().filter_map(|x| match &x.g { Geom::Text { s, .. } => Some(s.as_str()), _ => None }).collect();
+        assert!(texts.contains(&"DS-PID-2001") && texts.contains(&"COMPANY DRAWING NUMBER:"), "{texts:?}");
+        assert!(!texts.contains(&"FT"), "the bubble's letters went with the bubble");
+        assert!(dr.shapes.iter().any(|x| matches!(x.g, Geom::Image { .. })), "the logo, cut from the page");
+        assert!(dr.shapes.iter().any(|x| matches!(&x.g, Geom::Line { closed: true, .. })), "the title block's box");
+        // The pipes and valves are live, not drawn twice: no drawing line along the pipe at y = 300 pt.
+        assert!(d.p.lines.iter().filter(|l| l.sheet == sh.id).count() >= 2);
+        let pipe_y = 297.0 - 300.0 * 25.4 / 72.0;
+        assert!(!dr.shapes.iter().any(|x| matches!(&x.g, Geom::Line { p, .. } if p.len() == 2 && (p[0][1] - pipe_y).abs() < 0.3 && (p[1][1] - pipe_y).abs() < 0.3 && (p[1][0] - p[0][0]).abs() > 50.0)), "a pipe drawn twice");
+        // The sheet's frame gives way to the page's.
+        let net = crate::graph::Net::new(&d.p);
+        let hyd = crate::hydraulics::all(&d.p, &net);
+        assert!(crate::view::sheet(&d.p, &sh, &net, &hyd).frame.is_empty());
+        // Edited: moved, its text changed, a layer locked (then not moved), deleted; undone.
+        let t = dr.shapes.iter().find(|x| matches!(&x.g, Geom::Text { s, .. } if s == "DS-PID-2001")).unwrap().clone();
+        d.apply(Op::Move { ids: vec![t.id], dx: 5.0, dy: 0.0 }).unwrap();
+        let at = |d: &Doc| d.p.sheets[0].drawing.0.shapes.iter().find(|x| x.id == t.id).cloned();
+        let Geom::Text { p: p0, .. } = t.g.clone() else { panic!() };
+        assert!(matches!(at(&d).unwrap().g, Geom::Text { p, .. } if (p[0] - p0[0] - 5.0).abs() < 1e-9));
+        assert_ne!(d.p.sheets[0].drawing_rev, sh.drawing_rev, "a new fingerprint for the window");
+        let mut x = at(&d).unwrap();
+        if let Geom::Text { s, .. } = &mut x.g {
+            *s = "DS-PID-2001 REV B".into();
+        }
+        x.s = Style { fill: Some(0xFF0000), ..x.s.clone() };
+        d.apply(Op::SetShapes { sheet: sh.id, shapes: vec![x] }).unwrap();
+        assert!(matches!(&at(&d).unwrap().g, Geom::Text { s, .. } if s == "DS-PID-2001 REV B") && at(&d).unwrap().s.fill == Some(0xFF0000));
+        let mut layers = d.p.sheets[0].drawing.0.layers.clone();
+        layers[t.layer as usize].lock = true;
+        d.apply(Op::SetLayers { sheet: sh.id, layers: layers.clone() }).unwrap();
+        let before = at(&d).unwrap();
+        d.apply(Op::Move { ids: vec![t.id], dx: 5.0, dy: 0.0 }).unwrap();
+        assert_eq!(at(&d).unwrap(), before, "a locked layer's objects stay");
+        assert!(d.apply(Op::SetLayers { sheet: sh.id, layers: layers[..1].to_vec() }).is_err(), "a layer cannot be dropped");
+        layers[t.layer as usize].lock = false;
+        d.apply(Op::SetLayers { sheet: sh.id, layers }).unwrap();
+        d.apply(Op::Delete { ids: vec![t.id], keep: false }).unwrap();
+        assert!(at(&d).is_none());
+        d.undo();
+        assert!(at(&d).is_some());
+        // Saved and read back whole.
+        let path = std::env::temp_dir().join(format!("ds-drawing-{}.dschema", std::process::id()));
+        crate::file::write(&path, &d.p, &[]).unwrap();
+        let (q, _, w) = crate::file::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(*q.sheets[0].drawing.0, *d.p.sheets[0].drawing.0);
+        // In DXF, on its own layers.
+        let dx = crate::dxf::write(&d.p, &d.p.sheets[0]);
+        assert!(dx.contains("DRAWING-TEXT") && dx.contains("DRAWING-LINES"));
+    }
+
     pub(crate) fn tiny_png() -> Vec<u8> {
         let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         b.extend_from_slice(&1200u32.to_be_bytes());
