@@ -28,6 +28,8 @@ export const convertDrawing = async () => {
     const syms = createMemo(() => (lib()?.symbols ?? []).filter(s => !s.key.startsWith("x.") && s.key !== "unknown").sort((a, b) => a.cat_name.localeCompare(b.cat_name) || a.name.localeCompare(b.name)));
     const mapped = () => scan.blocks.filter(b => map()[b.block]).reduce((n, b) => n + b.count, 0);
     const pages = scan.pages ?? [];
+    // How each page looks on its sheet (0.11.14): editable drawing objects, its picture, or both.
+    const [look, setLook] = createSignal<"drawing" | "picture" | "both">("drawing");
     const [picked, setPicked] = createSignal<number[]>(pages.map(p => p.n));
     const on = (n: number) => picked().includes(n);
     const flip = (n: number) => setPicked(v => (v.includes(n) ? v.filter(x => x !== n) : [...v, n].sort((a, b) => a - b)));
@@ -39,7 +41,7 @@ export const convertDrawing = async () => {
     onCleanup(() => { stop?.(); if (busy()) invoke("convert_cancel", {}).catch(() => {}); });
     const ok = async () => {
       setBusy([0, pages.length ? picked().length : 1]);
-      const o = await call<[Out, Report] | null>("convert_apply", { map: map(), pages: pages.length ? picked() : null });
+      const o = await call<[Out, Report] | null>("convert_apply", { map: map(), pages: pages.length ? picked() : null, look: pages.length ? look() : null });
       setBusy(null);
       if (!o) return false;
       const [out, rep] = o;
@@ -55,6 +57,10 @@ export const convertDrawing = async () => {
       <Dialog title={`Convert ${name}`} wide ok={ok} okText={okText()} okOff={okOff} help="convert"
         extra={<Show when={busy()}>{b => <span class="cvprog" role="status"><span class="bar"><i style={{ width: `${(100 * b()[0]) / Math.max(1, b()[1])}%` }} /></span>{progress()}</span>}</Show>}>
         <Show when={pages.length > 0}>
+          <div class="cvlook" role="radiogroup" aria-label="How each page looks on its sheet">
+            <For each={[["drawing", "As a drawing", "Every line, text, fill and logo of the page as drawing objects you can pick, move, delete and edit, looking as it did"], ["picture", "As a picture behind", "The page faintly behind the sheet, to compare and trace over"], ["both", "Both", "The drawing, with the page's picture faintly behind it"]] as const}>{([k, l, t]) =>
+              <label title={t}><input type="radio" name="cvlook" checked={look() === k} onChange={() => setLook(k)} /> <b>{l}</b></label>}</For>
+          </div>
           <div class="cvpages">
             <p><b>{pages.length}</b> {pages.length === 1 ? "page" : "pages"}: each one ticked becomes a sheet of its own, numbered and titled from its title block, with the page itself (logos, stamps and all) faintly behind it. <Show when={pages.length > 1}><button class="link" onClick={() => setPicked(pages.map(p => p.n))}>All</button> · <button class="link" onClick={() => setPicked([])}>None</button></Show></p>
             <div class="pgrid">

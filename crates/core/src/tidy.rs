@@ -45,7 +45,9 @@ pub fn tidy(d: &mut Dxf, page: Option<[f64; 2]>) -> Tidy {
     let m = |p: [f64; 2]| [p[0] * mm, p[1] * mm];
     let layer = |i: usize| d.layers.get(i).map_or("", |s| s.as_str());
     let mut drop = vec![false; n];
-    let mut add: Vec<(Ent, String)> = vec![];
+    // Dropped as not part of the plant, but part of the page: kept aside for the drawing layer.
+    let mut aside = vec![false; n];
+    let mut add: Vec<(Ent, String, crate::drawing::Style)> = vec![];
     // Straight pieces and small arcs, in millimetres.
     let mut segs: Vec<(usize, [f64; 2], [f64; 2])> = vec![];
     // (entity, first point, last point, radius, angle round)
@@ -101,9 +103,12 @@ pub fn tidy(d: &mut Dxf, page: Option<[f64; 2]>) -> Tidy {
             (true, Some(k), Some(_)) => {
                 out.hops += 1;
                 let l = layer(segs[k].0).to_string();
-                add.push((Ent::Poly { pts: vec![[a[0] / mm, a[1] / mm], [b[0] / mm, b[1] / mm]], closed: false, fill: false }, l));
+                add.push((Ent::Poly { pts: vec![[a[0] / mm, a[1] / mm], [b[0] / mm, b[1] / mm]], closed: false, fill: false }, l, d.style(segs[k].0)));
             }
-            _ => out.marks += 1,
+            _ => {
+                out.marks += 1;
+                aside[i] = true;
+            }
         }
     }
 
@@ -154,7 +159,7 @@ pub fn tidy(d: &mut Dxf, page: Option<[f64; 2]>) -> Tidy {
             let traced = gaps.iter().any(|(p, q)| short_text([(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]));
             if traced {
                 out.tracing += 1;
-                run.iter().for_each(|(q, _, _)| drop[segs[*q].0] = true);
+                run.iter().for_each(|(q, _, _)| { drop[segs[*q].0] = true; aside[segs[*q].0] = true; });
                 continue;
             }
             let mut lens: Vec<f64> = run.iter().map(|(q, _, _)| len(*q)).collect();
@@ -167,7 +172,7 @@ pub fn tidy(d: &mut Dxf, page: Option<[f64; 2]>) -> Tidy {
                 let lo = pts.iter().copied().min_by(|x, y| t(*x).total_cmp(&t(*y))).unwrap_or(a);
                 let hi = pts.iter().copied().max_by(|x, y| t(*x).total_cmp(&t(*y))).unwrap_or(b);
                 run.iter().for_each(|(q, _, _)| drop[segs[*q].0] = true);
-                add.push((Ent::Poly { pts: vec![[lo[0] / mm, lo[1] / mm], [hi[0] / mm, hi[1] / mm]], closed: false, fill: false }, "PDF SIG".into()));
+                add.push((Ent::Poly { pts: vec![[lo[0] / mm, lo[1] / mm], [hi[0] / mm, hi[1] / mm]], closed: false, fill: false }, "PDF SIG".into(), d.style(segs[run[0].0].0)));
                 out.signals += 1;
             }
         }
@@ -209,6 +214,7 @@ pub fn tidy(d: &mut Dxf, page: Option<[f64; 2]>) -> Tidy {
         for (k, b) in boxed.iter().enumerate() {
             if *b && !drop[segs[k].0] {
                 drop[segs[k].0] = true;
+                aside[segs[k].0] = true;
                 out.boxes += 1;
             }
         }
@@ -225,6 +231,7 @@ pub fn tidy(d: &mut Dxf, page: Option<[f64; 2]>) -> Tidy {
             let along = (l > 0.5 * w || l > 0.5 * h) && ((a[0] - b[0]).abs() < 0.1 || (a[1] - b[1]).abs() < 0.1) && edge(a, 30.0) && edge(b, 30.0) && edge([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], 30.0);
             if (edge(a, 12.0) && edge(b, 12.0) && dist(a, b) < 25.0) || along {
                 drop[i] = true;
+                aside[i] = true;
                 out.frame += 1;
             }
         }
@@ -232,18 +239,26 @@ pub fn tidy(d: &mut Dxf, page: Option<[f64; 2]>) -> Tidy {
 
     let mut ents = vec![];
     let mut layers = vec![];
+    let mut styles = vec![];
+    let had = !d.styles.is_empty();
     for (i, e) in std::mem::take(&mut d.ents).into_iter().enumerate() {
+        let (l, st) = (d.layers.get(i).cloned().unwrap_or_default(), d.style(i));
         if !drop[i] {
             ents.push(e);
-            layers.push(d.layers.get(i).cloned().unwrap_or_default());
+            layers.push(l);
+            styles.push(st);
+        } else if aside[i] {
+            d.aside.push((e, l, st));
         }
     }
-    for (e, l) in add {
+    for (e, l, st) in add {
         ents.push(e);
         layers.push(l);
+        styles.push(st);
     }
     d.ents = ents;
     d.layers = layers;
+    d.styles = if had { styles } else { vec![] };
     out
 }
 

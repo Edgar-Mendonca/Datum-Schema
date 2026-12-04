@@ -28,7 +28,7 @@ const HELP: &str = "datum-schema-cli: Datum Schema on the command line
                                        by the extension: .dschema .dxf .xml (DEXPI) .html (web page)
                                        .zip (handover package) .xlsx or .csv (needs --list) .json
   new <out.dschema> [--example <id>]   a new project, or one of the examples (see `examples`)
-  convert <old.dxf|.dwg|.pdf> [<project>] --save <out.dschema> [--map BLOCK=symbol …] [--pages 1,3 (a PDF: every page unless given)]
+  convert <old.dxf|.dwg|.pdf> [<project>] --save <out.dschema> [--map BLOCK=symbol …] [--pages 1,3 (a PDF: every page unless given)] [--as drawing|picture|both (a PDF page: editable drawing objects, the default; its picture behind; or both)]
                                        an old DXF, DWG or PDF P&ID as a new live sheet (blocks to symbols by
                                        their names; --map sets one, --map BLOCK= leaves it out);
                                        without --save, lists the blocks and what each becomes
@@ -265,12 +265,19 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let mut d = match args.get(2).filter(|s| !s.starts_with("--")) { Some(p) => load(p)?, None => Doc::new(Project::new()) };
             let name = Path::new(dxf).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             // A PDF: the pages asked for (from 1), else every page.
+            // A PDF page as editable drawing objects (the default), its picture behind, or both.
+            let look = match flag(args, "--as").unwrap_or("drawing") {
+                "drawing" => datum_core::convert::Look::Drawing,
+                "picture" => datum_core::convert::Look::Picture,
+                "both" => datum_core::convert::Look::Both,
+                _ => return Err("--as is drawing, picture or both.".into()),
+            };
             let pages: Option<Vec<usize>> = match flag(args, "--pages") {
                 Some(v) => Some(v.split(',').map(|x| x.trim().parse::<usize>().ok().filter(|n| *n >= 1).map(|n| n - 1).ok_or("--pages is page numbers from 1, with commas: --pages 1,3")).collect::<Result<_, _>>()?),
                 None => (!scan.pages.is_empty()).then(|| scan.pages.iter().map(|p| p.n).collect()),
             };
             let base = d.p.clone();
-            let (q, _) = Doc::run(&base, Op::ConvertDxf { text, name, map, pages })?;
+            let (q, _) = Doc::run(&base, Op::ConvertDxf { text, name, map, pages, look })?;
             let rep = datum_core::convert::last_report().unwrap_or_default();
             d.commit(&base, q)?;
             let saved = write(&d, out, args)?;

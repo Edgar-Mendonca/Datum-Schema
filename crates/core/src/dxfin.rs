@@ -43,6 +43,20 @@ pub struct Dxf {
     pub layers: Vec<String>,
     /// Entity types skipped, with how many.
     pub skipped: std::collections::BTreeMap<String, usize>,
+    /// How each entity is drawn, when known (a PDF page; the same order as `ents`; empty for a DXF).
+    pub styles: Vec<crate::drawing::Style>,
+    /// Entities set aside as not part of the plant (a PDF page's tables, frame, marks: 0.11.14),
+    /// with their layers and looks: kept for the drawing layer.
+    pub aside: Vec<(Ent, String, crate::drawing::Style)>,
+    /// Where a PDF page's pictures are: (x0, y0, x1, y1) in its units, y up.
+    pub pictures: Vec<[f64; 4]>,
+}
+
+impl Dxf {
+    /// How entity i is drawn (a plain thin black line when not known).
+    pub fn style(&self, i: usize) -> crate::drawing::Style {
+        self.styles.get(i).cloned().unwrap_or_default()
+    }
 }
 
 const MAX_ENTS: usize = 500_000;

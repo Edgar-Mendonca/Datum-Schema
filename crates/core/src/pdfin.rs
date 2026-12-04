@@ -7,11 +7,23 @@
 //! Each path's layer says how it was drawn: "PDF SIG" dashed, "PDF MINOR" thin, "PDF FILL" filled,
 //! "PDF" otherwise; text is on "PDF TEXT".
 
+use crate::drawing::Style;
 use crate::dxfin::{Dxf, Ent};
+
+/// Millimetres in a point.
+const MM: f64 = 25.4 / 72.0;
+
+/// A paint as 0xRRGGBB (a pattern as black).
+fn rgb(p: &Paint<'_>) -> u32 {
+    match p {
+        Paint::Color(c) => { let [r, g, b, _] = c.to_rgba().to_rgba8(); (r as u32) << 16 | (g as u32) << 8 | b as u32 }
+        _ => 0,
+    }
+}
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::util::TransformExt;
-use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask};
+use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, Paint, InterpreterSettings, SoftMask};
 use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use std::collections::HashMap;
@@ -51,6 +63,10 @@ pub fn page_count(bytes: &[u8]) -> Result<usize, String> {
 struct Grab {
     ents: Vec<Ent>,
     layers: Vec<String>,
+    /// How each entity is drawn (0.11.14, for the drawing layer).
+    styles: Vec<Style>,
+    /// Where each picture is: (x0, y0, x1, y1) in points, y up.
+    pictures: Vec<[f64; 4]>,
     /// The page's height in points (the interpreter's y runs down; the drawing's runs up).
     h: f64,
     images: usize,
@@ -67,19 +83,22 @@ struct Run {
     h: f64,
     rot: f64,
     s: String,
+    /// Its colour (0xRRGGBB).
+    color: u32,
 }
 
 impl Grab {
     fn up(&self, p: Point) -> [f64; 2] {
         [p.x, self.h - p.y]
     }
-    fn push(&mut self, e: Ent, layer: &str) {
+    fn push(&mut self, e: Ent, layer: &str, style: Style) {
         if self.ents.len() >= MAX_ENTS {
             self.full = true;
             return;
         }
         self.ents.push(e);
         self.layers.push(layer.into());
+        self.styles.push(style);
     }
     /// A run of glyphs. A PDF often shows one word or label in pieces (a few letters, then the rest
     /// placed after them); a run that carries on from the last on its baseline joins it: touching,
@@ -91,7 +110,7 @@ impl Grab {
             let d = r.at - p.end;
             let along = d.x * u.x + d.y * u.y;
             let across = (r.at - p.at).x * -u.y + (r.at - p.at).y * u.x;
-            if (r.rot - p.rot).abs() < 2.0 && (r.h - p.h).abs() < 0.2 * hh && across.abs() < 0.25 * hh && along > -0.5 * hh && along < 0.6 * hh {
+            if (r.rot - p.rot).abs() < 2.0 && r.color == p.color && (r.h - p.h).abs() < 0.2 * hh && across.abs() < 0.25 * hh && along > -0.5 * hh && along < 0.6 * hh {
                 if along > 0.15 * hh && !p.s.ends_with(' ') && !r.s.starts_with(' ') {
                     p.s.push(' ');
                 }
@@ -105,14 +124,15 @@ impl Grab {
     }
     fn flush(&mut self) {
         if let Some(r) = self.pend.take() {
-            self.text(r.at, r.h, r.rot, &r.s);
+            let w = (r.end - r.at).hypot();
+            self.text(r.at, r.h, r.rot, &r.s, Style { fill: Some(r.color), tw: (w * MM) as f32, ..Style::default() });
         }
     }
-    fn text(&mut self, at: Point, h: f64, rot: f64, s: &str) {
+    fn text(&mut self, at: Point, h: f64, rot: f64, s: &str, style: Style) {
         let s = s.trim();
         if !s.is_empty() {
             let p = self.up(at);
-            self.push(Ent::Text { p, h: if h > 0.0 { h } else { 7.0 }, s: crate::clip(s, 200), rot, anchor: 0 }, "PDF TEXT");
+            self.push(Ent::Text { p, h: if h > 0.0 { h } else { 7.0 }, s: crate::clip(s, 200), rot, anchor: 0 }, "PDF TEXT", style);
         }
     }
 }
@@ -186,6 +206,13 @@ impl<'a> Device<'a> for Grab {
             DrawMode::FillAndStroke(_, s) => (Some(s), false),
             DrawMode::Invisible => return,
         };
+        // How it looks (0.11.14): its colour, width and dashes in millimetres, its fill.
+        let scale = t.determinant().abs().sqrt() * MM;
+        let colour = rgb(&props.paint);
+        let style = match stroke {
+            None => Style { fill: Some(colour), ..Style::default() },
+            Some(s) => Style { stroke: colour, w: (s.line_width as f64 * scale) as f32, dash: s.dash_array.iter().map(|d| (*d as f64 * scale) as f32).collect(), fill: matches!(mode, DrawMode::FillAndStroke(..)).then_some(colour), ..Style::default() },
+        };
         let layer = match stroke {
             None => "PDF FILL",
             Some(s) => {
@@ -202,7 +229,7 @@ impl<'a> Device<'a> for Grab {
         let closing = !matches!(mode, DrawMode::Stroke(_));
         for (pts, closed) in polylines(path, t) {
             let pts: Vec<[f64; 2]> = pts.into_iter().map(|p| self.up(p)).collect();
-            self.push(Ent::Poly { pts, closed: closed || closing, fill: fill_only }, layer);
+            self.push(Ent::Poly { pts, closed: closed || closing, fill: fill_only }, layer, style.clone());
         }
     }
     fn push_clip_path(&mut self, _: &ClipPath) {}
@@ -215,10 +242,11 @@ impl<'a> Device<'a> for Grab {
         let mut first: Option<(Point, f64, f64)> = None;
         let mut prev: Option<Point> = None;
         let mut count = 0usize;
+        let colour = rgb(&props.paint);
         let piece = |at: Point, last: Point, n: usize, h: f64, rot: f64, s: &str| {
             let u = Point::new(rot.to_radians().cos(), -rot.to_radians().sin());
             let step = if n > 1 { (last - at).hypot() / (n - 1) as f64 } else { 0.55 * h };
-            Run { at, end: Point::new(last.x + u.x * step, last.y + u.y * step), h, rot, s: s.to_string() }
+            Run { at, end: Point::new(last.x + u.x * step, last.y + u.y * step), h, rot, s: s.to_string(), color: colour }
         };
         for g in run.glyphs() {
             let t = props.transform * g.transform();
@@ -251,8 +279,15 @@ impl<'a> Device<'a> for Grab {
             self.run(r);
         }
     }
-    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {
+    fn draw_image(&mut self, _: Image<'a, '_>, props: ImageDrawProps<'a>) {
         self.images += 1;
+        // Where it lands: the unit square through its transform.
+        let t = props.transform;
+        let c: Vec<[f64; 2]> = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().map(|(x, y)| self.up(t * Point::new(*x, *y))).collect();
+        let b = c.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+        if b.iter().all(|v| v.is_finite()) && b[2] > b[0] && b[3] > b[1] && self.pictures.len() < 500 {
+            self.pictures.push(b);
+        }
     }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
@@ -265,7 +300,7 @@ fn grab(pdf: &Pdf, page: usize) -> Result<(Grab, f64, f64), String> {
     let (w, h) = (w as f64, h as f64);
     let cache = InterpreterCache::new();
     let mut ctx = Context::new(pg.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, w, h), &cache, pg.xref(), InterpreterSettings::default());
-    let mut g = Grab { ents: vec![], layers: vec![], h, images: 0, full: false, pend: None };
+    let mut g = Grab { ents: vec![], layers: vec![], styles: vec![], pictures: vec![], h, images: 0, full: false, pend: None };
     interpret_page(pg, &mut ctx, &mut g);
     g.flush();
     Ok((g, w, h))
@@ -288,7 +323,7 @@ pub fn read(bytes: &[u8], page: usize) -> Result<(Dxf, Vec<String>), String> {
         if g.full {
             warnings.push("The page is very large; only part of it was read.".into());
         }
-        Ok((Dxf { mm: 25.4 / 72.0, blocks: HashMap::new(), ents: g.ents, layers: g.layers, skipped: Default::default() }, warnings))
+        Ok((Dxf { mm: 25.4 / 72.0, blocks: HashMap::new(), ents: g.ents, layers: g.layers, styles: g.styles, pictures: g.pictures, ..Dxf::default() }, warnings))
     })
 }
 
@@ -331,6 +366,47 @@ fn encode_png(px: &hayro::vello_cpu::Pixmap) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A box of a page's picture (a PNG data URL of the whole page, `page` its size in points) cut out
+/// as a PNG data URL of its own (0.11.14: a logo or stamp for the drawing layer). `b`: (x0, y0, x1,
+/// y1) in points, y up.
+pub fn crop_picture(url: &str, page: [f64; 2], b: [f64; 4]) -> Option<String> {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/png;base64,")?).ok()?;
+    let mut dec = png::Decoder::new(std::io::Cursor::new(data));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut r = dec.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width as f64, info.height as f64);
+    let ch = match info.color_type { png::ColorType::Grayscale => 1, png::ColorType::GrayscaleAlpha => 2, png::ColorType::Rgb => 3, png::ColorType::Rgba => 4, _ => return None };
+    if info.bit_depth != png::BitDepth::Eight || page[0] <= 0.0 || page[1] <= 0.0 {
+        return None;
+    }
+    let (sx, sy) = (w / page[0], h / page[1]);
+    // y up in points; rows down in the picture.
+    let x0 = (b[0] * sx).floor().clamp(0.0, w) as usize;
+    let x1 = (b[2] * sx).ceil().clamp(0.0, w) as usize;
+    let y0 = ((page[1] - b[3]) * sy).floor().clamp(0.0, h) as usize;
+    let y1 = ((page[1] - b[1]) * sy).ceil().clamp(0.0, h) as usize;
+    if x1 <= x0 + 1 || y1 <= y0 + 1 || (x1 - x0) * (y1 - y0) > 40_000_000 {
+        return None;
+    }
+    let stride = info.line_size;
+    let mut px = Vec::with_capacity((x1 - x0) * (y1 - y0) * ch);
+    for row in y0..y1 {
+        px.extend_from_slice(&buf[row * stride + x0 * ch..row * stride + x1 * ch]);
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, (x1 - x0) as u32, (y1 - y0) as u32);
+    enc.set_color(info.color_type);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_deflate_compression(png::DeflateCompression::Level(3));
+    let mut wr = enc.write_header().ok()?;
+    wr.write_image_data(&px).ok()?;
+    wr.finish().ok()?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+}
+
 /// A page as a data URL picture (for the page chooser, or behind a sheet).
 pub fn picture_url(bytes: &[u8], page: usize, scale: f32) -> Result<String, String> {
     use base64::Engine;
@@ -367,7 +443,7 @@ pub fn pages(bytes: &[u8], thumbs: bool) -> Result<Vec<PageInfo>, String> {
             let (g, w, h) = grab(&pdf, i)?;
             let paths = g.ents.iter().filter(|e| matches!(e, Ent::Poly { .. })).count();
             let texts = g.ents.len() - paths;
-            let d = Dxf { mm: 25.4 / 72.0, blocks: HashMap::new(), ents: g.ents, layers: g.layers, skipped: Default::default() };
+            let d = Dxf { mm: 25.4 / 72.0, blocks: HashMap::new(), ents: g.ents, layers: g.layers, styles: g.styles, pictures: g.pictures, ..Dxf::default() };
             let tb = title_block(&d, w, h);
             let thumb = if thumbs { picture_url(bytes, i, (240.0 / w.max(1.0)) as f32).unwrap_or_default() } else { String::new() };
             v.push(PageInfo { n: i, w_mm: w * 25.4 / 72.0, h_mm: h * 25.4 / 72.0, number: tb.number, title: tb.title, rev: tb.rev, thumb, paths, texts, images: g.images });

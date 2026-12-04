@@ -22,6 +22,7 @@ CREATE TABLE sheets (id INTEGER PRIMARY KEY, position INTEGER NOT NULL, sheet TE
 CREATE TABLE items (id INTEGER PRIMARY KEY, sheet INTEGER NOT NULL, object INTEGER NOT NULL, symbol TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, rot INTEGER NOT NULL, flip INTEGER NOT NULL, scale REAL NOT NULL, link INTEGER NOT NULL, base TEXT NOT NULL DEFAULT '');
 CREATE TABLE lines (id INTEGER PRIMARY KEY, sheet INTEGER NOT NULL, object INTEGER NOT NULL, line TEXT NOT NULL);
 CREATE TABLE underlays (sheet INTEGER PRIMARY KEY, draw TEXT NOT NULL, rest TEXT NOT NULL DEFAULT '');
+CREATE TABLE drawings (sheet INTEGER PRIMARY KEY, drawing TEXT NOT NULL);
 CREATE TABLE snapshots (sheet INTEGER NOT NULL, rev TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (sheet, rev));
 CREATE TABLE notes (id INTEGER PRIMARY KEY, sheet INTEGER NOT NULL, note TEXT NOT NULL);
 CREATE TABLE issues (seq INTEGER PRIMARY KEY, object INTEGER NOT NULL, rev TEXT NOT NULL, status TEXT NOT NULL, date TEXT NOT NULL, issued_by TEXT NOT NULL, note TEXT NOT NULL, snapshot TEXT NOT NULL);
@@ -60,6 +61,9 @@ pub fn write(path: &Path, p: &Project, history: &[Change]) -> Result<(), String>
             t.execute("INSERT INTO sheets VALUES (?1, ?2, ?3)", params![s.id, i as i64, js(s)]).map_err(sql)?;
             if let Some(u) = &s.underlay {
                 t.execute("INSERT INTO underlays VALUES (?1, ?2, ?3)", params![s.id, u.draw.as_str(), u.rest.as_str()]).map_err(sql)?;
+            }
+            if !s.drawing.is_empty() {
+                t.execute("INSERT INTO drawings VALUES (?1, ?2)", params![s.id, js(s.drawing.0.as_ref())]).map_err(sql)?;
             }
             for x in &s.snaps {
                 if let Some(b) = &x.body {
@@ -200,6 +204,24 @@ fn read_sqlite(path: &Path) -> Result<(Project, Vec<Change>, Vec<String>), Strin
             if let Some(u) = s.underlay.as_mut() {
                 u.draw = std::sync::Arc::new(draws.get(&s.id).cloned().unwrap_or_default());
                 u.rest = std::sync::Arc::new(rests.get(&s.id).cloned().unwrap_or_default());
+            }
+        }
+    }
+    // Drawing layers (0.11.14; a file from before has no such table).
+    if c.prepare("SELECT drawing FROM drawings LIMIT 0").is_ok() {
+        let rows: std::collections::HashMap<u32, String> = table(&c, "SELECT sheet, drawing FROM drawings", "drawing layers", &mut w, |r| Ok(Some((r.get(0)?, r.get(1)?)))).into_iter().collect();
+        for s in &mut p.sheets {
+            if let Some(text) = rows.get(&s.id) {
+                match serde_json::from_str::<crate::drawing::Drawing>(text) {
+                    Ok(mut dr) => {
+                        dr.normalize();
+                        s.drawing = crate::drawing::DrawingRef(std::sync::Arc::new(dr));
+                        if s.drawing_rev.is_empty() {
+                            s.drawing_rev = crate::drawing::new_rev();
+                        }
+                    }
+                    Err(_) => w.push(format!("Sheet {}'s drawing layer could not be read; the sheet opens without it.", s.number)),
+                }
             }
         }
     }

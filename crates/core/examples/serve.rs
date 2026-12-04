@@ -66,8 +66,9 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             let text = s.pending.clone().ok_or("Read a drawing first.")?;
             let map: std::collections::BTreeMap<String, String> = serde_json::from_value(a["map"].clone()).map_err(|e| e.to_string())?;
             let pages: Option<Vec<usize>> = serde_json::from_value(a["pages"].clone()).unwrap_or(None);
+            let look: datum_core::convert::Look = serde_json::from_value(a["look"].clone()).unwrap_or_default();
             datum_core::convert::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
-            let created = s.doc.apply(datum_core::doc::Op::ConvertDxf { text, name: s.pending_name.clone(), map, pages })?;
+            let created = s.doc.apply(datum_core::doc::Op::ConvertDxf { text, name: s.pending_name.clone(), map, pages, look })?;
             let rep = datum_core::convert::last_report().unwrap_or_default();
             json!([out(s, created, vec![]), rep])
         }
@@ -330,6 +331,20 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
         "underlay_svg" => {
             let id = a["sheet"].as_u64().unwrap_or(0) as u32;
             json!(s.doc.p.sheets.iter().find(|x| x.id == id).and_then(|x| x.underlay.as_ref()).map(|u| u.svg()).unwrap_or_default())
+        }
+        "sheet_drawing" => {
+            let id = a["sheet"].as_u64().unwrap_or(0) as u32;
+            serde_json::to_value(s.doc.p.sheets.iter().find(|x| x.id == id).map(|x| datum_core::drawing::view(&x.drawing.0)).unwrap_or_default()).unwrap()
+        }
+        "drawing_shapes" => {
+            let id = a["sheet"].as_u64().unwrap_or(0) as u32;
+            let set: std::collections::HashSet<u32> = a["ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect()).unwrap_or_default();
+            serde_json::to_value(s.doc.p.sheets.iter().find(|x| x.id == id).map(|x| x.drawing.0.shapes.iter().filter(|q| set.contains(&q.id)).cloned().collect::<Vec<_>>()).unwrap_or_default()).unwrap()
+        }
+        "pick_shape" => {
+            let id = a["sheet"].as_u64().unwrap_or(0) as u32;
+            let (x, y, tol) = (a["x"].as_f64().unwrap_or(0.0), a["y"].as_f64().unwrap_or(0.0), a["tol"].as_f64().unwrap_or(1.0));
+            json!(s.doc.p.sheets.iter().find(|q| q.id == id).and_then(|q| datum_core::drawing::pick(&q.drawing.0, [x, y], tol.clamp(0.1, 20.0))))
         }
         "underlay_rest" => {
             let id = a["sheet"].as_u64().unwrap_or(0) as u32;

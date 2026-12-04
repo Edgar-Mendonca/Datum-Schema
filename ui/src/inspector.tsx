@@ -2,7 +2,8 @@
 // the hydraulics; with nothing selected, the sheet and the title block.
 import { For, Show, JSX, createMemo, createResource } from "solid-js";
 import { Field, Item, Line, Note, Rev, Val, Change, Underlay, num, parseNum } from "./api";
-import { sel, proj, sheet, itemOf, lineOf, objOf, symOf, lib, act, derived, setSel, toast, call, setTool, convertedOf, showRest, setShowRest } from "./store";
+import { sel, proj, sheet, itemOf, lineOf, objOf, symOf, lib, act, derived, setSel, toast, call, setTool, convertedOf, showRest, setShowRest, isShape } from "./store";
+import { ShapePanel, LayersSection } from "./drawtools";
 import { toU, fromU, unit, fmt } from "./units";
 import { Help } from "./help";
 import { C } from "./cmds";
@@ -196,6 +197,7 @@ const SheetPanel = () => {
     </div>
     <Row label="Scale"><input value={s().scale} onChange={e => setS("scale", e.currentTarget.value)} /></Row>
     <Show when={!s().legend}><Check label="Process flow diagram (lines are streams, with a stream table)" value={s().pfd} set={v => setS("pfd", v)} /></Show>
+    <LayersSection />
     <h4>Old drawing behind <Help k="underlay" /></h4>
     <Show when={s().underlay} fallback={<div class="ibtns"><button class="btn sm" onClick={C.underlay}>Put an old drawing behind this sheet…</button></div>}>{u => {
       const setU = (patch: Partial<Underlay>) => setS("underlay", { ...u(), ...patch });
@@ -309,7 +311,8 @@ export const Inspector = () => {
       <SpecNames />
       <div class="ibody">
         <Show when={proj() && sheet()}>
-          <Show when={sel().length > 1}>
+          <Show when={sel().length && sel().every(isShape) ? sel() : undefined}>{ids => <ShapePanel ids={ids()} />}</Show>
+          <Show when={sel().length > 1 && !sel().every(isShape)}>
             <div class="iwhat"><b>{sel().length} selected</b></div>
             <div class="ibtns"><button class="btn sm" onClick={C.rotate}>Rotate</button><button class="btn sm" onClick={C.flip}>Mirror</button><button class="btn sm" onClick={C.duplicate}>Duplicate</button><button class="btn sm" onClick={C.del}>Delete</button></div>
             <p class="muted small">Drag any of them to move them all; arrow keys nudge them.</p>

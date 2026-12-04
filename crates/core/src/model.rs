@@ -152,6 +152,13 @@ pub struct Sheet {
     /// frame is not drawn over it (0.11.11).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub own_frame: bool,
+    /// Its drawing layer (0.11.14): plain drawing objects, such as a converted PDF page's lines and
+    /// text. Shared, not copied, by undo; kept in the file's own table and never sent to the window
+    /// (which asks for it by `drawing_rev`).
+    #[serde(skip)]
+    pub drawing: crate::drawing::DrawingRef,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub drawing_rev: String,
 }
 
 /// The sheet as issued at a revision. Its contents are shared, not copied, by undo; kept in the
@@ -294,7 +301,7 @@ impl Underlay {
 
 impl Default for Sheet {
     fn default() -> Self {
-        Self { id: 0, number: "PID-001".into(), title: "Piping and instrument diagram".into(), size: "A3".into(), rev: "A".into(), date: String::new(), scale: "NTS".into(), revs: vec![], legend: false, underlay: None, pfd: false, snaps: vec![], clouds: String::new(), status: String::new(), own_frame: false }
+        Self { id: 0, number: "PID-001".into(), title: "Piping and instrument diagram".into(), size: "A3".into(), rev: "A".into(), date: String::new(), scale: "NTS".into(), revs: vec![], legend: false, underlay: None, pfd: false, snaps: vec![], clouds: String::new(), status: String::new(), own_frame: false, drawing: Default::default(), drawing_rev: String::new() }
     }
 }
 

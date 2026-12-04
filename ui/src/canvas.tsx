@@ -4,7 +4,7 @@
 // dropped on a line goes into it). Everything drawn comes from the engine (view.rs): this file
 // draws it and sends edits.
 import { screenCss } from "./colours";
-import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode, backstage, dialogs } from "./store";
+import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode, backstage, dialogs, loadDrawing, drawingNow, isShape, call } from "./store";
 import { createRoot, For, Show, JSX, createSignal, createMemo, createEffect, onMount, onCleanup, batch, on } from "solid-js";
 import { Pt, Prim, ItemView, LineView, End, Kind, Item, Line, Note } from "./api";
 import { derived, sel, setSel, act, proj, sheet, opts, tool, setTool, symOf, lib, openMenu, MenuItem, hiNumber, hidden, setSheetId, lineOf, onFit, bgs, loadBg, showRest, rests, loadRest, setPanel, setPanelOpen, showIssues } from "./store";
@@ -237,6 +237,17 @@ export const Canvas = () => {
       const ids = add ? [...sel(), nt.id] : selSet().has(nt.id) ? sel() : [nt.id];
       markClick(); setSel(ids); setDrag({ k: "move", ids, a: p, dx: 0, dy: 0 }); return;
     }
+    // A drawing object under the pointer (0.11.14), picked and moved like a symbol.
+    const hit = (e.target as Element | null)?.closest?.("[data-sid]");
+    const sid = hit && !hit.closest(".locked") ? Number(hit.getAttribute("data-sid")) : 0;
+    if (sid && !lineAt(p, lines(), tol())) {
+      let ids = sel();
+      if (add) ids = selSet().has(sid) ? ids.filter(x => x !== sid) : [...ids, sid];
+      else if (!selSet().has(sid)) ids = [sid];
+      markClick(); setSel(ids);
+      if (ids.includes(sid)) setDrag({ k: "move", ids, a: p, dx: 0, dy: 0 });
+      return;
+    }
     const ln = lineAt(p, lines(), tol());
     if (ln) {
       const id = ln.l.id;
@@ -293,9 +304,14 @@ export const Canvas = () => {
     } else if (d.k === "box") {
       const [x0, x1] = [Math.min(d.a[0], d.b[0]), Math.max(d.a[0], d.b[0])], [y0, y1] = [Math.min(d.a[1], d.b[1]), Math.max(d.a[1], d.b[1])];
       if (d.to === "symbol") { setTool({ k: "select" }); if (x1 - x0 >= 1 && y1 - y0 >= 1) import("./cleanup").then(m => m.openBoxToSymbol([x0, y0, x1, y1])); return; }
-      if (x1 - x0 < 1 && y1 - y0 < 1) return;
       const inside = (b: number[]) => b[0] >= x0 && b[2] <= x1 && b[1] >= y0 && b[3] <= y1;
-      const ids = [...items().filter(i => inside(i.bbox)).map(i => i.id), ...notes().filter(i => inside(i.bbox)).map(i => i.id),
+      // A click on nothing near a drawing object: the engine finds the one within reach.
+      if (x1 - x0 < 1 && y1 - y0 < 1) {
+        const s = sheet();
+        if (s?.drawing_rev) call<number | null>("pick_shape", { sheet: s.id, x: d.a[0], y: d.a[1], tol: tol() * 1.5 }).then(id => { if (id) { markClick(); setSel(d.add ? [...new Set([...sel(), id])] : [id]); } });
+        return;
+      }
+      const ids = [...items().filter(i => inside(i.bbox)).map(i => i.id), ...notes().filter(i => inside(i.bbox)).map(i => i.id), ...(drawingNow()?.boxes ?? []).filter(b => inside(b[1])).map(b => b[0]),
         ...lines().filter(l => l.path.every(q => q[0] >= x0 && q[0] <= x1 && q[1] >= y0 && q[1] <= y1)).map(l => l.id)];
       markClick(); setSel(d.add ? [...new Set([...sel(), ...ids])] : ids);
     }
@@ -305,6 +321,9 @@ export const Canvas = () => {
     const p = toSheet(e.clientX, e.clientY);
     const it = itemAt(p);
     if (it?.cat === "connector") { C.goPartner(it.id); return; }
+    // A drawing object's text: edit it.
+    const hit = (e.target as Element | null)?.closest?.("text[data-sid]");
+    if (!it && hit && !hit.closest(".locked")) { import("./drawtools").then(m => m.editText(Number(hit.getAttribute("data-sid")))); return; }
     if (it) { setSel([it.id]); setTimeout(() => document.querySelector<HTMLInputElement>(".insp input")?.focus(), 30); return; }
     const ln = lineAt(p, lines(), tol());
     if (ln) {
@@ -355,6 +374,23 @@ export const Canvas = () => {
   createEffect(on(hasView, has => { if (has) { requestAnimationFrame(fit); setTimeout(fit, 220); } }));
   createEffect(() => { const sv = v(); if (sv?.underlay) loadBg(sv.id, sv.underlay.rev); });
   createEffect(() => { const sv = v(); if (showRest() && sv?.underlay?.rest_rev) loadRest(sv.id, sv.underlay.rest_rev); });
+  // The drawing layer (0.11.14): fetched when it changes; the picked objects marked.
+  createEffect(() => { const s = sheet(); if (s?.drawing_rev) loadDrawing(s.id, s.drawing_rev); });
+  let dwEl: SVGGElement | undefined;
+  let marked: Element[] = [];
+  createEffect(() => {
+    drawingNow(); const ids = sel().filter(isShape);
+    queueMicrotask(() => {
+      marked.forEach(e => e.classList.remove("sel"));
+      marked = ids.length && dwEl ? ids.map(id => dwEl!.querySelector(`[data-sid="${id}"]`)).filter((e): e is Element => !!e) : [];
+      marked.forEach(e => e.classList.add("sel"));
+    });
+  });
+  // Moving: the picked objects follow the pointer until the move is applied.
+  createEffect(() => {
+    const d = drag(); const moving = d?.k === "move" ? d : null;
+    marked.forEach(e => (e as SVGElement).style.translate = moving ? `${moving.dx}px ${moving.dy}px` : "");
+  });
   onMount(() => { addEventListener("mousemove", move); addEventListener("mouseup", up); addEventListener("keyup", keyup); });
   onCleanup(() => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); removeEventListener("keyup", keyup); });
 
@@ -421,6 +457,7 @@ export const Canvas = () => {
         <Show when={v()}>{sv => <g transform={`translate(${pan()[0]} ${pan()[1]}) scale(${zoom()})`}>
           <rect x={0} y={0} width={sv().w} height={sv().h} class="paper" />
           <Show when={sv().underlay}>{u => <g class="underlay" transform={`translate(${u().x} ${u().y}) scale(${u().k})`} innerHTML={bgs()[u().rev] ?? ""} />}</Show>
+          <g class="dw" ref={dwEl} innerHTML={drawingNow()?.svg ?? ""} />
           <Show when={showRest() && sv().underlay?.rest_rev ? sv().underlay : undefined}>{u => <g class="rest" transform={`translate(${u().x} ${u().y}) scale(${u().k})`} style={{ "stroke-width": `${0.4 / u().k}` }} innerHTML={rests()[u().rest_rev ?? ""] ?? ""} />}</Show>
           <g class="frame"><For each={sv().frame}>{p => <PrimEl p={p} />}</For></g>
           <Show when={sv().logo && proj()?.settings.ds_layout.logo}><image class="tblogo" href={proj()!.settings.ds_layout.logo} x={sv().logo![0]} y={sv().logo![1]} width={sv().logo![2]} height={sv().logo![3]} preserveAspectRatio="xMidYMid meet" /></Show>

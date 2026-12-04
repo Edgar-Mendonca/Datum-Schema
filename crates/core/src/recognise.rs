@@ -660,18 +660,23 @@ pub fn recognise(d: &mut Dxf) -> usize {
     if count > 0 {
         let mut ents = vec![];
         let mut layers = vec![];
+        let mut styles = vec![];
+        let had = !d.styles.is_empty();
         for (i, e) in std::mem::take(&mut d.ents).into_iter().enumerate() {
             if !gone[i] {
                 ents.push(e);
                 layers.push(d.layers.get(i).cloned().unwrap_or_default());
+                styles.push(d.style(i));
             }
         }
         for e in found {
             ents.push(e);
             layers.push("SHAPES".into());
+            styles.push(Default::default());
         }
         d.ents = ents;
         d.layers = layers;
+        d.styles = if had { styles } else { vec![] };
     }
     count
 }

@@ -134,10 +134,14 @@ pub enum Op {
     MakeTestPacks,
     /// Turn an old DXF or PDF P&ID into a new live sheet: blocks become the symbols `map` names (block →
     /// symbol key; empty or missing: left out), lines are traced and joined.
-    ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default, skip_serializing_if = "Option::is_none")] pages: Option<Vec<usize>> },
+    ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default, skip_serializing_if = "Option::is_none")] pages: Option<Vec<usize>>, #[serde(default)] look: crate::convert::Look },
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
     PlaceTags { sheet: u32, #[serde(default)] tags: Vec<String> },
+    /// Drawing objects on a sheet's drawing layer changed (their shape, layer, look or text), by id.
+    SetShapes { sheet: u32, shapes: Vec<crate::drawing::Shape> },
+    /// A sheet's drawing layers: renamed, shown, hidden, locked.
+    SetLayers { sheet: u32, layers: Vec<crate::drawing::Layer> },
     /// A box (x0, y0, x1, y1 on the sheet) round something an old drawing shows becomes `sym`;
     /// with `all`, every place on the converted sheets drawn the same way too (0.11.12).
     BoxToSymbol { sheet: u32, b: [f64; 4], sym: String, #[serde(default)] all: bool },
@@ -449,6 +453,36 @@ pub fn next_loop(p: &Project, sheet: u32) -> String {
 /// The line-number object a new process piece belongs to: the one it continues through an in-line
 /// symbol (the line on the symbol's other process port), else a new one with the sheet's next
 /// sequence number.
+/// Changes the drawing objects among `ids` (on layers shown and not locked) with `f`, on every
+/// sheet that has any, each changed drawing given a new fingerprint.
+fn drawing_edit(p: &mut Project, ids: &HashSet<u32>, f: impl Fn(&mut crate::drawing::Drawing, usize)) {
+    for s in p.sheets.iter_mut() {
+        if s.drawing.is_empty() || !s.drawing.0.shapes.iter().any(|x| ids.contains(&x.id)) {
+            continue;
+        }
+        let d = s.drawing.edit();
+        let hit: Vec<usize> = (0..d.shapes.len()).filter(|&i| ids.contains(&d.shapes[i].id) && d.free(&d.shapes[i])).collect();
+        for i in hit {
+            f(d, i);
+        }
+        s.drawing_rev = crate::drawing::new_rev();
+    }
+}
+
+/// Deletes the drawing objects among `ids` (on layers shown and not locked).
+fn drawing_delete(p: &mut Project, ids: &HashSet<u32>) {
+    for s in p.sheets.iter_mut() {
+        if s.drawing.is_empty() || !s.drawing.0.shapes.iter().any(|x| ids.contains(&x.id)) {
+            continue;
+        }
+        let d = s.drawing.edit();
+        let keep: Vec<bool> = d.shapes.iter().map(|x| !(ids.contains(&x.id) && d.free(x))).collect();
+        let mut k = 0;
+        d.shapes.retain(|_| { k += 1; keep[k - 1] });
+        s.drawing_rev = crate::drawing::new_rev();
+    }
+}
+
 fn line_obj_for(p: &mut Project, line: &Line) -> u32 {
     for e in [&line.a, &line.b] {
         let End::Port { item, port } = e else { continue };
@@ -558,6 +592,7 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
         Op::Move { ids, dx, dy } => {
             finite(&[dx, dy])?;
             let set: HashSet<u32> = ids.iter().copied().collect();
+            drawing_edit(p, &set, |d, i| crate::drawing::shift(&mut d.shapes[i], dx, dy));
             for it in p.items.iter_mut().filter(|i| set.contains(&i.id)) {
                 it.x += dx;
                 it.y += dy;
@@ -600,7 +635,39 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
                 it.flip = !it.flip;
             }
         }
-        Op::Delete { ids, keep } => delete(p, &ids, keep),
+        Op::Delete { ids, keep } => {
+            let set: HashSet<u32> = ids.iter().copied().collect();
+            drawing_delete(p, &set);
+            delete(p, &ids, keep)
+        }
+        Op::SetShapes { sheet, shapes } => {
+            let s = p.sheets.iter_mut().find(|s| s.id == sheet).ok_or("That sheet no longer exists.")?;
+            let by: HashMap<u32, crate::drawing::Shape> = shapes.into_iter().map(|x| (x.id, x)).collect();
+            let d = s.drawing.edit();
+            let mut n = 0;
+            for sh in d.shapes.iter_mut() {
+                if let Some(x) = by.get(&sh.id) {
+                    *sh = x.clone();
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                return Err("Those drawing objects are no longer on the sheet.".into());
+            }
+            d.normalize();
+            s.drawing_rev = crate::drawing::new_rev();
+        }
+        Op::SetLayers { sheet, layers } => {
+            let s = p.sheets.iter_mut().find(|s| s.id == sheet).ok_or("That sheet no longer exists.")?;
+            let d = s.drawing.edit();
+            // Renamed, shown, hidden or locked; never fewer (their shapes would lose their layer).
+            if layers.len() < d.layers.len() {
+                return Err("A drawing layer with objects on it cannot be removed.".into());
+            }
+            d.layers = layers;
+            d.normalize();
+            s.drawing_rev = crate::drawing::new_rev();
+        }
         Op::DeleteObjects { ids } => {
             let objs: HashSet<u32> = ids.iter().filter_map(|i| p.obj_id(*i)).collect();
             if objs.is_empty() {
@@ -742,8 +809,8 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
                 return Err("That problem was not accepted.".into());
             }
         }
-        Op::ConvertDxf { text, name, map, pages } => {
-            crate::convert::convert(p, &text, &name, &map, pages.as_deref(), created)?;
+        Op::ConvertDxf { text, name, map, pages, look } => {
+            crate::convert::convert_as(p, &text, &name, &map, pages.as_deref(), look, created)?;
         }
         Op::BoxToSymbol { sheet, b, sym, all } => crate::cleanup::box_to_symbol(p, sheet, b, &sym, all, created)?,
         Op::JoinEnds { sheet, tol } => {
