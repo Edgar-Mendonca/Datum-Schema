@@ -1596,8 +1596,12 @@ const shots = process.env.SHOTS;
     pr2 = await project();
     check("and None makes it a plain gate valve again", pr2.items.find(i => i.id === it.id)?.sym === "gate" && nLines(pr2) === n0);
     await side("symbols"); await p.waitForTimeout(300);
-    const titles = await p.$$eval(".psym", b => b.map(x => x.getAttribute("title") ?? ""));
-    check("the palette has the new bodies and piping items, not every combination", ["Angle valve", "Knife gate valve", "Removable spool", "Injection quill", "Spectacle blind, open"].every(n => titles.some(t => t.startsWith(n))) && !titles.some(t => t.includes("diaphragm actuator")), titles.length);
+    const found = async w => { await p.fill(".psearch", w); await p.waitForTimeout(150); return p.$$eval(".psym", b => b.map(x => x.getAttribute("title") ?? "")); };
+    const news = [];
+    for (const n of ["Angle valve", "Knife gate valve", "Removable spool", "Injection quill", "Spectacle blind, open", "Corrosion coupon"]) if ((await found(n)).some(t => t.startsWith(n))) news.push(n);
+    const combos = await found("diaphragm actuator");
+    await p.fill(".psearch", "");
+    check("the palette has the new bodies and piping items, not every combination", news.length === 6 && combos.length === 0, JSON.stringify({ news, combos }));
   }
 
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of

@@ -78,7 +78,7 @@ const ItemPanel = (p: { it: Item }) => {
     <Show when={!p.it.virt && s()?.cat === "instrument" && !(proj()?.lines ?? []).some(l => (l.a.at === "port" && l.a.item === p.it.id) || (l.b.at === "port" && l.b.item === p.it.id))}><div class="ibtns"><button class="btn sm" title="Keep it in its loop, the lists, the I/O and its datasheet, but do not draw it (a function in the control system, an alarm, a calculated tag)" onClick={() => act({ SetItem: { item: { ...p.it, virt: true } } }).then(o => o && toast("Virtual now: no longer drawn, still in its loop and the lists. The Inspector draws it again.", true))}>Make it virtual</button></div></Show>
     <Show when={s() && !["mark", "connector"].includes(s()!.cat)}>
       <Row label="Symbol" hint="Swap it for another of its kind: its tag, data and lines stay">
-        <select class="swapsym" value={p.it.sym.startsWith("x.") ? "" : p.it.sym} onChange={e => e.currentTarget.value && act({ SwapSymbol: { item: p.it.id, sym: e.currentTarget.value } })}>
+        <select class="swapsym" value={p.it.sym.startsWith("x.") ? "" : s()?.variant ? s()!.body : p.it.sym} onChange={e => e.currentTarget.value && act({ SwapSymbol: { item: p.it.id, sym: e.currentTarget.value } })}>
           <Show when={p.it.sym.startsWith("x.")}><option value="">{s()?.name}</option></Show>
           <For each={(lib()?.symbols ?? []).filter(x => !x.key.startsWith("x.") && x.key !== "unknown" && !x.variant && kindOf(x.cat) === kindOf(s()!.cat))}>{x => <option value={x.key} selected={x.key === (s()?.variant ? s()!.body : p.it.sym)}>{x.name}</option>}</For>
         </select>
