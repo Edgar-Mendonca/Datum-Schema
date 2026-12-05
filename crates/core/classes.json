@@ -1949,6 +1949,96 @@
    "attributes": []
   },
   {
+   "name": "AngleValve",
+   "label": "Angle valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "angle"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "FourWayValve",
+   "label": "Four-way valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "fourway"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "KnifeGateValve",
+   "label": "Knife gate valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "knife_gate"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "PinchValve",
+   "label": "Pinch valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "pinch"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "SlideValve",
+   "label": "Slide valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "slide"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "DoubleBlockAndBleedValve",
+   "label": "Double block and bleed valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "dbb"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "StopCheckValve",
+   "label": "Stop-check valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "stop_check"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "ExcessFlowValve",
+   "label": "Excess flow valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "excess_flow"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "FloatValve",
+   "label": "Float valve",
+   "parent": "ManualValve",
+   "prefix": "HV",
+   "symbols": [
+    "float_valve"
+   ],
+   "attributes": []
+  },
+  {
    "name": "OperatedValve",
    "label": "Control valve",
    "parent": "ControlValve",
@@ -1978,6 +2068,26 @@
     "regulator"
    ],
    "prefix": "PCV",
+   "attributes": []
+  },
+  {
+   "name": "AutomaticRecirculationValve",
+   "label": "Automatic recirculation valve",
+   "parent": "ControlValve",
+   "prefix": "ARV",
+   "symbols": [
+    "arv"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "DelugeValve",
+   "label": "Deluge valve",
+   "parent": "ControlValve",
+   "prefix": "DV",
+   "symbols": [
+    "deluge"
+   ],
    "attributes": []
   },
   {
@@ -2031,11 +2141,143 @@
    "attributes": []
   },
   {
+   "name": "Flange",
+   "label": "Flange",
+   "parent": "PipingComponent",
+   "symbols": [
+    "flange"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "InsulatingFlange",
+   "label": "Insulating flange",
+   "parent": "PipingComponent",
+   "symbols": [
+    "flange_ins"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "PipeUnion",
+   "label": "Union",
+   "parent": "PipingComponent",
+   "symbols": [
+    "union"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "RemovableSpool",
+   "label": "Removable spool",
+   "parent": "PipingComponent",
+   "symbols": [
+    "spool"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "QuickCoupling",
+   "label": "Quick coupling",
+   "parent": "PipingComponent",
+   "symbols": [
+    "quick_coupling"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "BarredTee",
+   "label": "Barred tee",
+   "parent": "PipingComponent",
+   "symbols": [
+    "barred_tee"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "PipeCap",
+   "label": "Pipe cap",
+   "parent": "PipingComponent",
+   "symbols": [
+    "cap",
+    "cap_thread"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "PipePlug",
+   "label": "Pipe plug",
+   "parent": "PipingComponent",
+   "symbols": [
+    "pipe_plug"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "HoseConnection",
+   "label": "Hose connection",
+   "parent": "PipingComponent",
+   "prefix": "HC",
+   "symbols": [
+    "hose_conn"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Tundish",
+   "label": "Tundish",
+   "parent": "PipingComponent",
+   "symbols": [
+    "tundish"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "InjectionQuill",
+   "label": "Injection quill",
+   "parent": "PipingComponent",
+   "symbols": [
+    "quill"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "CorrosionCoupon",
+   "label": "Corrosion coupon",
+   "parent": "PipingComponent",
+   "prefix": "CC",
+   "symbols": [
+    "corr_coupon"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "CorrosionProbe",
+   "label": "Corrosion probe",
+   "parent": "PipingComponent",
+   "prefix": "CP",
+   "symbols": [
+    "corr_probe"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Silencer",
+   "label": "Silencer",
+   "parent": "PipingComponent",
+   "prefix": "SL",
+   "symbols": [
+    "silencer"
+   ],
+   "attributes": []
+  },
+  {
    "name": "SpectacleBlind",
    "label": "Spectacle blind",
    "parent": "PipingComponent",
    "symbols": [
-    "spectacle"
+    "spectacle",
+    "spectacle_open"
    ],
    "prefix": "",
    "attributes": []
@@ -2056,7 +2298,10 @@
    "parent": "PipingComponent",
    "symbols": [
     "strainer_y",
-    "strainer_basket"
+    "strainer_basket",
+    "strainer_t",
+    "strainer_cone",
+    "strainer_duplex"
    ],
    "prefix": "S",
    "attributes": []

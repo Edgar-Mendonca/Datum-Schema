@@ -9,7 +9,7 @@ import { num, parseNum } from "./api";
 const ENDS = ["flanged", "butt weld", "socket weld", "threaded", "none"];
 
 /** The components a spec can list: valves, fittings, control and relief valves, in-line elements. */
-const kinds = createMemo(() => (lib()?.symbols ?? []).filter(s => !s.key.startsWith("x.") && (["valve", "control", "fitting"].includes(s.cat) || (s.cat === "primary" && s.inline))).map(s => [s.key, s.name] as [string, string]));
+const kinds = createMemo(() => (lib()?.symbols ?? []).filter(s => !s.key.startsWith("x.") && !s.variant && (["valve", "control", "fitting"].includes(s.cat) || (s.cat === "primary" && s.inline))).map(s => [s.key, s.name] as [string, string]));
 
 export const SpecsSec = () => {
   const specs = () => proj()!.settings.specs;

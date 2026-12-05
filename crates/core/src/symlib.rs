@@ -111,7 +111,7 @@ pub fn register(c: &CustomSym) {
         }
     }
     let ports: Vec<Port> = c.ports.iter().map(|q| Port { x: q.x, y: q.y, dir: q.dir % 4, name: leak(&q.name), signal: q.signal }).collect();
-    let sym: &'static Sym = Box::leak(Box::new(Sym { key: leak(&c.key), name: leak(&c.name), cat: c.cat, w: c.w, h: c.h, ports, draw: leak(&c.draw), prefix: leak(&c.prefix), inline: c.inline, terminal: c.terminal, rare: false }));
+    let sym: &'static Sym = Box::leak(Box::new(Sym { key: leak(&c.key), name: leak(&c.name), cat: c.cat, w: c.w, h: c.h, ports, draw: leak(&c.draw), prefix: leak(&c.prefix), inline: c.inline, terminal: c.terminal, rare: false, variant: false, body: "", act: "" }));
     reg.retain(|e| e.def.key != c.key);
     reg.push(Entry { sym, def: c.clone() });
 }
@@ -324,8 +324,26 @@ pub fn side_dir(x: f64, y: f64, w: f64, h: f64) -> u8 {
 /// Words of a description or block name, with the abbreviations of legends spelled out.
 fn words(s: &str) -> Vec<String> {
     let mut v = vec![];
-    for w in s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+    let low = s.to_lowercase();
+    let raw: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // "FUNCT BL" is a function block, not a battery limit (0.11.17).
+    let function = raw.iter().any(|w| matches!(*w, "funct" | "func" | "function" | "fn"));
+    for w in raw {
         let exp: &[&str] = match w {
+            "bl" if function => &["block"],
+            "funct" | "func" | "fn" => &["function"],
+            "act" | "actr" | "actuated" | "operated" | "operator" => &["actuator"],
+            "cyl" | "cylinder" => &["piston"],
+            "hw" | "hand" => &["handwheel"],
+            "sov" | "sol" => &["solenoid"],
+            "mov" => &["motor", "actuator"],
+            "eh" | "electrohydraulic" => &["electro", "hydraulic"],
+            "dbb" => &["double", "block", "bleed"],
+            "blank" | "blk" => &["blind"],
+            "fig8" | "figure8" => &["spectacle"],
+            "2" => &["two"],
+            "3" => &["three"],
+            "4" => &["four"],
             "vlv" | "valv" | "vv" | "valves" => &["valve"],
             "cv" => &["control", "valve"],
             "psv" | "prv" | "srv" | "relief" | "safety" => &["safety", "valve"],
@@ -365,7 +383,7 @@ fn words(s: &str) -> Vec<String> {
             "mag" | "magnetic" => &["magnetic"],
             "tw" | "thermowell" => &["thermowell"],
             "ps" => &["pressure"],
-            "with" | "and" | "the" | "of" | "type" | "symbol" | "sym" | "blk" | "block" | "pid" | "p" | "id" | "general" | "typ" => &[],
+            "with" | "and" | "the" | "of" | "type" | "symbol" | "sym" | "pid" | "p" | "id" | "general" | "typ" => &[],
             other => {
                 v.push(other.trim_end_matches('s').to_string());
                 continue;
@@ -382,7 +400,8 @@ fn words(s: &str) -> Vec<String> {
 /// from 0 to 1.
 pub fn suggest(desc: &str, block: &str) -> Option<(&'static str, f64)> {
     let mine: Vec<String> = words(&format!("{desc} {block}"));
-    if mine.is_empty() {
+    // An actuator drawn on its own goes on a valve drawn under it: not a valve by itself.
+    if mine.is_empty() || (mine.iter().any(|w| w == "actuator") && !mine.iter().any(|w| w == "valve")) {
         return None;
     }
     let mut best: Option<(&'static str, f64)> = None;
@@ -852,6 +871,14 @@ mod tests {
 
     #[test]
     fn suggestions_understand_legend_words() {
+        // 0.11.17: the new bodies, piping items and actuated valves, by their usual trade names.
+        for (desc, want) in [("ANGLE VALVE", "angle"), ("KNIFE GATE VALVE", "knife_gate"), ("FLOAT VALVE", "float_valve"), ("BLANK OPEN SPECTACLE", "spectacle_open"), ("GLOBE VALVE WITH DIAPHRAGM ACTUATOR", "globe-diaph"), ("BALL VALVE MOTOR OPERATED", "ball-motor"), ("HOSE CONNECTION", "hose_conn"), ("INJECTION QUILL", "quill"), ("CORROSION COUPON", "corr_coupon"), ("DOUBLE BLOCK AND BLEED VALVE", "dbb"), ("INSULATING FLANGE", "flange_ins"), ("T STRAINER", "strainer_t"), ("3-WAY VALVE", "threeway")] {
+            assert_eq!(suggest(desc, "").map(|x| x.0), Some(want), "{desc}");
+        }
+        assert_ne!(suggest("BIAS PLUS-MINUS FUNCT BL", "").map(|x| x.0), Some("battery_limit"));
+        // An actuator drawn on its own sits on a valve: left to the valve under it.
+        assert_eq!(suggest("SOLENOID ACTUATOR", ""), None);
+        assert_eq!(suggest("REMOTE OPERATED VALVE", "").map(|x| crate::symbols::get(x.0).is_some_and(|s| !s.act.is_empty() && s.act != "hw" && s.act != "gear")), Some(true));
         for (desc, want) in [("GATE VALVE", "gate"), ("CENTRIFUGAL PUMP", "pump_cent"), ("CONTROL VALVE PNEUMATIC ACTUATOR", "cv_pneu"), ("PRESSURE SAFETY VALVE", "psv"), ("SHARED DISPLAY DCS", "inst_dcs"), ("Y-TYPE STRAINER", "strainer_y"), ("NRV", "check"), ("KO DRUM", "ko_drum")] {
             assert_eq!(suggest(desc, "").map(|x| x.0), Some(want), "{desc}");
         }

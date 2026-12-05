@@ -112,7 +112,7 @@ let openCap = "";
 const closeFolds = (but?: Element | null) => { document.querySelectorAll<HTMLElement>(".ribbon .grp.open").forEach(g => g !== but && g.classList.remove("open")); if (!but) openCap = ""; };
 
 /** A menu of the symbols in one or more categories (click to place). */
-const symMenu = (cats: Cat[]) => (e: MouseEvent) => openMenu(e, (lib()?.symbols ?? []).filter(s => cats.includes(s.cat) && s.key !== "unknown").map(s => ({ label: s.name, run: () => C.placeTool(s.key) })));
+const symMenu = (cats: Cat[]) => (e: MouseEvent) => openMenu(e, (lib()?.symbols ?? []).filter(s => cats.includes(s.cat) && s.key !== "unknown" && !s.variant).map(s => ({ label: s.name, run: () => C.placeTool(s.key) })));
 const placing = (key: string) => { const t = tool(); return t.k === "place" && t.sym === key; };
 const Sym = (p: { k: string; i: string; l?: string; big?: boolean; tag?: string }) => <B i={p.i} l={p.l ?? lib()?.symbols.find(s => s.key === p.k)?.name ?? p.k} big={p.big} on={placing(p.k)} run={() => C.placeTool(p.k, p.tag)} title={`Place: click the sheet (or drag from the palette)`} />;
 const LineB = (p: { k: Kind; i: string; big?: boolean; l?: string }) => <B i={p.i} l={p.l ?? lib()?.kinds.find(x => x[0] === p.k)?.[1] ?? p.k} big={p.big} on={tool().k === "line" && (tool() as any).kind === p.k} run={() => C.lineTool(p.k)} title="Drag from a port, a line or anywhere on the sheet" />;

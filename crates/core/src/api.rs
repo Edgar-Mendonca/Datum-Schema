@@ -53,9 +53,11 @@ pub struct Library {
     pub sizes: Vec<pipes::Size>,
     pub sizes_source: &'static str,
     pub limits: Vec<model::Limit>,
+    /// The actuators a valve body takes (0.11.17): key and name, for the Inspector.
+    pub actuators: Vec<(&'static str, &'static str)>,
 }
 
 /// The symbol library, line types, the fields of every kind of thing, and the pipe sizes.
 pub fn library() -> Library {
-    Library { symbols: symbols::info(), kinds: model::Kind::ALL.iter().map(|k| (*k, k.name())).collect(), line_fields: classes::attrs(None, model::LINE_CLASS), classes: classes::all().iter().map(|c| ClassInfo { name: c.name.clone(), label: c.label.clone(), parent: c.parent.clone(), symbols: c.symbols.clone(), attrs: classes::attrs(None, &c.name) }).collect(), sizes: pipes::sizes(), sizes_source: pipes::SIZE_SOURCE, limits: model::default_limits() }
+    Library { symbols: symbols::info(), kinds: model::Kind::ALL.iter().map(|k| (*k, k.name())).collect(), line_fields: classes::attrs(None, model::LINE_CLASS), classes: classes::all().iter().map(|c| ClassInfo { name: c.name.clone(), label: c.label.clone(), parent: c.parent.clone(), symbols: c.symbols.clone(), attrs: classes::attrs(None, &c.name) }).collect(), sizes: pipes::sizes(), sizes_source: pipes::SIZE_SOURCE, limits: model::default_limits(), actuators: symbols::ACTUATORS.iter().map(|a| (a.key, a.name)).collect() }
 }

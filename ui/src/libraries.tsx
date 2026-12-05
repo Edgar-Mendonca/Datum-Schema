@@ -17,7 +17,7 @@ export const LibPic = (p: { svg: string; w: number; h: number; size?: number }) 
 
 /** Our symbols to choose "stands for" from, grouped by category. */
 const likeOptions = () => {
-  const syms = (lib()?.symbols ?? []).filter(s => !s.key.startsWith("x.") && s.key !== "unknown");
+  const syms = (lib()?.symbols ?? []).filter(s => !s.key.startsWith("x.") && s.key !== "unknown" && !s.variant);
   return [["", "— nothing of ours (a new kind) —"] as [string, string], ...syms.map(s => [s.key, `${s.cat_name} · ${s.name}`] as [string, string])];
 };
 

@@ -80,10 +80,19 @@ const ItemPanel = (p: { it: Item }) => {
       <Row label="Symbol" hint="Swap it for another of its kind: its tag, data and lines stay">
         <select class="swapsym" value={p.it.sym.startsWith("x.") ? "" : p.it.sym} onChange={e => e.currentTarget.value && act({ SwapSymbol: { item: p.it.id, sym: e.currentTarget.value } })}>
           <Show when={p.it.sym.startsWith("x.")}><option value="">{s()?.name}</option></Show>
-          <For each={(lib()?.symbols ?? []).filter(x => !x.key.startsWith("x.") && x.key !== "unknown" && kindOf(x.cat) === kindOf(s()!.cat))}>{x => <option value={x.key} selected={x.key === p.it.sym}>{x.name}</option>}</For>
+          <For each={(lib()?.symbols ?? []).filter(x => !x.key.startsWith("x.") && x.key !== "unknown" && !x.variant && kindOf(x.cat) === kindOf(s()!.cat))}>{x => <option value={x.key} selected={x.key === (s()?.variant ? s()!.body : p.it.sym)}>{x.name}</option>}</For>
         </select>
       </Row>
     </Show>
+    {/* A valve's actuator (0.11.17): the same body with another actuator, or none; tag, data and lines stay. */}
+    <Show when={s()?.body}>{body => (
+      <Row label="Actuator" hint="How it is worked: by hand, or powered (its signal connection on top)">
+        <select class="swapact" onChange={e => act({ SwapSymbol: { item: p.it.id, sym: e.currentTarget.value ? `${body()}-${e.currentTarget.value}` : body() } })}>
+          <option value="" selected={!s()?.act}>None (lever or handle)</option>
+          <For each={lib()?.actuators ?? []}>{([k, l]) => <option value={k} selected={s()?.act === k}>{l[0].toUpperCase() + l.slice(1)}</option>}</For>
+        </select>
+      </Row>
+    )}</Show>
     <Show when={s()?.cat !== "mark" || s()?.prefix}>
       <Row label="Tag" hint={s()?.cat === "instrument" || s()?.cat === "primary" ? "Letters and loop number, e.g. LIC-101 (ISA-5.1)." : undefined}>
         <input class="mono" value={o()?.tag ?? ""} onChange={e => act({ SetTag: { id: p.it.obj, tag: e.currentTarget.value } })} />
@@ -300,6 +309,7 @@ const Calcs = (p: { obj: number }) => {
 const codesOf = (kind: string) => (proj()?.settings.codes ?? []).flatMap(l => l.codes).filter(c => c.kind === kind);
 const SpecNames = () => <><datalist id="specnames"><For each={proj()?.settings.specs ?? []}>{s => <option value={s.name}>{s.desc}</option>}</For></datalist>
   <For each={["fluid", "class", "insulation"]}>{k => <datalist id={`codes-${k}`}><For each={codesOf(k)}>{c => <option value={c.code}>{c.meaning}</option>}</For></datalist>}</For></>;
+
 
 export const Inspector = () => {
   const one = createMemo(() => (sel().length === 1 ? sel()[0] : null));

@@ -57,7 +57,7 @@ export const Palette = () => {
   const isOpen = (k: string) => !!q().trim() || !!open()[k];
   const match = (x: { name: string; cat_name?: string; key?: string }) => { const s = q().trim().toLowerCase(); return !s || x.name.toLowerCase().includes(s) || (x.cat_name ?? "").toLowerCase().includes(s) || (x.key ?? "").includes(s); };
   const groups = createMemo(() => {
-    const all = lib()?.symbols.filter(x => x.key !== "unknown" && !x.key.startsWith("x.")) ?? [];
+    const all = lib()?.symbols.filter(x => x.key !== "unknown" && !x.key.startsWith("x.") && !x.variant) ?? [];
     return CATS.map(c => ({ c, name: all.find(x => x.cat === c)?.cat_name ?? c, syms: all.filter(x => x.cat === c && match(x)).sort((a, b) => Number(a.rare) - Number(b.rare)) })).filter(g => g.syms.length);
   });
   const presets = createMemo(() => { const s = q().trim().toLowerCase(); return PRESETS.filter(p => !s || p[0].toLowerCase().includes(s) || p[2].toLowerCase().includes(s)); });

@@ -90,9 +90,9 @@ export interface Port { x: number; y: number; dir: number; name: string; signal:
 export interface Field { key: string; label: string; q: string; type: string; choices: string[]; dexpi: string; required: boolean; from: string; group?: string }
 export interface ClassInfo { name: string; label: string; parent: string | null; symbols: string[]; attrs: Field[] }
 export interface UserAttr { class: string; attr: Field }
-export interface SymInfo { key: string; name: string; cat: Cat; cat_name: string; w: number; h: number; ports: Port[]; prefix: string; inline: boolean; terminal: boolean; rare: boolean; svg: string; texts: Prim[]; class: string; fields: Field[] }
+export interface SymInfo { key: string; name: string; cat: Cat; cat_name: string; w: number; h: number; ports: Port[]; prefix: string; inline: boolean; terminal: boolean; rare: boolean; variant: boolean; body: string; act: string; svg: string; texts: Prim[]; class: string; fields: Field[] }
 export interface Size { nps: string; od: number; schedules: [string, number][] }
-export interface Library { symbols: SymInfo[]; kinds: [Kind, string][]; line_fields: Field[]; classes: ClassInfo[]; sizes: Size[]; sizes_source: string; limits: Limit[] }
+export interface Library { symbols: SymInfo[]; kinds: [Kind, string][]; line_fields: Field[]; classes: ClassInfo[]; sizes: Size[]; sizes_source: string; limits: Limit[]; actuators: [string, string][] }
 export interface Shown { q: string; label: string; factor: number; offset: number }
 export interface Example { id: string; name: string; what: string }
 export interface Col { key: string; label: string; q: string; edit: boolean; num: boolean }

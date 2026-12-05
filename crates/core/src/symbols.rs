@@ -94,6 +94,12 @@ pub struct Sym {
     pub terminal: bool,
     /// Rare in practice: shown after the others in the palette.
     pub rare: bool,
+    /// A valve body with an actuator, made from the two (0.11.17): not in the palette; the
+    /// Inspector's Body and Actuator choose it.
+    pub variant: bool,
+    /// The valve body it is (its own key for a body that takes an actuator), and its actuator.
+    pub body: &'static str,
+    pub act: &'static str,
 }
 
 const fn p(x: f64, y: f64, dir: u8, name: &'static str) -> Port {
@@ -180,6 +186,16 @@ fn defs() -> Vec<(Def, Vec<Port>)> {
         (Def("check", "Check valve", Valve, 8.0, 5.0, "p -4 -2.5 -4 2.5 3 0; l 3 -2.5 3 2.5; l 3 0 4 0", "HV", 1), io(4.0)),
         (Def("nonslam", "Non-slam check valve", Valve, 8.0, 6.0, "f -4 -2.5 -4 2.5 3 0; l 3 -2.5 3 2.5; l 3 0 4 0; l -1 -2 -1 -3.5 1 -3.5", "HV", 1), io(4.0)),
         (Def("threeway", "Three-way valve", Valve, 8.0, 8.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; p -2.5 4 0 0 2.5 4", "HV", 0), vec![p(-4.0, 0.0, 2, "a"), p(4.0, 0.0, 0, "b"), p(0.0, 4.0, 1, "c")]),
+        // 0.11.17: more valve bodies (ISO 10628-2), each also with every actuator (below).
+        (Def("angle", "Angle valve", Valve, 8.0, 8.0, "p -4 -2.5 0 0 -4 2.5; p -2.5 4 0 0 2.5 4", "HV", 1), vec![p(-4.0, 0.0, 2, "in"), p(0.0, 4.0, 1, "out")]),
+        (Def("fourway", "Four-way valve", Valve, 8.0, 8.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; p -2.5 4 0 0 2.5 4; p -2.5 -4 0 0 2.5 -4", "HV", 4), vec![p(-4.0, 0.0, 2, "a"), p(4.0, 0.0, 0, "b"), p(0.0, 4.0, 1, "c"), p(0.0, -4.0, 3, "d")]),
+        (Def("knife_gate", "Knife gate valve", Valve, 8.0, 8.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; l 0 -2.5 0 3.5; l -1 3.5 1 3.5", "HV", 1), io(4.0)),
+        (Def("pinch", "Pinch valve", Valve, 8.0, 8.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; a 0 -3.6 1.4 0 180; a 0 3.6 1.4 180 360", "HV", 5), io(4.0)),
+        (Def("slide", "Slide valve", Valve, 8.0, 5.0, "p -4 -2.5 -0.6 -0.5 -0.6 0.5 -4 2.5; p 4 -2.5 0.6 -0.5 0.6 0.5 4 2.5; l -0.6 -2.5 -0.6 2.5; l 0.6 -2.5 0.6 2.5", "HV", 5), io(4.0)),
+        (Def("dbb", "Double block and bleed valve", Valve, 18.0, 16.0, "p -9 -2.5 -5 0 -9 2.5; p -1 -2.5 -5 0 -1 2.5; p 1 -2.5 5 0 1 2.5; p 9 -2.5 5 0 9 2.5; l -1 0 1 0; l 0 0 0 -3; p -1.5 -3 0 -5 1.5 -3; p -1.5 -7 0 -5 1.5 -7; l 0 -7 0 -8", "HV", 1), io(9.0)),
+        (Def("stop_check", "Stop-check valve", Valve, 8.0, 10.0, "p -4 -2.5 -4 2.5 3 0; l 3 -2.5 3 2.5; l 3 0 4 0; l 0 -1.1 0 -4.5; l -2 -4.5 2 -4.5", "HV", 1), io(4.0)),
+        (Def("excess_flow", "Excess flow valve", Valve, 8.0, 10.0, "p -4 -2.5 -4 2.5 3 0; l 3 -2.5 3 2.5; l 3 0 4 0; t 0 -4.2 2 EF", "HV", 5), io(4.0)),
+        (Def("float_valve", "Float valve", Valve, 10.0, 12.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; l 0 0 0 -4 3 -4; c 4.6 -4 1.6", "HV", 5), io(4.0)),
         // ---------- control and relief
         (Def("cv_pneu", "Control valve, pneumatic", Control, 8.0, 16.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; l 0 0 0 -5; l -3 -5 3 -5; a 0 -5 3 180 360", "CV", 1), cvp(-8.0)),
         (Def("cv_motor", "Control valve, motor", Control, 8.0, 19.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; l 0 0 0 -4.5; c 0 -7 2.5; t 0 -7 2.6 M", "CV", 1), cvp(-9.5)),
@@ -187,12 +203,14 @@ fn defs() -> Vec<(Def, Vec<Port>)> {
         (Def("psv", "Pressure safety valve", Control, 10.0, 14.0, "p -2.5 5 2.5 5 0 0; p 5 -2.5 5 2.5 0 0; l 0 0 0 -1.5 -1.8 -2.3 1.8 -3.6 -1.8 -4.9 1.8 -6.2 0 -7; l -2 -7 2 -7", "PSV", 0), vec![p(0.0, 5.0, 1, "inlet"), p(5.0, 0.0, 0, "outlet")]),
         (Def("regulator", "Pressure regulator", Control, 8.0, 14.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; l 0 0 0 -4; l -3 -4 3 -4; a 0 -4 3 180 360; l 3 -4 6 -4 6 -1", "PCV", 1), io(4.0)),
         (Def("rupture", "Rupture disc", Control, 8.0, 8.0, "l 0 4 0 1; l -3 1 3 1; l -3 -1 3 -1; a 0 1.5 2.6 205 335; l 0 -1 0 -4", "PSE", 0), vec![p(0.0, 4.0, 1, "inlet"), p(0.0, -4.0, 3, "outlet")]),
+        (Def("arv", "Automatic recirculation valve", Control, 8.0, 10.0, "r -4 -3 8 6; t 0 0 2 ARV; l 0 3 0 5", "ARV", 4), vec![p(-4.0, 0.0, 2, "inlet"), p(4.0, 0.0, 0, "outlet"), p(0.0, 5.0, 1, "bypass")]),
+        (Def("deluge", "Deluge valve", Control, 8.0, 18.0, "p -4 -2.5 0 0 -4 2.5; p 4 -2.5 0 0 4 2.5; l 0 0 0 -4.5; r -2.5 -9 5 4.5; t 0 -6.75 2.6 D", "DV", 5), cvp(-9.0)),
         (Def("breather", "Breather valve", Control, 10.0, 10.0, "r -4 -4 8 6; l 0 2 0 4; l -2 -1 -2 -3; l -3 -2 -2 -3 -1 -2; l 2 -3 2 -1; l 1 -2 2 -1 3 -2", "PVSV", 6), vec![p(0.0, 4.0, 1, "inlet")]),
         // ---------- fittings and specials
         (Def("reducer_con", "Concentric reducer", Fitting, 6.0, 6.0, "p -3 -3 3 -1.5 3 1.5 -3 3", "", 1), io(3.0)),
         (Def("reducer_ecc", "Eccentric reducer", Fitting, 6.0, 6.0, "p -3 -3 3 -3 3 0 -3 3", "", 1), io(3.0)),
         (Def("blind", "Blind flange", Fitting, 3.0, 7.0, "l -1.5 0 -0.6 0; f -0.6 -3.5 0.6 -3.5 0.6 3.5 -0.6 3.5", "", 2), vec![p(-1.5, 0.0, 2, "in")]),
-        (Def("spectacle", "Spectacle blind", Fitting, 4.0, 14.0, "l -2 0 -0.5 0; l 0.5 0 2 0; f -0.5 -3 0.5 -3 0.5 3 -0.5 3; l 0 -3 0 -4; c 0 -5.5 1.5", "", 1), io(2.0)),
+        (Def("spectacle", "Spectacle blind, closed", Fitting, 4.0, 14.0, "l -2 0 -0.5 0; l 0.5 0 2 0; f -0.5 -3 0.5 -3 0.5 3 -0.5 3; l 0 -3 0 -4; c 0 -5.5 1.5", "", 1), io(2.0)),
         (Def("spacer", "Ring spacer", Fitting, 4.0, 7.0, "l -2 0 -0.6 0; l 0.6 0 2 0; p -0.6 -3.5 0.6 -3.5 0.6 3.5 -0.6 3.5; l 0 -3.5 0 -1; l 0 1 0 3.5", "", 5), io(2.0)),
         (Def("strainer_y", "Strainer, Y-type", Fitting, 8.0, 7.0, "l -4 0 4 0; l -2 0 1 4; l 0 0 3 4; l 1 4 3 4; d -1 1 1.5 3.5", "S", 1), io(4.0)),
         (Def("strainer_basket", "Strainer, basket", Fitting, 8.0, 8.0, "l -4 0 -3 0; l 3 0 4 0; r -3 -3 6 7; d -2 -2 -2 3 2 3 2 -2", "S", 1), io(4.0)),
@@ -204,6 +222,26 @@ fn defs() -> Vec<(Def, Vec<Port>)> {
         (Def("exp_joint", "Expansion joint", Fitting, 8.0, 6.0, "l -4 0 -3 0; l 3 0 4 0; l -3 -3 -2 -2 -1 -3 0 -2 1 -3 2 -2 3 -3; l -3 3 -2 2 -1 3 0 2 1 3 2 2 3 3; l -3 -3 -3 3; l 3 -3 3 3", "EJ", 1), io(4.0)),
         (Def("drain", "Drain", Fitting, 5.0, 9.0, "l 0 -4 0 -2.5; p -1.8 -2.5 0 0.5 1.8 -2.5; p -1.8 3.5 0 0.5 1.8 3.5; l 0 3.5 0 4.5; l -1.6 4.5 1.6 4.5", "", 2), vec![p(0.0, -4.0, 3, "in")]),
         (Def("vent", "Vent", Fitting, 6.0, 8.0, "l 0 4 0 -1; a 1.6 -1 1.6 180 360; l 3.2 -1 3.2 1", "", 2), vec![p(0.0, 4.0, 1, "in")]),
+        // 0.11.17: piping items (ISO 10628-2).
+        (Def("flange", "Flange pair", Fitting, 4.0, 6.0, "l -2 0 -0.5 0; l 0.5 0 2 0; l -0.5 -2.5 -0.5 2.5; l 0.5 -2.5 0.5 2.5", "", 5), io(2.0)),
+        (Def("flange_ins", "Insulating flange", Fitting, 4.0, 10.0, "l -2 0 -0.5 0; l 0.5 0 2 0; l -0.5 -2.5 -0.5 2.5; l 0.5 -2.5 0.5 2.5; f -0.5 -2.5 0.5 -2.5 0.5 2.5 -0.5 2.5; t 0 -4.2 1.8 IF", "", 1), io(2.0)),
+        (Def("spectacle_open", "Spectacle blind, open", Fitting, 4.0, 14.0, "l -2 0 -0.5 0; l 0.5 0 2 0; p -0.5 -3 0.5 -3 0.5 3 -0.5 3; l 0 -3 0 -4; fc 0 -5.5 1.5", "", 1), io(2.0)),
+        (Def("union", "Union", Fitting, 6.0, 5.0, "l -3 0 -0.8 0; l 0.8 0 3 0; l -0.8 -2 -0.8 2; l 0.8 -2 0.8 2; l -0.8 0 0.8 0", "", 5), io(3.0)),
+        (Def("spool", "Removable spool", Fitting, 8.0, 9.0, "l -4 0 4 0; l -3 -2 -3 2; l 3 -2 3 2; t 0 -3.6 1.8 RS", "", 1), io(4.0)),
+        (Def("quick_coupling", "Quick coupling", Fitting, 6.0, 4.0, "l -3 0 -1.2 0; p -1.2 -1.5 0 -1.5 1.2 0 0 1.5 -1.2 1.5; l 1.2 0 3 0", "", 5), io(3.0)),
+        (Def("barred_tee", "Barred tee", Fitting, 8.0, 8.0, "l -4 0 4 0; l 0 0 0 4; l -1.6 1.2 1.6 1.2; l -1.6 2.2 1.6 2.2", "", 4), vec![p(-4.0, 0.0, 2, "run in"), p(4.0, 0.0, 0, "run out"), p(0.0, 4.0, 1, "branch")]),
+        (Def("cap", "Pipe cap", Fitting, 5.0, 5.0, "l -2.5 0 0 0; a 0 0 2 270 450", "", 2), vec![p(-2.5, 0.0, 2, "in")]),
+        (Def("cap_thread", "Threaded cap", Fitting, 5.0, 5.0, "l -2.5 0 -0.5 0; p -0.5 -2 2 -2 2 2 -0.5 2; l -0.5 -0.7 2 -0.7; l -0.5 0.7 2 0.7", "", 2), vec![p(-2.5, 0.0, 2, "in")]),
+        (Def("pipe_plug", "Pipe plug", Fitting, 5.0, 4.0, "l -2.5 0 -0.5 0; f -0.5 -1.5 1.5 -1.5 2.5 0 1.5 1.5 -0.5 1.5", "", 2), vec![p(-2.5, 0.0, 2, "in")]),
+        (Def("hose_conn", "Hose connection", Fitting, 6.0, 5.0, "l -3 0 0 0; l 0 -2 0 2; l 0 -1.2 2.5 -1.2; l 0 1.2 2.5 1.2; l 2.5 -2 2.5 2", "HC", 2), vec![p(-3.0, 0.0, 2, "in")]),
+        (Def("tundish", "Tundish", Fitting, 6.0, 8.0, "l -3 -3 -1 1 1 1 3 -3; l 0 1 0 4", "", 2), vec![p(0.0, 4.0, 1, "out")]),
+        (Def("quill", "Injection quill", Fitting, 6.0, 9.0, "l 0 -4.5 0 1.5; f -1.2 1.5 1.2 1.5 0 3.5; l -2.5 -1.5 2.5 -1.5; t 2.8 -3.4 1.6 IQ", "", 2), vec![p(0.0, -4.5, 3, "inlet")]),
+        (Def("corr_coupon", "Corrosion coupon", Fitting, 6.0, 9.0, "r -2.2 -4.5 4.4 4; t 0 -2.5 1.6 CC; l 0 -0.5 0 4.5", "CC", 2), vec![p(0.0, 4.5, 1, "process")]),
+        (Def("corr_probe", "Corrosion probe", Fitting, 6.0, 9.0, "r -2.2 -4.5 4.4 4; t 0 -2.5 1.6 CP; l 0 -0.5 0 3; l -0.8 3 0 4.5 0.8 3", "CP", 2), vec![p(0.0, 4.5, 1, "process")]),
+        (Def("strainer_t", "Strainer, T-type", Fitting, 8.0, 9.0, "l -4 0 4 0; l -2 0 -2 4.5 2 4.5 2 0; d -1 0.8 -1 3.6 1 3.6 1 0.8", "S", 1), io(4.0)),
+        (Def("strainer_cone", "Strainer, temporary conical", Fitting, 8.0, 6.0, "l -4 0 -2 0; l 2 0 4 0; l -2 -2.5 -2 2.5; d -2 -2.2 2 0 -2 2.2", "S", 1), io(4.0)),
+        (Def("strainer_duplex", "Strainer, duplex", Fitting, 12.0, 8.0, "l -6 0 -5 0; l 5 0 6 0; r -5 -3 4 6.5; r 1 -3 4 6.5; d -4 -2 -4 2.5 -2 2.5 -2 -2; d 2 -2 2 2.5 4 2.5 4 -2; l -1 0 1 0", "S", 5), io(6.0)),
+        (Def("silencer", "Silencer", Fitting, 10.0, 6.0, "l -5 0 -3 0; l 3 0 5 0; r -3 -2.5 6 5; l -1 -2.5 -1 2.5; l 1 -2.5 1 2.5", "SL", 5), io(5.0)),
         (Def("sample", "Sample point", Fitting, 6.0, 10.0, "l 0 -4.5 0 -3; p -1.6 -3 0 -0.5 1.6 -3; p -1.6 2 0 -0.5 1.6 2; c 0 3.5 1.4", "SC", 2), vec![p(0.0, -4.5, 3, "in")]),
         // ---------- instruments (ISA-5.1 bubbles; the tag is written inside)
         (Def("inst_field", "Instrument, field-mounted", Instrument, 11.0, 11.0, "c 0 0 5.5", "", 0), bubble_ports(5.5)),
@@ -239,11 +277,75 @@ static LIB: std::sync::OnceLock<Vec<Sym>> = std::sync::OnceLock::new();
 /// Every symbol in the library.
 pub fn all() -> &'static [Sym] {
     LIB.get_or_init(|| {
-        defs()
+        let base = defs()
             .into_iter()
-            .map(|(Def(key, name, cat, w, h, draw, prefix, flags), ports)| Sym { key, name, cat, w, h, ports, draw, prefix, inline: flags & 1 != 0, terminal: flags & 2 != 0, rare: flags & 4 != 0 })
-            .collect()
+            .map(|(Def(key, name, cat, w, h, draw, prefix, flags), ports)| {
+                let (body, act) = match key {
+                    "cv_pneu" => ("gate", "diaph"),
+                    "cv_motor" => ("gate", "motor"),
+                    "cv_solenoid" => ("gate", "sol"),
+                    k if BODIES.contains(&k) => (k, ""),
+                    _ => ("", ""),
+                };
+                Sym { key, name, cat, w, h, ports, draw, prefix, inline: flags & 1 != 0, terminal: flags & 2 != 0, rare: flags & 4 != 0, variant: false, body, act }
+            })
+            .collect::<Vec<_>>();
+        let variants: Vec<Sym> = BODIES.iter().filter_map(|b| base.iter().find(|s| s.key == *b)).flat_map(|b| ACTUATORS.iter().map(move |a| with_actuator(b, a))).collect();
+        base.into_iter().chain(variants).collect()
     })
+}
+
+/// The valve bodies that take an actuator (0.11.17), in the order the Inspector lists them.
+pub const BODIES: [&str; 12] = ["gate", "globe", "ball", "butterfly", "plug", "needle", "diaphragm", "angle", "threeway", "knife_gate", "pinch", "slide"];
+
+/// An actuator (ISA-5.1, ISO 10628-2): its key, name, drawing above the body's stem (y up to
+/// `top`), the tag prefix a valve with it takes, and whether it takes a signal at its top.
+pub struct Actuator {
+    pub key: &'static str,
+    pub name: &'static str,
+    draw: &'static str,
+    top: f64,
+    prefix: &'static str,
+    signal: bool,
+}
+
+pub const ACTUATORS: [Actuator; 8] = [
+    Actuator { key: "hw", name: "handwheel", draw: "l 0 0 0 -4.5; l -2.5 -4.5 2.5 -4.5", top: -4.5, prefix: "HV", signal: false },
+    Actuator { key: "gear", name: "gearbox", draw: "l 0 0 0 -4; r -2 -7 4 3; l -2 -5.5 2 -5.5; l 0 -7 0 -8.5; l -2 -8.5 2 -8.5", top: -8.5, prefix: "HV", signal: false },
+    Actuator { key: "diaph", name: "diaphragm actuator", draw: "l 0 0 0 -5; l -3 -5 3 -5; a 0 -5 3 180 360", top: -8.0, prefix: "CV", signal: true },
+    Actuator { key: "piston", name: "piston actuator, single-acting", draw: "l 0 0 0 -4; r -3 -8.5 6 4.5; l -3 -6.25 3 -6.25; l -1.5 -6.25 -0.75 -7.4 0 -6.25 0.75 -7.4 1.5 -6.25", top: -8.5, prefix: "XV", signal: true },
+    Actuator { key: "piston2", name: "piston actuator, double-acting", draw: "l 0 0 0 -4; r -3 -8.5 6 4.5; l -3 -6.25 3 -6.25; l -4.5 -7.4 -3 -7.4; l 3 -5.1 4.5 -5.1", top: -8.5, prefix: "XV", signal: true },
+    Actuator { key: "motor", name: "electric motor actuator", draw: "l 0 0 0 -4.5; c 0 -7 2.5; t 0 -7 2.6 M", top: -9.5, prefix: "MOV", signal: true },
+    Actuator { key: "sol", name: "solenoid actuator", draw: "l 0 0 0 -5; r -2.5 -9 5 4; t 0 -7 2.6 S", top: -9.0, prefix: "XV", signal: true },
+    Actuator { key: "eh", name: "electro-hydraulic actuator", draw: "l 0 0 0 -4.5; r -3 -9 6 4.5; t 0 -6.75 2.2 EH", top: -9.0, prefix: "XV", signal: true },
+];
+
+/// A valve body with an actuator: the body's drawing and ports, the actuator on its stem.
+fn with_actuator(b: &Sym, a: &'static Actuator) -> Sym {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let mut ports = b.ports.clone();
+    if a.signal {
+        ports.push(s(0.0, a.top, 3, "signal"));
+    }
+    // Centred on the body: as tall above as below, so it turns and mirrors round the body.
+    let h = b.h.max(2.0 * -a.top);
+    let powered = a.signal;
+    Sym {
+        key: leak(format!("{}-{}", b.key, a.key)),
+        name: leak(format!("{}, {}", b.name, a.name)),
+        cat: if powered { Cat::Control } else { Cat::Valve },
+        w: b.w.max(6.0),
+        h,
+        ports,
+        draw: leak(format!("{}; {}", b.draw, a.draw)),
+        prefix: a.prefix,
+        inline: b.inline,
+        terminal: b.terminal,
+        rare: true,
+        variant: true,
+        body: b.key,
+        act: a.key,
+    }
 }
 
 /// A symbol: one of ours, or a library symbol registered from a client's legend (`symlib`).
@@ -403,6 +505,9 @@ pub struct SymInfo {
     pub inline: bool,
     pub terminal: bool,
     pub rare: bool,
+    pub variant: bool,
+    pub body: &'static str,
+    pub act: &'static str,
     /// The drawing without its text, for the sprite (`<use>`).
     pub svg: String,
     /// The symbol's own letters (M, S, T…), drawn upright by the window.
@@ -421,7 +526,7 @@ pub fn sym_info(s: &'static Sym) -> SymInfo {
     let ps = parse(s.draw);
     let (texts, shapes): (Vec<Prim>, Vec<Prim>) = ps.into_iter().partition(|p| matches!(p, Prim::Text { .. }));
     let class = crate::classes::class_name_for(s.key);
-    SymInfo { key: s.key, name: s.name, cat: s.cat, cat_name: s.cat.name(), w: s.w, h: s.h, ports: s.ports.clone(), prefix: s.prefix, inline: s.inline, terminal: s.terminal, rare: s.rare, svg: svg(&shapes), texts, fields: crate::classes::attrs(None, &class), class }
+    SymInfo { key: s.key, name: s.name, cat: s.cat, cat_name: s.cat.name(), w: s.w, h: s.h, ports: s.ports.clone(), prefix: s.prefix, inline: s.inline, terminal: s.terminal, rare: s.rare, variant: s.variant, body: s.body, act: s.act, svg: svg(&shapes), texts, fields: crate::classes::attrs(None, &class), class }
 }
 
 #[cfg(test)]
@@ -450,6 +555,41 @@ mod tests {
         for c in Cat::ALL {
             assert!(lib.iter().any(|s| s.cat == c), "no symbols in {c:?}");
         }
+    }
+
+    /// Every valve body with every actuator (0.11.17): the body's ports and drawing, the
+    /// actuator's signal on top when powered, the class that fits, and a valve on a line swapped
+    /// to another actuator and back keeps its lines; DXF writes the combined block.
+    #[test]
+    fn valve_bodies_take_every_actuator() {
+        for b in BODIES {
+            let body = builtin(b).unwrap_or_else(|| panic!("no body {b}"));
+            assert_eq!((body.body, body.act, body.variant), (b, "", false));
+            for a in &ACTUATORS {
+                let v = get(&format!("{b}-{}", a.key)).unwrap_or_else(|| panic!("no {b}-{}", a.key));
+                assert!(v.variant && v.rare && v.body == b && v.act == a.key);
+                assert_eq!(v.ports.iter().filter(|q| !q.signal).count(), body.ports.iter().filter(|q| !q.signal).count());
+                assert_eq!(v.ports.iter().any(|q| q.signal && q.name == "signal"), a.signal, "{}", v.key);
+                assert!(v.draw.starts_with(body.draw));
+                let class = crate::classes::class_name_for(v.key);
+                if a.signal { assert_eq!(class, "OperatedValve", "{}", v.key) } else { assert_eq!(class, crate::classes::class_name_for(b), "{}", v.key) }
+            }
+        }
+        assert_eq!((get("cv_pneu").unwrap().body, get("cv_pneu").unwrap().act), ("gate", "diaph"));
+        let mut d = crate::doc::Doc::new(crate::examples::get("pump").unwrap());
+        let it = d.p.items.iter().find(|i| i.sym == "gate" && d.p.lines.iter().any(|l| matches!(l.a, crate::model::End::Port { item, .. } if item == i.id) || matches!(l.b, crate::model::End::Port { item, .. } if item == i.id))).expect("a gate valve on a line").clone();
+        let on = |d: &crate::doc::Doc| d.p.lines.iter().filter(|l| [&l.a, &l.b].iter().any(|e| matches!(e, crate::model::End::Port { item, .. } if *item == it.id))).count();
+        let n = on(&d);
+        d.apply(crate::doc::Op::SwapSymbol { item: it.id, sym: "gate-piston".into() }).unwrap();
+        assert_eq!((d.p.item(it.id).unwrap().sym.as_str(), on(&d)), ("gate-piston", n));
+        let sheet = d.p.sheets.iter().find(|s| s.id == it.sheet).unwrap().clone();
+        let dxf = crate::dxf::write(&d.p, &sheet);
+        assert!(dxf.contains("SYM_GATE-PISTON"));
+        // Read back, the block is the same symbol.
+        let scan = crate::convert::scan(&dxf).unwrap();
+        assert_eq!(crate::convert::suggested(&scan).get("SYM_GATE-PISTON").map(String::as_str), Some("gate-piston"));
+        d.apply(crate::doc::Op::SwapSymbol { item: it.id, sym: "gate".into() }).unwrap();
+        assert_eq!((d.p.item(it.id).unwrap().sym.as_str(), on(&d)), ("gate", n));
     }
 
     #[test]

@@ -68,7 +68,11 @@ pub fn get(name: &str) -> Option<&'static Class> {
 
 /// The class a symbol draws by default.
 pub fn for_symbol(sym: &str) -> Option<&'static Class> {
-    all().iter().find(|c| c.symbols.iter().any(|s| s == sym))
+    all().iter().find(|c| c.symbols.iter().any(|s| s == sym)).or_else(|| {
+        // A valve body with an actuator (0.11.17): powered, an operated valve; by hand, its body's class.
+        let s = crate::symbols::builtin(sym).filter(|s| s.variant)?;
+        if s.cat == crate::symbols::Cat::Control { get("OperatedValve") } else { all().iter().find(|c| c.symbols.iter().any(|x| x == s.body)) }
+    })
 }
 
 /// The class and its ancestors, the root first.

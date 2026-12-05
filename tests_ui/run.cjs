@@ -1575,6 +1575,31 @@ const shots = process.env.SHOTS;
     check("and Undo turns it back", JSON.stringify((await shapes()).at(-1).g) === before);
   }
 
+  // 91. Valve bodies and actuators (0.11.17): a gate valve given a diaphragm actuator in the
+  // Inspector and back, its lines kept; the palette lists bodies and the new piping items, not
+  // every combination.
+  await openEx("Pump transfer");
+  {
+    const pr = await project();
+    const it = pr.items.find(i => i.sym === "gate");
+    const nLines = pr2 => pr2.lines.filter(l => [l.a, l.b].some(e => e.at === "port" && e.item === it.id)).length;
+    const n0 = nLines(pr);
+    await p.evaluate(([x, y]) => window.__centre(x, y), [it.x, it.y]); await p.waitForTimeout(300);
+    const q = await p.evaluate(([x, y]) => window.__toScreen(x, y), [it.x, it.y]);
+    await side("inspector"); await p.mouse.click(q[0], q[1]); await p.waitForTimeout(400);
+    check("a valve's Inspector offers its actuator", !!(await p.$(".insp select.swapact")) && (await p.$$eval(".insp select.swapact option", o => o.length)) === 9);
+    await p.selectOption(".insp select.swapact", "diaph"); await p.waitForTimeout(500);
+    let pr2 = await project();
+    check("choosing Diaphragm makes it a gate valve with a diaphragm actuator, its lines kept", pr2.items.find(i => i.id === it.id)?.sym === "gate-diaph" && nLines(pr2) === n0, pr2.items.find(i => i.id === it.id)?.sym);
+    check("the Symbol list still shows its body", (await p.inputValue(".insp select.swapsym")) === "gate");
+    await p.selectOption(".insp select.swapact", ""); await p.waitForTimeout(500);
+    pr2 = await project();
+    check("and None makes it a plain gate valve again", pr2.items.find(i => i.id === it.id)?.sym === "gate" && nLines(pr2) === n0);
+    await side("symbols"); await p.waitForTimeout(300);
+    const titles = await p.$$eval(".psym", b => b.map(x => x.getAttribute("title") ?? ""));
+    check("the palette has the new bodies and piping items, not every combination", ["Angle valve", "Knife gate valve", "Removable spool", "Injection quill", "Spectacle blind, open"].every(n => titles.some(t => t.startsWith(n))) && !titles.some(t => t.includes("diaphragm actuator")), titles.length);
+  }
+
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without
   // scrolling, the drawing keeps its room, and a stale "big windows as tabs" choice from 0.11.2

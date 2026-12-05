@@ -25,7 +25,7 @@ export const ArrangementsSec = () => {
   const set = (i: number, x: Partial<Arrangement>) => save(arr().map((a, j) => (j === i ? { ...a, ...x } : a)));
   const setPart = (i: number, k: number, x: Partial<ArrangementPart>) => set(i, { parts: arr()[i].parts.map((p, j) => (j === k ? { ...p, ...x } : p)) });
   const classes = createMemo(() => (lib()?.classes ?? []).map(c => [c.name, c.label] as [string, string]));
-  const syms = createMemo(() => (lib()?.symbols ?? []).filter(s => ["valve", "control", "fitting", "instrument", "primary"].includes(s.cat)).map(s => [s.key, s.name] as [string, string]));
+  const syms = createMemo(() => (lib()?.symbols ?? []).filter(s => !s.variant && ["valve", "control", "fitting", "instrument", "primary"].includes(s.cat)).map(s => [s.key, s.name] as [string, string]));
   return (
     <div class="arrsec">
       <For each={arr()} fallback={<p class="muted small">No arrangements.</p>}>{(a, i) => <details class="arrbox">

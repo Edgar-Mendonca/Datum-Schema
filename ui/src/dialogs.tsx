@@ -44,7 +44,7 @@ export const quickInsert = (at: Pt) => openDialog(() => {
   const [q, setQ] = createSignal(""), [k, setK] = createSignal(0);
   const list = createMemo(() => {
     const s = q().trim().toLowerCase();
-    const syms = (lib()?.symbols ?? []).filter(x => x.key !== "unknown" && (!s || x.name.toLowerCase().includes(s) || x.cat_name.toLowerCase().includes(s))).map(x => ({ sym: x.key, tag: undefined as string | undefined, name: x.name, cat: x.cat_name }));
+    const syms = (lib()?.symbols ?? []).filter(x => x.key !== "unknown" && (!x.variant || !!s) && (!s || x.name.toLowerCase().includes(s) || x.cat_name.toLowerCase().includes(s))).map(x => ({ sym: x.key, tag: undefined as string | undefined, name: x.name, cat: x.cat_name }));
     const pre = PRESETS.filter(p => s && (p[0].toLowerCase() === s || p[2].toLowerCase().includes(s))).map(p => ({ sym: p[1], tag: p[0], name: `${p[2]} (${p[0]})`, cat: "Instruments" }));
     return [...pre, ...syms].slice(0, 30);
   });
