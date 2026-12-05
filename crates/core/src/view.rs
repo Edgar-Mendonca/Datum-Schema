@@ -374,7 +374,7 @@ pub fn sheet(p: &Project, s: &Sheet, net: &Net, hyd: &[Option<Hyd>]) -> SheetVie
             }
             let sc = it.scale;
             match cat {
-                Cat::Instrument => {
+                Cat::Instrument if symbols::bubble(&it.sym) => {
                     let (l, n) = crate::tags::loop_of(p.tag_of(it));
                     texts.push(text([it.x, it.y - 1.5 * sc], 2.5 * sc, l, 1, true));
                     texts.push(text([it.x, it.y + 2.0 * sc], 2.2 * sc, n, 1, false));

@@ -1604,6 +1604,27 @@ const shots = process.env.SHOTS;
     check("the palette has the new bodies and piping items, not every combination", news.length === 6 && combos.length === 0, JSON.stringify({ news, combos }));
   }
 
+  // 92. Instruments of ISA-5.1 (0.11.18): the kinds and places, function blocks, lights and flow
+  // elements in the palette; a field instrument swapped for a computer function in the control
+  // room keeps its tag.
+  await openEx("Pump transfer");
+  {
+    await side("symbols"); await p.waitForTimeout(300);
+    const has = [];
+    for (const n of ["Computer function, control room", "Programmable logic, behind a local panel", "Function block, sum", "Function block, high select", "Pilot light", "Push-button station, start and stop", "Venturi tube", "Level gauge glass"]) { await p.fill(".psearch", n); await p.waitForTimeout(150); if ((await p.$$eval(".psym", b => b.map(x => x.getAttribute("title") ?? ""))).some(t => t.startsWith(n))) has.push(n); }
+    await p.fill(".psearch", "");
+    check("the palette has the instruments of ISA-5.1, function blocks, lights and flow elements", has.length === 8, JSON.stringify(has));
+    const pr = await project();
+    const it = pr.items.find(i => i.sym === "inst_field");
+    const tag = pr.objects.find(o => o.id === it.obj)?.tag;
+    await p.evaluate(([x, y]) => window.__centre(x, y), [it.x, it.y]); await p.waitForTimeout(300);
+    const q = await p.evaluate(([x, y]) => window.__toScreen(x, y), [it.x, it.y]);
+    await side("inspector"); await p.mouse.click(q[0], q[1]); await p.waitForTimeout(400);
+    await p.selectOption(".insp select.swapsym", "comp_panel").catch(() => {}); await p.waitForTimeout(500);
+    const pr2 = await project();
+    check("a field instrument becomes a computer function in the control room, its tag kept", pr2.items.find(i => i.id === it.id)?.sym === "comp_panel" && pr2.objects.find(o => o.id === it.obj)?.tag === tag && !!tag, `${pr2.items.find(i => i.id === it.id)?.sym} ${tag}`);
+  }
+
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without
   // scrolling, the drawing keeps its room, and a stale "big windows as tabs" choice from 0.11.2

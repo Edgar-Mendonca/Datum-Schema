@@ -113,6 +113,10 @@ const fn s(x: f64, y: f64, dir: u8, name: &'static str) -> Port {
 fn io(x: f64) -> Vec<Port> {
     vec![p(-x, 0.0, 2, "in"), p(x, 0.0, 0, "out")]
 }
+/// The four signal ports of a square of half-width r.
+fn box_ports(r: f64) -> Vec<Port> {
+    bubble_ports(r)
+}
 /// The four signal ports of an instrument bubble of radius r.
 fn bubble_ports(r: f64) -> Vec<Port> {
     vec![s(0.0, r, 1, "bottom"), s(0.0, -r, 3, "top"), s(-r, 0.0, 2, "left"), s(r, 0.0, 0, "right")]
@@ -246,16 +250,68 @@ fn defs() -> Vec<(Def, Vec<Port>)> {
         // ---------- instruments (ISA-5.1 bubbles; the tag is written inside)
         (Def("inst_field", "Instrument, field-mounted", Instrument, 11.0, 11.0, "c 0 0 5.5", "", 0), bubble_ports(5.5)),
         (Def("inst_panel", "Instrument, control-room panel", Instrument, 11.0, 11.0, "c 0 0 5.5; l -5.5 0 5.5 0", "", 0), bubble_ports(5.5)),
-        (Def("inst_aux", "Instrument, local panel", Instrument, 11.0, 11.0, "c 0 0 5.5; d -5.5 0 5.5 0", "", 4), bubble_ports(5.5)),
+        // A local panel (an auxiliary place an operator can reach): two lines (ISA-5.1).
+        (Def("inst_aux", "Instrument, local panel", Instrument, 11.0, 11.0, "c 0 0 5.5; l -5.48 -0.5 5.48 -0.5; l -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
         (Def("inst_dcs", "Shared display (DCS)", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; c 0 0 5.5; l -5.5 0 5.5 0", "", 0), bubble_ports(5.5)),
         (Def("inst_plc", "Programmable logic (PLC)", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; p 0 -5.5 5.5 0 0 5.5 -5.5 0; l -5.5 0 5.5 0", "", 0), bubble_ports(5.5)),
+        // 0.11.18: the four kinds (discrete, shared display, computer function, PLC) in
+        // each of the four places (field; main panel, one line; local panel, two lines; behind a
+        // local panel, out of an operator's reach, two dashed lines), as ISA-5.1 draws them.
+        (Def("inst_auxin", "Instrument, behind a local panel", Instrument, 11.0, 11.0, "c 0 0 5.5; d -5.48 -0.5 5.48 -0.5; d -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
+        (Def("dcs_field", "Shared display, field-mounted", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; c 0 0 5.5", "", 4), bubble_ports(5.5)),
+        (Def("dcs_aux", "Shared display, local panel", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; c 0 0 5.5; l -5.48 -0.5 5.48 -0.5; l -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
+        (Def("dcs_auxin", "Shared display, behind a local panel", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; c 0 0 5.5; d -5.48 -0.5 5.48 -0.5; d -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
+        (Def("comp_field", "Computer function, field-mounted", Instrument, 11.0, 11.0, "p -5.5 0 -2.75 -4.76 2.75 -4.76 5.5 0 2.75 4.76 -2.75 4.76", "", 4), bubble_ports(5.5)),
+        (Def("comp_panel", "Computer function, control room", Instrument, 11.0, 11.0, "p -5.5 0 -2.75 -4.76 2.75 -4.76 5.5 0 2.75 4.76 -2.75 4.76; l -5.5 0 5.5 0", "", 0), bubble_ports(5.5)),
+        (Def("comp_aux", "Computer function, local panel", Instrument, 11.0, 11.0, "p -5.5 0 -2.75 -4.76 2.75 -4.76 5.5 0 2.75 4.76 -2.75 4.76; l -5.48 -0.5 5.48 -0.5; l -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
+        (Def("comp_auxin", "Computer function, behind a local panel", Instrument, 11.0, 11.0, "p -5.5 0 -2.75 -4.76 2.75 -4.76 5.5 0 2.75 4.76 -2.75 4.76; d -5.48 -0.5 5.48 -0.5; d -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
+        (Def("plc_field", "Programmable logic, field-mounted", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; p 0 -5.5 5.5 0 0 5.5 -5.5 0", "", 4), bubble_ports(5.5)),
+        (Def("plc_aux", "Programmable logic, local panel", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; p 0 -5.5 5.5 0 0 5.5 -5.5 0; l -5.48 -0.5 5.48 -0.5; l -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
+        (Def("plc_auxin", "Programmable logic, behind a local panel", Instrument, 11.0, 11.0, "r -5.5 -5.5 11 11; p 0 -5.5 5.5 0 0 5.5 -5.5 0; d -5.48 -0.5 5.48 -0.5; d -5.48 0.5 5.48 0.5", "", 4), bubble_ports(5.5)),
         (Def("inst_interlock", "Interlock logic", Instrument, 12.0, 12.0, "p 0 -6 6 0 0 6 -6 0", "", 0), bubble_ports(6.0)),
+        // Function blocks (ISA-5.1 computing functions): a square with what it does; the tag above it.
+        (Def("fb_sum", "Function block, sum", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 Σ", "", 0), box_ports(3.5)),
+        (Def("fb_avg", "Function block, average", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 2.0 Σ/n", "", 4), box_ports(3.5)),
+        (Def("fb_diff", "Function block, difference (subtract)", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 Δ", "", 4), box_ports(3.5)),
+        (Def("fb_mul", "Function block, multiply", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 ×", "", 4), box_ports(3.5)),
+        (Def("fb_div", "Function block, divide", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 ÷", "", 4), box_ports(3.5)),
+        (Def("fb_sqrt", "Function block, square root", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 √", "", 4), box_ports(3.5)),
+        (Def("fb_pow", "Function block, power", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 xⁿ", "", 4), box_ports(3.5)),
+        (Def("fb_fx", "Function block, characterise", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 2.0 f(x)", "", 4), box_ports(3.5)),
+        (Def("fb_int", "Function block, integrate", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 ∫", "", 4), box_ports(3.5)),
+        (Def("fb_deriv", "Function block, derivative", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 2.0 d/dt", "", 4), box_ports(3.5)),
+        (Def("fb_high", "Function block, high select", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 >", "", 0), box_ports(3.5)),
+        (Def("fb_low", "Function block, low select", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 <", "", 0), box_ports(3.5)),
+        (Def("fb_bias", "Function block, bias", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 ±", "", 4), box_ports(3.5)),
+        (Def("fb_hilim", "Function block, high limit", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 ≯", "", 4), box_ports(3.5)),
+        (Def("fb_lolim", "Function block, low limit", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 ≮", "", 4), box_ports(3.5)),
+        (Def("fb_gain", "Function block, gain (proportional)", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 K", "", 4), box_ports(3.5)),
+        (Def("fb_conv", "Function block, signal converter", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 2.0 I/P", "", 0), box_ports(3.5)),
+        (Def("fb_rev", "Function block, reverse action", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 2.0 REV", "", 4), box_ports(3.5)),
+        (Def("fb_onoff", "Function block, on-off", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 1.15 ON/OFF", "", 4), box_ports(3.5)),
+        (Def("fb_unspec", "Function block, unspecified function", Instrument, 7.0, 7.0, "r -3.5 -3.5 7 7; t 0 0 3.0 *", "", 4), box_ports(3.5)),
+        // Lights, push buttons and alarm devices; the tag above them.
+        (Def("pilot_light", "Pilot light", Instrument, 12.0, 12.0, "c 0 0 3.5; l 0 -4.5 0 -6; l 0 4.5 0 6; l -4.5 0 -6 0; l 4.5 0 6 0; l -3.2 -3.2 -4.2 -4.2; l 3.2 -3.2 4.2 -4.2; l -3.2 3.2 -4.2 4.2; l 3.2 3.2 4.2 4.2", "", 0), box_ports(3.5)),
+        (Def("pushbutton", "Push button", Instrument, 8.0, 6.0, "r -4 -3 8 6; c 0 0 1.8", "", 0), vec![s(0.0, 3.0, 1, "bottom"), s(-4.0, 0.0, 2, "left"), s(4.0, 0.0, 0, "right")]),
+        (Def("pushbutton2", "Push-button station, start and stop", Instrument, 12.0, 6.0, "r -6 -3 12 6; c -3 0 1.6; fc 3 0 1.6", "", 4), vec![s(0.0, 3.0, 1, "bottom"), s(-6.0, 0.0, 2, "left"), s(6.0, 0.0, 0, "right")]),
+        (Def("beacon", "Warning beacon", Instrument, 10.0, 10.0, "a 0 1 3 180 360; r -4 1 8 2; l 0 -3 0 -4.5; l -2.6 -1.4 -3.8 -2.4; l 2.6 -1.4 3.8 -2.4", "", 4), vec![s(0.0, 3.0, 1, "bottom")]),
+        (Def("horn", "Horn (audible alarm)", Instrument, 10.0, 10.0, "p -4 -1.5 -1.5 -1.5 2 -4 2 4 -1.5 1.5 -4 1.5", "", 4), vec![s(-4.0, 0.0, 2, "left")]),
         // ---------- primary elements
         (Def("orifice", "Orifice plate", Primary, 4.0, 8.0, "l -2 0 -0.7 0; l 0.7 0 2 0; l -0.7 -4 -0.7 4; l 0.7 -4 0.7 4", "FE", 1), { let mut v = io(2.0); v.push(s(0.0, -4.0, 3, "tap")); v }),
         (Def("magmeter", "Magnetic flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -2.5 7 5; t 0 0 2.6 M", "FE", 1), { let mut v = io(5.0); v.push(s(0.0, -2.5, 3, "signal")); v }),
         (Def("coriolis", "Coriolis flowmeter", Primary, 10.0, 7.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -2.5 7 5; l -2 1.5 -2 -1 2 -1 2 1.5", "FE", 1), { let mut v = io(5.0); v.push(s(0.0, -2.5, 3, "signal")); v }),
         (Def("vortex", "Vortex flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -2.5 7 5; l -2.5 0 -1.6 -1 -0.8 0 0 1 0.8 0 1.6 -1 2.5 0", "FE", 1), { let mut v = io(5.0); v.push(s(0.0, -2.5, 3, "signal")); v }),
         (Def("ultrasonic", "Ultrasonic flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -2.5 7 5; l -2.5 1.5 2.5 -1.5; l 1.2 -1.8 2.5 -1.5 2 -0.4", "FE", 1), { let mut v = io(5.0); v.push(s(0.0, -2.5, 3, "signal")); v }),
+        (Def("venturi", "Venturi tube", Primary, 10.0, 6.0, "l -5 0 -4 0; l 4 0 5 0; l -4 -3 -1 -1.2 1 -1.2 4 -3; l -4 3 -1 1.2 1 1.2 4 3; l -4 -3 -4 3; l 4 -3 4 3", "FE", 0), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("flow_nozzle", "Flow nozzle", Primary, 10.0, 6.0, "l -5 0 -1 0; l 1.2 0 5 0; l -0.8 -3 -0.8 3; l -0.8 -3 1.2 -1.2; l -0.8 3 1.2 1.2", "FE", 4), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("pitot", "Averaging pitot tube", Primary, 10.0, 6.0, "l -5 0 -0.6 0; l 0.6 0 5 0; r -0.6 -3 1.2 6; fc 0 -1.5 0.35; fc 0 0.1 0.35; fc 0 1.6 0.35", "FE", 4), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("turbine_meter", "Turbine flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -3 7 6; l 0 -2 0 2; l -1.7 -1 1.7 1; l -1.7 1 1.7 -1", "FE", 4), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("pd_meter", "Positive-displacement flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -3 7 6; c -1.3 0 1.2; c 1.3 0 1.2", "FE", 4), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("thermal_mass", "Thermal mass flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -3 7 6; t 0 0 2 TM", "FE", 4), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("wedge", "Wedge flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -3 7 6; f -1.4 -3 1.4 -3 0 0", "FE", 4), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("cone_meter", "Cone flowmeter", Primary, 10.0, 6.0, "l -5 0 -3.5 0; l 3.5 0 5 0; r -3.5 -3 7 6; p -2 0 1.2 -1.8 1.2 1.8", "FE", 4), { let mut v = io(5.0); v.push(s(0.0, -3.0, 3, "signal")); v }),
+        (Def("rotameter", "Variable-area flowmeter (rotameter)", Primary, 6.0, 12.0, "l 0 6 0 3.5; l 0 -3.5 0 -6; p -1.5 3.5 -2.5 -3.5 2.5 -3.5 1.5 3.5; f -0.9 0.6 0.9 0.6 0 2", "FI", 1), vec![p(0.0, 6.0, 1, "in"), p(0.0, -6.0, 3, "out")]),
+        (Def("level_glass", "Level gauge glass", Primary, 8.0, 12.0, "r -1.5 -6 3 12; l -1.5 -4.5 -4 -4.5; l -1.5 4.5 -4 4.5; l -0.5 -3.5 -0.5 3.5", "LG", 0), vec![p(-4.0, -4.5, 2, "top"), p(-4.0, 4.5, 2, "bottom")]),
         (Def("thermowell", "Thermowell", Primary, 4.0, 8.0, "p -1 -2 1 -2 1 3 0 4 -1 3; l 0 -2 0 -4", "TW", 0), vec![p(0.0, 4.0, 1, "process"), s(0.0, -4.0, 3, "signal")]),
         // ---------- line marks
         (Def("insulation", "Insulation", Mark, 12.0, 6.0, "d -6 -2 6 -2; d -6 2 6 2; t 0 -4 2 IN", "", 0), vec![]),
@@ -293,6 +349,12 @@ pub fn all() -> &'static [Sym] {
         let variants: Vec<Sym> = BODIES.iter().filter_map(|b| base.iter().find(|s| s.key == *b)).flat_map(|b| ACTUATORS.iter().map(move |a| with_actuator(b, a))).collect();
         base.into_iter().chain(variants).collect()
     })
+}
+
+/// An instrument drawn as a bubble (its tag inside it): every instrument but the function
+/// blocks, lights, push buttons and alarm devices, whose tags go above them (0.11.18).
+pub fn bubble(key: &str) -> bool {
+    !(key.starts_with("fb_") || matches!(key, "pilot_light" | "pushbutton" | "pushbutton2" | "beacon" | "horn"))
 }
 
 /// The valve bodies that take an actuator (0.11.17), in the order the Inspector lists them.
@@ -555,6 +617,36 @@ mod tests {
         for c in Cat::ALL {
             assert!(lib.iter().any(|s| s.cat == c), "no symbols in {c:?}");
         }
+    }
+
+    /// The instruments of ISA-5.1 (0.11.18): each kind in each place, the function blocks, lights,
+    /// push buttons and alarm devices; a bubble has its tag inside, the others above them.
+    #[test]
+    fn instruments_by_kind_and_place() {
+        for kind in ["inst", "dcs", "comp", "plc"] {
+            for place in ["field", "panel", "aux", "auxin"] {
+                let key = match (kind, place) { ("dcs", "panel") => "inst_dcs".to_string(), ("plc", "panel") => "inst_plc".to_string(), _ => format!("{kind}_{place}") };
+                let s = builtin(&key).unwrap_or_else(|| panic!("no {key}"));
+                assert!(s.cat == Cat::Instrument && bubble(&key) && s.ports.iter().all(|q| q.signal), "{key}");
+                // The place: no line, one line, two lines, two dashed lines.
+                let ps = parse(s.draw);
+                let solid = ps.iter().filter(|p| matches!(p, Prim::Poly { pts, dash: false, closed: false, .. } if pts.len() == 2 && (pts[0][1] - pts[1][1]).abs() < 1e-9 && (pts[0][0] - pts[1][0]).abs() > 10.0)).count();
+                let dashed = ps.iter().filter(|p| matches!(p, Prim::Poly { dash: true, .. })).count();
+                assert_eq!((solid, dashed), match place { "field" => (0, 0), "panel" => (1, 0), "aux" => (2, 0), _ => (0, 2) }, "{key}");
+                assert_eq!(crate::classes::class_name_for(&key), "ProcessInstrumentationFunction");
+            }
+        }
+        for k in ["fb_sum", "fb_high", "pilot_light", "pushbutton2", "beacon"] {
+            assert!(!bubble(k) && builtin(k).unwrap().cat == Cat::Instrument);
+        }
+        let mut d = crate::doc::Doc::new(crate::model::Project::new());
+        let sh = d.p.sheets[0].id;
+        let mut add = |sym: &str, x: f64, tag: &str| d.apply(crate::doc::Op::AddItem { item: crate::model::Item { sheet: sh, sym: sym.into(), x, y: 100.0, ..Default::default() }, on: None, tag: tag.into(), obj: None }).unwrap()[0];
+        let (fy, fic) = (add("fb_sum", 50.0, "FY-101"), add("comp_panel", 100.0, "FIC-101"));
+        let v = &crate::view::all(&d.p)[0];
+        let texts = |id: u32| v.items.iter().find(|i| i.id == id).unwrap().texts.iter().filter_map(|t| match t { Prim::Text { p, s, .. } => Some((s.clone(), p[1])), _ => None }).collect::<Vec<_>>();
+        assert!(texts(fy).iter().any(|(s, y)| s == "FY-101" && *y < 100.0 - 3.5), "{:?}", texts(fy));
+        assert!(texts(fic).iter().any(|(s, _)| s == "FIC") && texts(fic).iter().any(|(s, _)| s == "101"), "{:?}", texts(fic));
     }
 
     /// Every valve body with every actuator (0.11.17): the body's ports and drawing, the

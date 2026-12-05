@@ -331,6 +331,24 @@ fn words(s: &str) -> Vec<String> {
     for w in raw {
         let exp: &[&str] = match w {
             "bl" if function => &["block"],
+            // Instruments by kind and place (ISA-5.1, 0.11.18).
+            "disc" | "discrete" if function => &["instrument"],
+            "comp" | "computer" | "computing" if function => &["computer"],
+            "single" | "access" | "accessible" | "loc" | "location" | "in" if function => &[],
+            "prime" | "primary" | "main" => &["control", "room"],
+            "aux" | "auxiliary" => &["local", "panel"],
+            "inaccess" | "inaccessible" | "behind" => &["behind"],
+            "auxin" => &["behind", "local", "panel"],
+            "sel" | "selector" => &["select"],
+            "mult" | "multiplying" | "multiplier" => &["multiply"],
+            "div" | "dividing" | "divider" => &["divide"],
+            "subtr" | "subtracting" | "subtraction" => &["subtract"],
+            "rev" | "reversing" => &["reverse"],
+            "lim" | "limiter" => &["limit"],
+            "conv" | "converter" | "convert" | "conversion" => &["converter"],
+            "pb" | "pushbutton" => &["push", "button"],
+            "lg" | "gaugeglass" => &["level", "gauge", "glass"],
+            "variable" | "va" => &["variable", "area"],
             "funct" | "func" | "fn" => &["function"],
             "act" | "actr" | "actuated" | "operated" | "operator" => &["actuator"],
             "cyl" | "cylinder" => &["piston"],
@@ -367,7 +385,7 @@ fn words(s: &str) -> Vec<String> {
             "dcs" | "shared" => &["shared", "display"],
             "plc" => &["programmable", "logic"],
             "field" | "fld" => &["field", "mounted"],
-            "loc" | "local" => &["local", "panel"],
+            "local" => &["local", "panel"],
             "vsl" | "vessel" | "vertical" => &["vessel"],
             "tk" | "tank" => &["tank"],
             "col" | "tower" | "column" => &["column"],
@@ -876,6 +894,10 @@ mod tests {
             assert_eq!(suggest(desc, "").map(|x| x.0), Some(want), "{desc}");
         }
         assert_ne!(suggest("BIAS PLUS-MINUS FUNCT BL", "").map(|x| x.0), Some("battery_limit"));
+        // 0.11.18: instruments by kind and place, function blocks, lights, buttons, flow elements.
+        for (desc, want) in [("SHARED DISPLAY FUNCTION ACCESSIBLE IN PRIMARY LOCATION", "inst_dcs"), ("COMPUTER FUNCTION FIELD MOUNTED", "comp_field"), ("COMPUTER FUNCTION PRIMARY LOCATION", "comp_panel"), ("PLC FUNCTION INACCESSIBLE IN AUXILIARY LOCATION", "plc_auxin"), ("DISCRETE INSTRUMENT FUNCTION AUXILIARY LOCATION", "inst_aux"), ("SUM FUNCTION BLOCK", "fb_sum"), ("HIGH SELECT FUNCTION BLOCK", "fb_high"), ("SUBTRACTING FUNCTION BLOCK", "fb_diff"), ("PILOT LIGHT", "pilot_light"), ("START STOP PUSH BUTTON STATION", "pushbutton2"), ("VENTURI TUBE", "venturi"), ("ROTAMETER", "rotameter"), ("WARNING BEACON", "beacon"), ("LEVEL GAUGE GLASS", "level_glass")] {
+            assert_eq!(suggest(desc, "").map(|x| x.0), Some(want), "{desc}");
+        }
         // An actuator drawn on its own sits on a valve: left to the valve under it.
         assert_eq!(suggest("SOLENOID ACTUATOR", ""), None);
         assert_eq!(suggest("REMOTE OPERATED VALVE", "").map(|x| crate::symbols::get(x.0).is_some_and(|s| !s.act.is_empty() && s.act != "hw" && s.act != "gear")), Some(true));

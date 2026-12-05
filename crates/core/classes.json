@@ -2406,9 +2406,77 @@
     "inst_aux",
     "inst_dcs",
     "inst_plc",
-    "inst_interlock"
+    "inst_interlock",
+    "inst_auxin",
+    "dcs_field",
+    "dcs_aux",
+    "dcs_auxin",
+    "comp_field",
+    "comp_panel",
+    "comp_aux",
+    "comp_auxin",
+    "plc_field",
+    "plc_aux",
+    "plc_auxin"
    ],
    "prefix": "",
+   "attributes": []
+  },
+  {
+   "name": "SignalProcessingFunction",
+   "label": "Function block",
+   "parent": "Instrument",
+   "symbols": [
+    "fb_sum",
+    "fb_avg",
+    "fb_diff",
+    "fb_mul",
+    "fb_div",
+    "fb_sqrt",
+    "fb_pow",
+    "fb_fx",
+    "fb_int",
+    "fb_deriv",
+    "fb_high",
+    "fb_low",
+    "fb_bias",
+    "fb_hilim",
+    "fb_lolim",
+    "fb_gain",
+    "fb_conv",
+    "fb_rev",
+    "fb_onoff",
+    "fb_unspec"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "PilotLight",
+   "label": "Pilot light",
+   "parent": "Instrument",
+   "symbols": [
+    "pilot_light"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "PushButton",
+   "label": "Push button",
+   "parent": "Instrument",
+   "symbols": [
+    "pushbutton",
+    "pushbutton2"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "AlarmDevice",
+   "label": "Beacon or horn",
+   "parent": "Instrument",
+   "symbols": [
+    "beacon",
+    "horn"
+   ],
    "attributes": []
   },
   {
@@ -2420,7 +2488,16 @@
     "magmeter",
     "coriolis",
     "vortex",
-    "ultrasonic"
+    "ultrasonic",
+    "venturi",
+    "flow_nozzle",
+    "pitot",
+    "turbine_meter",
+    "pd_meter",
+    "thermal_mass",
+    "wedge",
+    "cone_meter",
+    "rotameter"
    ],
    "prefix": "FE",
    "attributes": []
@@ -2433,6 +2510,16 @@
     "thermowell"
    ],
    "prefix": "TW",
+   "attributes": []
+  },
+  {
+   "name": "LevelGauge",
+   "label": "Level gauge",
+   "parent": "PrimaryElement",
+   "prefix": "LG",
+   "symbols": [
+    "level_glass"
+   ],
    "attributes": []
   },
   {
