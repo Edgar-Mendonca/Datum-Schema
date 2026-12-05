@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.18 — 2026-12-05
+
+The instruments of ISA-5.1.
+
+**Every kind in every place.** A discrete instrument (a circle), a shared display (a circle in a square), a computer function (a hexagon) or programmable logic (a diamond in a square), each field-mounted, in the main control room (one line), on a local panel (two lines) or behind a local panel (two dashed lines). Swap one for another in the Inspector: its tag, data and lines stay. The local-panel instrument is now drawn with two lines, as ISA-5.1 draws it (it had a dashed line).
+
+**Function blocks:** sum, average, difference, multiply, divide, square root, power, characterise, integrate, derivative, high and low select, bias, high and low limit, gain, signal converter, reverse action, on-off and unspecified, each a square naming what it computes, its tag above it.
+
+**Lights, buttons and alarms:** a pilot light, a push button, a start-and-stop push-button station, a warning beacon and a horn.
+
+**Flow elements:** a venturi tube, a flow nozzle, an averaging pitot tube, turbine, positive-displacement, thermal mass, wedge and cone flowmeters, a variable-area flowmeter (rotameter), and a level gauge glass.
+
+**Converting old drawings** recognises these by their usual legend names ("… FUNC ACCESS IN PRIME LOC", "… INACCESS IN AUX LOC", "SUM FUNCT BL", "PILOT LIGHT"…).
+
 ## 0.11.17 — 2026-12-05
 
 More valves and piping items, and any valve with any actuator.
