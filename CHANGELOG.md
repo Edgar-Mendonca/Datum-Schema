@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.17 — 2026-12-05
+
+More valves and piping items, and any valve with any actuator.
+
+**A valve's actuator.** Pick a valve and choose its Actuator in the Inspector: none, a handwheel or a gearbox, or a powered one (diaphragm, single- or double-acting piston, electric motor, solenoid, electro-hydraulic), drawn on its stem following ISA-5.1. Its tag, data and lines stay. A powered valve becomes a control or on-off valve with a signal connection on top. Every body takes every actuator: gate, globe, ball, butterfly, plug, needle, diaphragm, angle, three-way, knife gate, pinch and slide.
+
+**New valves (ISO 10628-2):** angle, four-way, knife gate, pinch, slide, float, stop-check and excess flow valves; a double block and bleed valve; an automatic recirculation valve and a deluge valve.
+
+**New piping items:** a flange pair, an insulating flange, an open spectacle blind (the closed one as before), a union, a removable spool, a quick coupling, a barred tee, a pipe cap, a threaded cap, a pipe plug, a hose connection, a tundish, an injection quill, a corrosion coupon and probe, T-type, duplex and temporary conical strainers, and a silencer.
+
+**Converting old drawings** recognises these by their usual names, and more blocks than before: an angle valve is no longer read as a gate valve, a calculation block ("… FUNCT BL") as a battery limit, or an actuator drawn on its own as a valve.
+
 ## 0.11.16 — 2026-12-04
 
 Drafting on the sheet, and a sturdier PDF import.
