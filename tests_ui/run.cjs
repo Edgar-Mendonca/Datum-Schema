@@ -1625,6 +1625,19 @@ const shots = process.env.SHOTS;
     check("a field instrument becomes a computer function in the control room, its tag kept", pr2.items.find(i => i.id === it.id)?.sym === "comp_panel" && pr2.objects.find(o => o.id === it.obj)?.tag === tag && !!tag, `${pr2.items.find(i => i.id === it.id)?.sym} ${tag}`);
   }
 
+  // 93. Equipment (0.11.19): the new pumps, compressors, drivers, tanks and exchangers in the
+  // palette; an exchanger carries its TEMA type.
+  await openEx("Pump transfer");
+  {
+    await side("symbols"); await p.waitForTimeout(300);
+    const has = [];
+    for (const n of ["Gear pump", "Gas turbine", "Spherical tank", "Tank, external floating roof", "Shell-and-tube exchanger, floating head", "Double-pipe exchanger", "Flare stack", "Ejector"]) { await p.fill(".psearch", n); await p.waitForTimeout(150); if ((await p.$$eval(".psym", b => b.map(x => x.getAttribute("title") ?? ""))).some(t => t.startsWith(n))) has.push(n); }
+    await p.fill(".psearch", "");
+    check("the palette has the new pumps, drivers, tanks, exchangers and flare", has.length === 8, JSON.stringify(has));
+    const lib = await inv("library");
+    check("a shell-and-tube exchanger has a TEMA type", lib.classes.find(c => c.name === "ShellAndTubeHeatExchanger")?.attrs.some(a => a.key === "tema"));
+  }
+
   // 81. Small screens (0.11.4): a laptop at 125–150 % scaling, less the taskbar, gives a window of
   // about 1280 × 640. The ribbon folds to its tabs, the rail and the File page fit without
   // scrolling, the drawing keeps its room, and a stale "big windows as tabs" choice from 0.11.2

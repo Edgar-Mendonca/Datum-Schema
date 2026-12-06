@@ -324,7 +324,7 @@ pub fn side_dir(x: f64, y: f64, w: f64, h: f64) -> u8 {
 /// Words of a description or block name, with the abbreviations of legends spelled out.
 fn words(s: &str) -> Vec<String> {
     let mut v = vec![];
-    let low = s.to_lowercase();
+    let low = s.to_lowercase().replace("hand wheel", "handwheel").replace("hand-wheel", "handwheel");
     let raw: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     // "FUNCT BL" is a function block, not a battery limit (0.11.17).
     let function = raw.iter().any(|w| matches!(*w, "funct" | "func" | "function" | "fn"));
@@ -352,7 +352,8 @@ fn words(s: &str) -> Vec<String> {
             "funct" | "func" | "fn" => &["function"],
             "act" | "actr" | "actuated" | "operated" | "operator" => &["actuator"],
             "cyl" | "cylinder" => &["piston"],
-            "hw" | "hand" => &["handwheel"],
+            "hw" => &["handwheel"],
+            "inline" => &["in", "line"],
             "sov" | "sol" => &["solenoid"],
             "mov" => &["motor", "actuator"],
             "eh" | "electrohydraulic" => &["electro", "hydraulic"],
@@ -419,7 +420,8 @@ fn words(s: &str) -> Vec<String> {
 pub fn suggest(desc: &str, block: &str) -> Option<(&'static str, f64)> {
     let mine: Vec<String> = words(&format!("{desc} {block}"));
     // An actuator drawn on its own goes on a valve drawn under it: not a valve by itself.
-    if mine.is_empty() || (mine.iter().any(|w| w == "actuator") && !mine.iter().any(|w| w == "valve")) {
+    let body = ["valve", "gate", "globe", "ball", "butterfly", "plug", "needle", "angle", "knife", "pinch", "slide", "check"];
+    if mine.is_empty() || (mine.iter().any(|w| w == "actuator" || w == "handwheel") && !mine.iter().any(|w| body.contains(&w.as_str()))) {
         return None;
     }
     let mut best: Option<(&'static str, f64)> = None;
@@ -894,6 +896,11 @@ mod tests {
             assert_eq!(suggest(desc, "").map(|x| x.0), Some(want), "{desc}");
         }
         assert_ne!(suggest("BIAS PLUS-MINUS FUNCT BL", "").map(|x| x.0), Some("battery_limit"));
+        // 0.11.19: equipment; a handwheel drawn on its own is not a valve (or a hand pump).
+        assert_eq!(suggest("HANDWHEEL", ""), None);
+        for (desc, want) in [("VERTICAL INLINE PUMP", "pump_vil"), ("GATE HAND WHEEL", "gate-hw"), ("SPHERICAL TANK", "tank_sphere"), ("EXTERNAL FLOATING ROOF TANK", "tank_float_ext"), ("INTERNAL FLOATING ROOF TANK", "tank_float_int"), ("GEAR PUMP", "pump_gear"), ("SCREW PUMP", "pump_screw"), ("RECIPROCATING PUMP", "pump_recip"), ("DIAPHRAGM PUMP", "pump_diaph"), ("GAS TURBINE", "gas_turbine"), ("DIESEL ENGINE", "engine_diesel"), ("EJECTOR", "ejector"), ("STATIC MIXER", "static_mixer"), ("SCRAPER LAUNCHER RECEIVER", "scraper"), ("DOUBLE PIPE HEAT EXCHANGER", "hx_double_pipe"), ("SPIRAL HEAT EXCHANGER", "hx_spiral"), ("FLARE STACK", "flare"), ("CYCLONE", "cyclone"), ("LOADING ARM", "loading_arm"), ("AXIAL COMPRESSOR", "comp_axial"), ("SAMPLE COOLER", "sample_cooler"), ("TANK TRUCK", "tank_truck")] {
+            assert_eq!(suggest(desc, "").map(|x| x.0), Some(want), "{desc}");
+        }
         // 0.11.18: instruments by kind and place, function blocks, lights, buttons, flow elements.
         for (desc, want) in [("SHARED DISPLAY FUNCTION ACCESSIBLE IN PRIMARY LOCATION", "inst_dcs"), ("COMPUTER FUNCTION FIELD MOUNTED", "comp_field"), ("COMPUTER FUNCTION PRIMARY LOCATION", "comp_panel"), ("PLC FUNCTION INACCESSIBLE IN AUXILIARY LOCATION", "plc_auxin"), ("DISCRETE INSTRUMENT FUNCTION AUXILIARY LOCATION", "inst_aux"), ("SUM FUNCTION BLOCK", "fb_sum"), ("HIGH SELECT FUNCTION BLOCK", "fb_high"), ("SUBTRACTING FUNCTION BLOCK", "fb_diff"), ("PILOT LIGHT", "pilot_light"), ("START STOP PUSH BUTTON STATION", "pushbutton2"), ("VENTURI TUBE", "venturi"), ("ROTAMETER", "rotameter"), ("WARNING BEACON", "beacon"), ("LEVEL GAUGE GLASS", "level_glass")] {
             assert_eq!(suggest(desc, "").map(|x| x.0), Some(want), "{desc}");

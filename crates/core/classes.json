@@ -231,7 +231,8 @@
    "symbols": [
     "vvessel",
     "hdrum",
-    "jacketed"
+    "jacketed",
+    "bullet"
    ],
    "prefix": "V"
   },
@@ -242,7 +243,11 @@
    "attributes": [],
    "symbols": [
     "tank_cone",
-    "tank_flat"
+    "tank_flat",
+    "tank_sphere",
+    "tank_float_ext",
+    "tank_float_int",
+    "tank_dome"
    ],
    "prefix": "T"
   },
@@ -1689,7 +1694,8 @@
    "label": "Filter vessel",
    "parent": "Vessel",
    "symbols": [
-    "filter"
+    "filter",
+    "filter_horz"
    ],
    "prefix": "F",
    "attributes": []
@@ -1705,12 +1711,82 @@
    "attributes": []
   },
   {
+   "name": "Reactor",
+   "label": "Reactor",
+   "parent": "Vessel",
+   "prefix": "R",
+   "symbols": [
+    "reactor"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Cyclone",
+   "label": "Cyclone",
+   "parent": "Separator",
+   "prefix": "CY",
+   "symbols": [
+    "cyclone"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "PigTrap",
+   "label": "Scraper trap",
+   "parent": "Equipment",
+   "prefix": "SR",
+   "symbols": [
+    "scraper"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Sump",
+   "label": "Sump",
+   "parent": "Vessel",
+   "prefix": "SU",
+   "symbols": [
+    "sump"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Flare",
+   "label": "Flare",
+   "parent": "Equipment",
+   "prefix": "FS",
+   "symbols": [
+    "flare"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Stack",
+   "label": "Stack",
+   "parent": "Equipment",
+   "prefix": "STK",
+   "symbols": [
+    "stack"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "TankTruck",
+   "label": "Tank truck",
+   "parent": "Equipment",
+   "symbols": [
+    "tank_truck"
+   ],
+   "attributes": []
+  },
+  {
    "name": "CentrifugalPump",
    "label": "Centrifugal pump",
    "parent": "Pump",
    "symbols": [
     "pump_cent",
-    "pump_vil"
+    "pump_vil",
+    "pump_sump"
    ],
    "prefix": "P",
    "attributes": []
@@ -1720,9 +1796,51 @@
    "label": "Positive-displacement pump",
    "parent": "Pump",
    "symbols": [
-    "pump_pd"
+    "pump_pd",
+    "pump_recip"
    ],
    "prefix": "P",
+   "attributes": []
+  },
+  {
+   "name": "RotaryPump",
+   "label": "Rotary pump",
+   "parent": "Pump",
+   "prefix": "P",
+   "symbols": [
+    "pump_gear",
+    "pump_screw"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "DiaphragmPump",
+   "label": "Diaphragm pump",
+   "parent": "Pump",
+   "prefix": "P",
+   "symbols": [
+    "pump_diaph"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "HandPump",
+   "label": "Hand pump",
+   "parent": "Pump",
+   "prefix": "P",
+   "symbols": [
+    "pump_hand"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Ejector",
+   "label": "Ejector",
+   "parent": "Pump",
+   "prefix": "J",
+   "symbols": [
+    "ejector"
+   ],
    "attributes": []
   },
   {
@@ -1756,11 +1874,32 @@
    "attributes": []
   },
   {
+   "name": "AxialCompressor",
+   "label": "Axial compressor",
+   "parent": "Compressor",
+   "prefix": "K",
+   "symbols": [
+    "comp_axial"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "LiquidRingCompressor",
+   "label": "Liquid-ring compressor",
+   "parent": "Compressor",
+   "prefix": "K",
+   "symbols": [
+    "comp_lring"
+   ],
+   "attributes": []
+  },
+  {
    "name": "Fan",
    "label": "Fan or blower",
    "parent": "Compressor",
    "symbols": [
-    "fan"
+    "fan",
+    "roots"
    ],
    "prefix": "B",
    "attributes": []
@@ -1773,6 +1912,37 @@
     "turbine"
    ],
    "prefix": "ST",
+   "attributes": []
+  },
+  {
+   "name": "GasTurbine",
+   "label": "Gas turbine",
+   "parent": "Driver",
+   "prefix": "GT",
+   "symbols": [
+    "gas_turbine"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "TurboExpander",
+   "label": "Turbo-expander",
+   "parent": "Driver",
+   "prefix": "EX",
+   "symbols": [
+    "expander"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "CombustionEngine",
+   "label": "Combustion engine",
+   "parent": "Driver",
+   "prefix": "EN",
+   "symbols": [
+    "engine_diesel",
+    "engine_gas"
+   ],
    "attributes": []
   },
   {
@@ -1802,9 +1972,81 @@
    "symbols": [
     "hx_fixed",
     "hx_u",
-    "hx_kettle"
+    "hx_kettle",
+    "hx_float",
+    "hx_fshell",
+    "hx_split",
+    "hx_dsplit",
+    "hx_divided",
+    "hx_cross"
    ],
    "prefix": "E",
+   "attributes": [
+    {
+     "key": "tema",
+     "label": "TEMA type",
+     "type": "text"
+    }
+   ]
+  },
+  {
+   "name": "DoublePipeHeatExchanger",
+   "label": "Double-pipe exchanger",
+   "parent": "HeatExchanger",
+   "prefix": "E",
+   "symbols": [
+    "hx_double_pipe"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "SpiralHeatExchanger",
+   "label": "Spiral exchanger",
+   "parent": "HeatExchanger",
+   "prefix": "E",
+   "symbols": [
+    "hx_spiral"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "HeatingCoil",
+   "label": "Heating coil",
+   "parent": "HeatExchanger",
+   "prefix": "E",
+   "symbols": [
+    "hx_coil"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "SampleCooler",
+   "label": "Sample cooler",
+   "parent": "HeatExchanger",
+   "prefix": "E",
+   "symbols": [
+    "sample_cooler"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Vaporiser",
+   "label": "Vaporiser",
+   "parent": "HeatExchanger",
+   "prefix": "E",
+   "symbols": [
+    "vaporiser"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "Desuperheater",
+   "label": "Desuperheater",
+   "parent": "HeatExchanger",
+   "prefix": "DS",
+   "symbols": [
+    "desuperheater"
+   ],
    "attributes": []
   },
   {
@@ -1845,6 +2087,16 @@
     "elec_heater"
    ],
    "prefix": "EH",
+   "attributes": []
+  },
+  {
+   "name": "WasteHeatBoiler",
+   "label": "Waste heat boiler",
+   "parent": "Heater",
+   "prefix": "BLR",
+   "symbols": [
+    "boiler"
+   ],
    "attributes": []
   },
   {
@@ -2364,6 +2616,26 @@
     "exp_joint"
    ],
    "prefix": "EJ",
+   "attributes": []
+  },
+  {
+   "name": "StaticMixer",
+   "label": "Static mixer",
+   "parent": "PipingComponent",
+   "prefix": "MX",
+   "symbols": [
+    "static_mixer"
+   ],
+   "attributes": []
+  },
+  {
+   "name": "LoadingArm",
+   "label": "Loading arm",
+   "parent": "PipingComponent",
+   "prefix": "LA",
+   "symbols": [
+    "loading_arm"
+   ],
    "attributes": []
   },
   {
