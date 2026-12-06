@@ -26,7 +26,7 @@
     }
   ],
   "highlights": [
-    "160 symbols of our own, following ISO 10628-2 and ISA-5.1, and any valve with any of eight actuators",
+    "202 symbols of our own, following ISO 10628-2 and ISA-5.1, and any valve with any of eight actuators",
     "A Selection tab and a quick bar with everything for what you pick; nothing opens or moves unless you ask",
     "Process flow diagrams: streams in diamonds, a stream table on the sheet, heat and mass balance checks",
     "A client's legend (DXF, DWG or PDF) becomes a symbol library, kept in one project or for all; draw a project to their standard and back, or draw the symbols that are missing",
@@ -174,7 +174,7 @@
         "0.11.16: drafting tools: draw, snap, trim, extend, offset, fillet, mirror, rotate, scale, array; copy and paste; everything exported (done)",
         "0.11.17: more symbols: any valve with any actuator, more valves and piping items, read better from old drawings (done)",
         "0.11.18: more symbols: instruments to ISA-5.1, calculation blocks, lights and push buttons, flow elements (done)",
-        "0.11.19: more symbols: pumps, compressors, drivers, tanks, exchangers by type, flares and stacks",
+        "0.11.19: more symbols: pumps, compressors, drivers, tanks, exchangers by type, flares and stacks (done)",
         "0.11.20: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
         "0.11.21: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]

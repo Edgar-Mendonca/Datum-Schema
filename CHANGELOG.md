@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.19 — 2026-12-06
+
+More equipment.
+
+**Pumps, compressors and drivers:** gear, screw, reciprocating, diaphragm and hand pumps, a vertical sump pump and an ejector; axial and liquid-ring compressors and a rotary lobe blower; a gas turbine, a turbo-expander, and diesel and gas engines.
+
+**Vessels and tanks:** spherical tanks, tanks with an external or internal floating roof or a dome roof, pressurised storage (a bullet), a fixed-bed reactor, a cyclone, a horizontal filter (coalescer), a scraper trap, a sump, a flare stack, a stack and a tank truck.
+
+**Heat transfer:** shell-and-tube exchangers drawn as their shell and rear head are (floating head; two-pass, split, double split, divided and cross-flow shells), with the full TEMA type (such as AES) in their data; double-pipe and spiral exchangers, a heating coil, a waste heat boiler, a sample cooler, an ambient air vaporiser and a desuperheater.
+
+**Piping:** a static mixer and a loading arm.
+
+**Converting old drawings** recognises these by their usual names; a handwheel drawn on its own is left to the valve under it, and a vertical in-line pump is read as one.
+
 ## 0.11.18 — 2026-12-05
 
 The instruments of ISA-5.1.
