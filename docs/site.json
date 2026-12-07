@@ -55,7 +55,7 @@
     "Live line list, equipment list, instrument index, valve list and datasheet index, and reports you design yourself",
     "Twenty-seven checks, including balances, instrument ranges, pipe specs, wiring and your own rules, each with a click to the problem",
     "Line hydraulics: velocity, Reynolds number, Colebrook friction factor and pressure drop against limits",
-    "SI and US units; DXF, SVG, PDF, Excel, CSV and the DEXPI P&ID exchange format (export and import)",
+    "SI and US units; DXF, SVG, PDF, Excel, CSV and DEXPI 1.3 and 2.0 (export and import, tested against the DEXPI initiative's own files)",
     "Automatic tags and loop numbers, renumbering, a legend sheet",
     "A user guide in the app: every feature step by step, searchable and printable"
   ],
@@ -175,7 +175,7 @@
         "0.11.17: more symbols: any valve with any actuator, more valves and piping items, read better from old drawings (done)",
         "0.11.18: more symbols: instruments to ISA-5.1, calculation blocks, lights and push buttons, flow elements (done)",
         "0.11.19: more symbols: pumps, compressors, drivers, tanks, exchangers by type, flares and stacks (done)",
-        "0.11.20: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project",
+        "0.11.20: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project (done)",
         "0.11.21: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]
     },

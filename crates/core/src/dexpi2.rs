@@ -474,6 +474,8 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     // the valves they work.
     let inst: Vec<&&Item> = items.iter().filter(|i| roles[&i.id] == Role::Instrument).collect();
     let mut actuated: Vec<u32> = vec![];
+    // The signal and measuring lines written, for their routes in the drawing.
+    let mut signals: Vec<u32> = vec![];
     if !inst.is_empty() {
         w.comps("ProcessInstrumentationFunctions");
         for it in &inst {
@@ -485,6 +487,9 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             let mine: Vec<&Line> = p.lines.iter().filter(|l| l.sheet == sheet.id && (!l.kind.process() || instrument_connection(p, l)) && [&l.a, &l.b].iter().any(|e| matches!(e, End::Port { item, .. } if *item == it.id))).collect();
             let mut psgf: Vec<(String, String)> = vec![];
             let mut acts: Vec<(String, String)> = vec![];
+            // Signals to equipment (a motor stopped by an interlock): an actuating electrical
+            // function, the equipment found by the line's drawn route.
+            let mut aefs: Vec<String> = vec![];
             let mut scf: Vec<(String, &str, String, String)> = vec![];
             for l in mine {
                 let other = if matches!(l.a, End::Port { item, .. } if item == it.id) { &l.b } else { &l.a };
@@ -505,6 +510,11 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
                                 acts.push((af.clone(), format!("AS{}", o.id)));
                                 scf.push((format!("SCF{}", l.id), "SignalLineFunction", me.clone(), af));
                                 actuated.push(o.id);
+                            }
+                            Some(Role::Equipment) if !l.kind.process() => {
+                                let f = format!("AEF{}", l.id);
+                                aefs.push(f.clone());
+                                scf.push((format!("SCF{}", l.id), "SignalLineFunction", me.clone(), f));
                             }
                             Some(Role::Equipment) | Some(Role::Component) | Some(Role::OffPage) => {
                                 let loc = match roles[item] { Role::Equipment => format!("N{}_{}", o.id, node_of(o, *port)), _ => format!("C{}", o.id) };
@@ -534,6 +544,14 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
                 }
                 w.end_comps();
             }
+            if !aefs.is_empty() {
+                w.comps("ActuatingElectricalFunctions");
+                for f in &aefs {
+                    w.open(Some(f), "Plant/Instrumentation.ActuatingElectricalFunction");
+                    w.close();
+                }
+                w.end_comps();
+            }
             w.enumv("Location", &format!("Plant/Enumerations.LocationClassification.{}", location_of(it)));
             let cat: String = letters.chars().take(1).collect();
             let funcs: String = letters.chars().skip(1).collect();
@@ -557,8 +575,13 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             }
             if !scf.is_empty() {
                 w.comps("SignalConveyingFunctions");
+                signals.extend(scf.iter().filter_map(|x| x.0.strip_prefix("SCF").and_then(|n| n.parse::<u32>().ok())));
                 for (id, class, src, tgt) in &scf {
                     w.open(Some(id), &format!("Plant/Instrumentation.{class}"));
+                    let kind = id.strip_prefix("SCF").and_then(|n| n.parse().ok()).and_then(|n| p.line(n)).map(|l| l.kind);
+                    if let Some(t) = match kind { Some(Kind::Electric) => Some("Electrical"), Some(Kind::Pneumatic) => Some("Pneumatic"), Some(Kind::Capillary) => Some("Capillary"), _ => None } {
+                        w.enumv("SignalConveyingType", &format!("Plant/Enumerations.SignalConveyingTypeClassification.{t}SignalConveying"));
+                    }
                     w.refs("Source", std::slice::from_ref(src));
                     w.refs("Target", std::slice::from_ref(tgt));
                     w.close();
@@ -650,8 +673,11 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     for (id, at) in &tees {
         shape_at(&mut w, id, "~tee", *at, 0.0, false, 1.0);
     }
-    for l in &lines {
-        let path = routes.get(&l.id).cloned().unwrap_or_default();
+    // Each pipe's route, and each signal line's (its first point is where the line starts, so a
+    // round trip keeps each end on the same connection).
+    let pipe_ids: Vec<(u32, String, f64)> = lines.iter().map(|l| (l.id, format!("PIPE{}", l.id), if l.kind == Kind::Major { 0.5 } else { 0.35 })).chain(signals.iter().map(|s| (*s, format!("SCF{s}"), 0.25))).collect();
+    for (lid, rep, width) in &pipe_ids {
+        let path = routes.get(lid).cloned().unwrap_or_default();
         if path.len() < 2 {
             continue;
         }
@@ -661,12 +687,12 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         w.comps("Elements");
         w.open(None, "Core/Diagram.PolyLine");
         w.points("Points", &path);
-        w.stroke(if l.kind == Kind::Major { 0.5 } else { 0.35 }, false);
+        w.stroke(*width, rep.starts_with("SCF"));
         w.close();
         w.end_comps();
         w.close();
         w.end_comps();
-        w.refs("Represents", &[format!("PIPE{}", l.id)]);
+        w.refs("Represents", std::slice::from_ref(rep));
         w.close();
     }
     w.end_comps();
@@ -1162,6 +1188,13 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         let pl = Place::of(it);
         s.ports.iter().enumerate().filter(|(_, x)| signal.is_none_or(|g| x.signal == g)).map(|(k, x)| (k as u8, { let r = pl.pt([x.x, x.y]); (r[0] - q[0]).hypot(r[1] - q[1]) })).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
     };
+    // How far an end lies from a point of its drawn route.
+    let end_off = |e: &End, q: [f64; 2]| -> f64 {
+        match *e {
+            End::Port { item, port } => snapshot.get(&item).and_then(|it| symbols::get(&it.sym).and_then(|s| s.ports.get(port as usize)).map(|x| Place::of(it).pt([x.x, x.y]))).map_or(f64::MAX / 4.0, |r| (r[0] - q[0]).hypot(r[1] - q[1])),
+            End::Line { x, y, .. } | End::Free { x, y } => (x - q[0]).hypot(y - q[1]),
+        }
+    };
     // Pipes: one line each, of its system's line-number object.
     let mut tee_host: HashMap<String, u32> = HashMap::new();
     let mut tee_lines: Vec<(u32, bool, String)> = vec![];
@@ -1252,6 +1285,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         let Some(&me) = o.a("id").and_then(|i| items.get(i)) else { continue };
         let psgf: HashMap<&str, Vec<String>> = o.comps("ProcessSignalGeneratingFunctions").filter_map(|g| Some((g.a("id")?, g.refs("SensingLocation")))).collect();
         let afs: HashMap<&str, Vec<String>> = o.comps("ActuatingFunctions").filter_map(|g| Some((g.a("id")?, g.refs("Systems")))).collect();
+        let aefs: Vec<&str> = o.comps("ActuatingElectricalFunctions").filter_map(|g| g.a("id")).collect();
         for f in o.comps("SignalConveyingFunctions") {
             let measuring = f.class() == "MeasuringLineFunction";
             let resolve = |r: &str, toward: [f64; 2]| -> Option<End> {
@@ -1277,15 +1311,62 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 }
                 None
             };
+            // An end at a drawn point: the connection nearest it, of whatever kind.
+            let resolve_at = |r: &str, at: [f64; 2]| -> Option<End> {
+                if aefs.contains(&r) {
+                    // The equipment whose connection is nearest the route's end.
+                    return snapshot.values().filter(|i| i.id != me && symbols::get(&i.sym).is_some_and(|s| matches!(s.cat, symbols::Cat::Vessel | symbols::Cat::Rotating | symbols::Cat::Heat))).filter_map(|i| near_port(i.id, at, None).map(|port| End::Port { item: i.id, port })).min_by(|a, b| end_off(a, at).total_cmp(&end_off(b, at)));
+                }
+                if let Some(&it) = items.get(r) {
+                    return near_port(it, at, None).map(|port| End::Port { item: it, port });
+                }
+                if let Some(loc) = psgf.get(r).and_then(|v| v.first()) {
+                    if let Some(&(it, _)) = node_at.get(loc.as_str()) {
+                        return near_port(it, at, None).map(|port| End::Port { item: it, port });
+                    }
+                    if let Some(&it) = items.get(loc.as_str()) {
+                        return near_port(it, at, None).map(|port| End::Port { item: it, port });
+                    }
+                    if let Some(&line) = seg_line.get(loc.as_str()) {
+                        return Some(End::Line { line, x: at[0], y: at[1] });
+                    }
+                    return None;
+                }
+                resolve(r, at)
+            };
             // Where each end is, so the other takes its connection nearest it.
             let pos = |r: &str| -> [f64; 2] {
                 let it = items.get(r).copied().or_else(|| psgf.get(r).and_then(|v| v.first()).and_then(|l| node_at.get(l.as_str()).map(|x| x.0).or_else(|| items.get(l.as_str()).copied()))).or_else(|| afs.get(r).and_then(|v| v.first()).and_then(|s| valve_of_af.get(s.as_str()).copied()));
                 it.and_then(|i| snapshot.get(&i)).map_or_else(|| snapshot.get(&me).map_or([0.0, 0.0], |i| [i.x, i.y]), |i| [i.x, i.y])
             };
             let (Some(s), Some(t)) = (f.refs("Source").pop(), f.refs("Target").pop()) else { continue };
-            let (Some(a), Some(b)) = (resolve(&s, pos(&t)), resolve(&t, pos(&s))) else { continue };
+            // With its route drawn: each end on the connection nearest its end of the route, and
+            // the line starting where the route does.
+            let route = f.a("id").and_then(|i| route_of.get(i)).filter(|r| r.len() >= 2).map(|r| (r[0], r[r.len() - 1]));
+            let (a, b) = match route {
+                Some((r0, r1)) => {
+                    let (r0, r1) = ([r0[0] * fit, r0[1] * fit], [r1[0] * fit, r1[1] * fit]);
+                    // Whichever way round puts both ends nearer their route ends.
+                    let fwd = resolve_at(&s, r0).zip(resolve_at(&t, r1));
+                    let back = resolve_at(&t, r0).zip(resolve_at(&s, r1));
+                    let cost = |x: &Option<(End, End)>| x.as_ref().map_or(f64::MAX, |(a, b)| end_off(a, r0) + end_off(b, r1));
+                    match if cost(&back) < cost(&fwd) { back } else { fwd } {
+                        Some(x) => x,
+                        None => continue,
+                    }
+                }
+                None => {
+                    let (Some(a), Some(b)) = (resolve(&s, pos(&t)), resolve(&t, pos(&s))) else { continue };
+                    (a, b)
+                }
+            };
             let id = p.id();
-            let kind = if measuring { Kind::Minor } else { Kind::Electric };
+            let kind = match (measuring, f.val("SignalConveyingType").as_deref()) {
+                (true, _) => Kind::Minor,
+                (false, Some("PneumaticSignalConveying")) => Kind::Pneumatic,
+                (false, Some("CapillarySignalConveying")) => Kind::Capillary,
+                _ => Kind::Electric,
+            };
             let obj = if kind.process() { p.new_obj(crate::model::LINE_CLASS, "") } else { 0 };
             p.lines.push(Line { id, sheet: sheet_id, kind, a, b, pts: vec![], flip: false, obj });
             flows += 1;
@@ -1313,7 +1394,7 @@ mod tests {
     /// joined as they were, its data in SI units.
     #[test]
     fn examples_go_out_as_dexpi_2_and_come_back() {
-        for name in ["pump", "faults", "pfd"] {
+        for name in crate::examples::list().iter().map(|e| e.id).collect::<Vec<_>>() {
             let Some(p) = crate::examples::get(name) else { continue };
             for s in &p.sheets {
                 let x = write(&p, s);
@@ -1323,6 +1404,14 @@ mod tests {
                 assert_eq!(drawn(&q, q.sheets[0].id), drawn(&p, s.id), "{name} {}", s.number);
                 let joined = |p: &Project, sheet: u32| p.lines.iter().filter(|l| l.sheet == sheet && l.kind.process() && !instrument_connection(p, l)).filter(|l| matches!(l.a, End::Port { .. }) && matches!(l.b, End::Port { .. })).count();
                 assert_eq!(joined(&q, q.sheets[0].id), joined(&p, s.id), "{name} {}: pipes joined at both ends", s.number);
+                // Signal and measuring lines keep both ends (the drive of a machine, a data link
+                // between pieces of equipment, has no place in DEXPI 2.0).
+                let signals = |p: &Project, sheet: u32| { let mut v: Vec<String> = p.lines.iter().filter(|l| l.sheet == sheet && l.kind != Kind::Data && (!l.kind.process() || instrument_connection(p, l))).map(|l| { let e = |e: &End| match e { End::Port { item, port } => p.item(*item).map_or(String::new(), |i| format!("{}:{port}", p.tag_of(i))), End::Line { .. } => "line".into(), End::Free { .. } => "free".into() }; format!("{:?} {} > {}", l.kind, e(&l.a), e(&l.b)) }).collect(); v.sort(); v };
+                assert_eq!(signals(&q, q.sheets[0].id), signals(&p, s.id), "{name} {}: signal lines", s.number);
+                if let Ok(dir) = std::env::var("DEXPI_OUT") {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(format!("{dir}/example-{name}-{}.xml", s.number), &x);
+                }
             }
         }
         // Data: a pump's flow and head, a vessel's design pressure and temperature, in SI.

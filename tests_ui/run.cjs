@@ -435,7 +435,8 @@ const shots = process.env.SHOTS;
   if (await p.$(".dlg header:has-text('Save changes')")) { await p.click(".dlg footer button:has-text(\"Don't save\")"); await p.waitForTimeout(500); }
   await p.waitForTimeout(500);
   { const q = await project(); const tags = pr => pr.objects.map(o => o.tag).filter(Boolean).sort().join(",");
-    check("a DEXPI file opens as a new project with the same plant", tags(q) === tags(before30) && q.lines.length === before30.lines.length, JSON.stringify([q.objects.length, before30.objects.length, q.lines.length, before30.lines.length]));
+    // The DEXPI 2.0 export above: every line but the motor's drive, which DEXPI 2.0 has no place for.
+    check("a DEXPI file opens as a new project with the same plant", tags(q) === tags(before30) && q.lines.length === before30.lines.length - 1, JSON.stringify([q.objects.length, before30.objects.length, q.lines.length, before30.lines.length]));
     check("the imported project checks clean", (await p.textContent(".status")).includes("0 errors")); }
 
   // 31. A check valve fitted the wrong way round: check 8 says so; Turn round fixes it.

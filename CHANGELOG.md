@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.11.20 — 2026-12-07
+
+DEXPI in both current versions, tested against the DEXPI initiative's own files.
+
+**DEXPI 2.0.** Export a sheet as DEXPI 2.0.1 (DEXPI XML) beside DEXPI 1.3: the plant (equipment with its nozzles and design conditions, line numbers with their pipes, valves and fittings, instruments with their signal and measuring lines and the valves they work) and the drawing (every symbol as a shape where it is on the sheet, turned and mirrored as it is, and each pipe's route). Opening a DEXPI file reads either version. DEXPI 2.0 has no place for a link between two pieces of equipment (a motor's drive line): it is left out,; check it on the sheet after opening.
+
+**DEXPI 1.3 as other programs write it.** Reading the DEXPI association's 35 example P&IDs showed what was wrong, and it is right now:
+- Instrument tags were missing (they are written as category, functions and number): they are read, and written the same way, with where the instrument is (control room, local panel, field).
+- An equipment's parts (chambers, impellers, tube bundles, column sections) were drawn as vessels of their own: they are part of their equipment, their nozzles its nozzles.
+- Pipe tees are where lines branch, not symbols; reducers, swing check valves, off-page connectors, pressure vessels and tubular exchangers are read as what they are.
+- A file with the plant alone (no drawing) has its pipes joined to the right nozzles.
+
+**Tested on the official files.** Every build reads all 35 DEXPI 1.3 example P&IDs and the DEXPI 2.0.1 reference P&ID, and checks the DEXPI 2.0 written for every symbol against the DEXPI XML Schema and the DEXPI model. The files are downloaded by the build, not kept in Datum Schema.
+
+**Large projects:** a project of 50 sheets and 5,500 symbols is tested on every build: an edit, the checks, the lists, saving and opening, DEXPI and DXF all take well under a second.
+
+**Fixed:** the venturi tube and the other flow elements added in 0.11.18 now go into a line when dropped on it, as the orifice plate does.
+
 ## 0.11.19 — 2026-12-06
 
 More equipment.
