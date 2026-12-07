@@ -69,6 +69,9 @@ fn role(p: &Project, it: &Item) -> Role {
     let chain: Vec<&str> = classes::chain(&class).iter().map(|c| c.name.as_str()).collect();
     if it.base_key() == "offpage" {
         Role::OffPage
+    } else if it.base_key() == "unknown" && p.data_of(it.obj).contains_key("dexpi_class") {
+        // A class read from a DEXPI file that has no symbol here: back out as it came.
+        Role::Component
     } else if chain.contains(&"Equipment") {
         Role::Equipment
     } else if s.inline || chain.contains(&"PipingItem") || chain.contains(&"PipingComponent") || chain.contains(&"Valve") {
@@ -80,6 +83,12 @@ fn role(p: &Project, it: &Item) -> Role {
     } else {
         Role::Skip
     }
+}
+
+/// The class an object goes out as: the DEXPI class it was read with when it had no symbol here,
+/// else its own.
+fn class_out(p: &Project, o: &crate::model::Obj) -> String {
+    p.data_of(o.id).get("dexpi_class").map(|v| v.text()).filter(|c| !c.trim().is_empty()).unwrap_or_else(|| o.class.clone())
 }
 
 struct X {
@@ -126,6 +135,50 @@ impl X {
             let _ = writeln!(self.s, "{ind}</GenericAttributes>");
         }
     }
+}
+
+/// Where an instrumentation function is, as DEXPI names it: in the control room, on a local panel,
+/// or in the field.
+fn location_of(it: &Item) -> &'static str {
+    let k = it.base_key();
+    if k.ends_with("_aux") || k.ends_with("_auxin") {
+        "ControlPanel"
+    } else if matches!(k.as_str(), "inst_panel" | "inst_dcs" | "inst_plc" | "comp_panel" | "inst_interlock") {
+        "CentralLocation"
+    } else {
+        "Field"
+    }
+}
+
+/// The symbol for a DEXPI class we know by another name, or a part drawn as part of its
+/// equipment (None: not drawn on its own).
+fn dexpi_symbol(class: &str) -> Option<Option<&'static str>> {
+    Some(match class {
+        // Parts of equipment: their nozzles belong to the equipment they are part of.
+        "Chamber" | "Impeller" | "Displacer" | "TubeBundle" | "ColumnSection" | "ColumnPackingsArrangement" | "ColumnTraysArrangement" | "ColumnInternalsArrangement" | "Rotor" | "Casing" | "Shaft" | "PlateHeatExchangerPlates" => None,
+        "Vessel" | "PressureVessel" => Some("vvessel"),
+        "HorizontalVessel" => Some("hdrum"),
+        "SwingCheckValve" | "CheckValve" | "LiftCheckValve" | "GlobeCheckValve" => Some("check"),
+        "BallCheckValve" => Some("check"),
+        "AngleGlobeValve" | "AngleBallValve" | "AnglePlugValve" | "AngleValve" => Some("angle"),
+        "PipeReducer" | "ConcentricPipeReducer" => Some("reducer_con"),
+        "EccentricPipeReducer" => Some("reducer_ecc"),
+        "FlowInPipeOffPageConnector" | "FlowOutPipeOffPageConnector" | "PipeOffPageConnector" => Some("offpage"),
+        "SpringLoadedAngleGlobeSafetyValve" | "SafetyValveOrFitting" => Some("psv"),
+        "Flange" | "PipeFlange" => Some("flange"),
+        "PipeCoupling" | "PipeUnion" => Some("union"),
+        "Silencer" => Some("silencer"),
+        "Blower" | "AirBlower" => Some("fan"),
+        "Motor" | "AlternatingCurrentMotor" | "DirectCurrentMotor" => Some("motor"),
+        "TubularHeatExchanger" | "ShellAndTubeHeatExchanger" => Some("hx_fixed"),
+        "Mixer" | "StaticMixer" => Some("static_mixer"),
+        "ConicalStrainer" => Some("strainer_cone"),
+        "YStrainer" | "Strainer" => Some("strainer_y"),
+        "BasketStrainer" => Some("strainer_basket"),
+        "Funnel" => Some("tundish"),
+        "SteamTrap" => Some("steam_trap"),
+        _ => return None,
+    })
 }
 
 /// Our own attributes that make a round trip exact (other programs may ignore them).
@@ -221,7 +274,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     // Equipment, with a nozzle at each process port.
     for it in items.iter().filter(|i| roles[&i.id] == Role::Equipment) {
         let Some(o) = p.obj(it.obj) else { continue };
-        let _ = writeln!(x.s, "  <Equipment ID=\"{}\" TagName=\"{}\" ComponentClass=\"{}\">", eq_id(it), esc(&o.tag), esc(&o.class));
+        let _ = writeln!(x.s, "  <Equipment ID=\"{}\" TagName=\"{}\" ComponentClass=\"{}\">", eq_id(it), esc(&o.tag), esc(&class_out(p, o)));
         x.pos("    ", it.x, it.y, it.rot, it.flip);
         x.attrs(p, "    ", it.obj, &[], &[(SYMBOL, it.base_key())]);
         let sym = symbols::get(&it.sym).expect("a known symbol");
@@ -266,7 +319,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
                 }
                 let Some(o) = p.obj(it.obj) else { continue };
                 let el = if roles[item] == Role::OffPage { "PipeOffPageConnector" } else { "PipingComponent" };
-                let class = if roles[item] == Role::OffPage { "PipeOffPageConnector".to_string() } else { o.class.clone() };
+                let class = if roles[item] == Role::OffPage { "PipeOffPageConnector".to_string() } else { class_out(p, o) };
                 let _ = writeln!(x.s, "      <{el} ID=\"{}\" TagName=\"{}\" ComponentClass=\"{}\">", comp_id(it), esc(&o.tag), esc(&class));
                 x.pos("        ", it.x, it.y, it.rot, it.flip);
                 x.attrs(p, "        ", it.obj, &[], &[(SYMBOL, it.base_key())]);
@@ -291,7 +344,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         let _ = writeln!(x.s, "    <PipingNetworkSegment ID=\"SEG-UNCONNECTED\" ComponentClass=\"PipingNetworkSegment\">");
         for it in loose {
             let Some(o) = p.obj(it.obj) else { continue };
-            let class = if roles[&it.id] == Role::OffPage { "PipeOffPageConnector".to_string() } else { o.class.clone() };
+            let class = if roles[&it.id] == Role::OffPage { "PipeOffPageConnector".to_string() } else { class_out(p, o) };
             let _ = writeln!(x.s, "      <PipingComponent ID=\"{}\" TagName=\"{}\" ComponentClass=\"{}\">", comp_id(it), esc(&o.tag), esc(&class));
             x.pos("        ", it.x, it.y, it.rot, it.flip);
             x.attrs(p, "        ", it.obj, &[], &[(SYMBOL, it.base_key())]);
@@ -308,7 +361,8 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         x.pos("    ", it.x, it.y, it.rot, it.flip);
         let cat: String = letters.chars().take(1).collect();
         let funcs: String = letters.chars().skip(1).collect();
-        x.attrs(p, "    ", it.obj, &[("ProcessInstrumentationFunctionCategory", cat), ("ProcessInstrumentationFunctions", funcs), ("ProcessInstrumentationFunctionNumber", n)], &[(SYMBOL, it.base_key())]);
+        // The names DEXPI 1.3 gives these (…AssignmentClass), and where the function is.
+        x.attrs(p, "    ", it.obj, &[("LocationSpecialization", location_of(it).to_string()), ("ProcessInstrumentationFunctionCategoryAssignmentClass", cat), ("ProcessInstrumentationFunctionsAssignmentClass", funcs), ("ProcessInstrumentationFunctionNumberAssignmentClass", n)], &[(SYMBOL, it.base_key())]);
         let _ = writeln!(x.s, "  </ProcessInstrumentationFunction>");
     }
     // Signal lines, and impulse lines to instruments, as information flows.
@@ -443,6 +497,9 @@ fn symbol_for(class: &str, own: Option<&str>, fallback: &str) -> (String, bool) 
     if let Some(s) = classes::get(class).and_then(|c| c.symbols.first()) {
         return (s.clone(), true);
     }
+    if let Some(Some(s)) = dexpi_symbol(class) {
+        return (s.to_string(), true);
+    }
     (fallback.to_string(), false)
 }
 
@@ -523,7 +580,10 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     let own_symbol = |el: &El| -> Option<String> { generic(el).into_iter().find(|g| g.1 == SYMBOL).map(|g| g.2) };
     // Where things went: element ID → (item, its position); nozzle ID → (item, nozzle point).
     let mut items: HashMap<String, u32> = HashMap::new();
-    let mut nozzles: HashMap<String, (u32, [f64; 2])> = HashMap::new();
+    // A nozzle without a position (a file of the plant alone, no drawing): its equipment's
+    // process connections in turn.
+    let mut nozzles: HashMap<String, (u32, Option<[f64; 2]>, usize)> = HashMap::new();
+    let mut nozzle_count: HashMap<u32, usize> = HashMap::new();
     let mut grid = 0usize;
     let mut place = |p: &mut Project, el: &El, sym: &str, class: &str, tag: &str, fill_attrs: &mut dyn FnMut(&mut Project, u32, &El)| -> u32 {
         let (pt, rot, flip) = at(el).unwrap_or_else(|| {
@@ -545,13 +605,52 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
             walk(c, name, out);
         }
     }
+    // Equipment, and the equipment inside it; a part (a chamber, an impeller…) is not drawn on its
+    // own, its nozzles are its equipment's.
+    let mut part_of: HashMap<*const El, *const El> = HashMap::new();
+    // A part may also stand on its own in the file, its equipment naming it ("is the location of").
+    let mut located: HashMap<String, *const El> = HashMap::new();
     for c in root.kids.iter().filter(|c| c.name == "Equipment") {
-        equipment.push(c);
-        walk(c, "Equipment", &mut equipment);
+        for a in c.kids.iter().filter(|k| k.name == "Association" && k.a("Type") == Some("is the location of")) {
+            if let Some(i) = a.a("ItemID") {
+                located.insert(i.to_string(), c as *const El);
+            }
+        }
     }
+    fn walk_eq<'a>(el: &'a El, owner: Option<&'a El>, located: &HashMap<String, *const El>, out: &mut Vec<&'a El>, part_of: &mut HashMap<*const El, *const El>) {
+        let class = el.a("ComponentClass").unwrap_or("");
+        let is_part = matches!(dexpi_symbol(class), Some(None));
+        if owner.is_none() && is_part {
+            if let Some(&o) = el.a("ID").and_then(|i| located.get(i)) {
+                part_of.insert(el as *const El, o);
+                for c in el.kids.iter().filter(|c| c.name == "Equipment") {
+                    walk_eq(c, Some(el), located, out, part_of);
+                }
+                return;
+            }
+        }
+        let part = owner.is_some() && is_part;
+        let me = if part { owner.expect("an owner") } else { el };
+        if part {
+            part_of.insert(el as *const El, me as *const El);
+        } else {
+            out.push(el);
+        }
+        for c in el.kids.iter().filter(|c| c.name == "Equipment") {
+            walk_eq(c, Some(me), located, out, part_of);
+        }
+    }
+    for c in root.kids.iter().filter(|c| c.name == "Equipment") {
+        walk_eq(c, None, &located, &mut equipment, &mut part_of);
+    }
+    let mut eq_item: HashMap<*const El, u32> = HashMap::new();
     for el in &equipment {
         let class = el.a("ComponentClass").unwrap_or("Equipment").to_string();
-        let (sym, known) = symbol_for(&class, own_symbol(el).as_deref(), "vvessel");
+        let (sym, known) = match symbol_for(&class, own_symbol(el).as_deref(), "vvessel") {
+            // A column section tagged and drawn on its own (a bed in a column).
+            (_, false) if class.starts_with("Column") => ("column_packed".to_string(), true),
+            x => x,
+        };
         if !known {
             unknown_classes.push(class.clone());
         }
@@ -565,9 +664,32 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         if let Some(eid) = el.a("ID") {
             items.insert(eid.to_string(), id);
         }
+        eq_item.insert(*el as *const El, id);
         for n in el.kids.iter().filter(|c| c.name == "Nozzle") {
-            if let (Some(nid), Some((q, _, _))) = (n.a("ID"), at(n)) {
-                nozzles.insert(nid.to_string(), (id, q));
+            if let Some(nid) = n.a("ID") {
+                let k = nozzle_count.entry(id).or_default();
+                nozzles.insert(nid.to_string(), (id, at(n).map(|x| x.0), *k));
+                *k += 1;
+            }
+        }
+    }
+    // The parts' nozzles (and the parts themselves, named in connections) go to their equipment.
+    let mut parts: Vec<&El> = vec![];
+    walk(&root, "Equipment", &mut parts);
+    for el in parts.iter().filter(|e| part_of.contains_key(&(**e as *const El))) {
+        let mut owner = part_of[&(*el as *const El)];
+        while let Some(o) = part_of.get(&owner) {
+            owner = *o;
+        }
+        let Some(&id) = eq_item.get(&owner) else { continue };
+        if let Some(eid) = el.a("ID") {
+            items.insert(eid.to_string(), id);
+        }
+        for n in el.kids.iter().filter(|c| c.name == "Nozzle") {
+            if let Some(nid) = n.a("ID") {
+                let k = nozzle_count.entry(id).or_default();
+                nozzles.insert(nid.to_string(), (id, at(n).map(|x| x.0), *k));
+                *k += 1;
             }
         }
     }
@@ -576,7 +698,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     walk(&root, "ProcessInstrumentationFunction", &mut pifs);
     for el in &pifs {
         let g = generic(el);
-        let get = |n: &str| g.iter().find(|x| x.1 == n).map(|x| x.2.clone()).unwrap_or_default();
+        let get = |n: &str| g.iter().find(|x| x.1 == n || x.1 == format!("{n}AssignmentClass")).map(|x| x.2.clone()).unwrap_or_default();
         let mut tag = tag_of(el);
         if tag.is_empty() {
             let (c, f, n) = (get("ProcessInstrumentationFunctionCategory"), get("ProcessInstrumentationFunctions"), get("ProcessInstrumentationFunctionNumber"));
@@ -585,7 +707,12 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
             }
         }
         let loc = g.iter().find(|x| x.1 == "location").map(|x| x.2.clone()).unwrap_or_default();
-        let fallback = match loc.as_str() { "DCS" => "inst_dcs", "Control room panel" => "inst_panel", "Local panel" => "inst_aux", _ => "inst_field" };
+        let fallback = match (loc.as_str(), get("LocationSpecialization").as_str()) {
+            ("DCS", _) => "inst_dcs",
+            ("Control room panel", _) | (_, "CentralLocation") => "inst_panel",
+            ("Local panel", _) | (_, "ControlPanel") => "inst_aux",
+            _ => "inst_field",
+        };
         let (sym, _) = symbol_for("", own_symbol(el).as_deref(), fallback);
         let id = place(&mut p, el, &sym, "Instrument", &tag, &mut fill);
         if let Some(o) = p.items.last().map(|i| i.obj) {
@@ -598,13 +725,21 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
             items.insert(eid.to_string(), id);
         }
     }
-    // Piping: components first (so connections can find them), then the segments.
+    // Piping: components first (so connections can find them), then the segments. A pipe tee is
+    // where lines branch, not a symbol: the first line to reach it holds it, the others join that.
+    let mut tees: HashSet<String> = HashSet::new();
     let mut systems: Vec<&El> = vec![];
     walk(&root, "PipingNetworkSystem", &mut systems);
     for sys in &systems {
         for seg in sys.kids.iter().filter(|c| c.name == "PipingNetworkSegment") {
             for c in seg.kids.iter().filter(|c| c.name == "PipingComponent" || c.name == "PipeOffPageConnector" || c.name == "PropertyBreak") {
                 let class = c.a("ComponentClass").unwrap_or("PipingComponent").to_string();
+                if class == "PipeTee" {
+                    if let Some(cid) = c.a("ID") {
+                        tees.insert(cid.to_string());
+                    }
+                    continue;
+                }
                 let fallback = if c.name == "PipeOffPageConnector" { "offpage" } else if class.contains("Valve") { "gate" } else { "unknown" };
                 let (sym, known) = symbol_for(&class, own_symbol(c).as_deref(), fallback);
                 if !known {
@@ -612,6 +747,11 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 }
                 let cls = if classes::get(&class).is_some() { class.clone() } else { classes::class_name_for(&sym) };
                 let id = place(&mut p, c, &sym, &cls, &tag_of(c), &mut fill);
+                if !known {
+                    if let Some(o) = p.items.last().map(|i| i.obj).and_then(|o| p.obj_mut(o)) {
+                        o.data.insert("dexpi_class".into(), Val::Text(class.clone()));
+                    }
+                }
                 if let Some(cid) = c.a("ID") {
                     items.insert(cid.to_string(), id);
                 }
@@ -686,8 +826,12 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     };
     let end_at = |id: Option<&str>, q: [f64; 2], process: bool| -> End {
         let Some(id) = id else { return End::Free { x: q[0], y: q[1] } };
-        if let Some(&(item, nq)) = nozzles.get(id) {
-            if let Some(port) = near_port(item, nq, true) {
+        if let Some(&(item, nq, k)) = nozzles.get(id) {
+            let port = match nq {
+                Some(nq) => near_port(item, nq, true),
+                None => snapshot.get(&item).and_then(|it| symbols::get(&it.sym)).and_then(|s| { let pr: Vec<u8> = s.ports.iter().enumerate().filter(|(_, x)| !x.signal).map(|(i, _)| i as u8).collect(); pr.get(k % pr.len().max(1)).copied() }),
+            };
+            if let Some(port) = port {
                 return End::Port { item, port };
             }
         }
@@ -702,6 +846,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         End::Free { x: q[0], y: q[1] }
     };
     let mut lost = 0usize;
+    let mut tee_host: HashMap<String, u32> = HashMap::new();
     for (pc, &lid) in pieces.iter().zip(&first_line) {
         let pts: Vec<[f64; 2]> = pc.seg.kid("CenterLine").map(|c| c.kids.iter().filter(|k| k.name == "Coordinate").map(coord).collect()).unwrap_or_default();
         let conn = pc.seg.kid("Connection");
@@ -709,7 +854,23 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         let (qa, qb) = (pts.first().copied().unwrap_or([0.0, 0.0]), pts.last().copied().unwrap_or([0.0, 0.0]));
         // From → the components inside (not already an end) → To.
         let mids: Vec<u32> = pc.seg.kids.iter().filter(|c| c.name == "PipingComponent" || c.name == "PipeOffPageConnector").filter_map(|c| c.a("ID")).filter(|id| Some(*id) != from && Some(*id) != to).filter_map(|id| items.get(id).copied()).collect();
-        let mut nodes: Vec<End> = vec![end_at(from, qa, true)];
+        // The line ids of this segment's pieces, known before its ends (a tee names the line it is on).
+        let chunks = 1 + mids.iter().filter(|m| snapshot.get(m).and_then(|i| symbols::get(&i.sym)).is_some_and(|s| s.ports.iter().filter(|x| !x.signal).count() >= 2)).count();
+        let ids: Vec<u32> = (0..chunks).map(|i| if i == 0 { lid } else { p.id() }).collect();
+        let mut tee_end = |id: Option<&str>, q: [f64; 2], line: u32| -> Option<End> {
+            let t = id.filter(|t| tees.contains(*t))?;
+            Some(match tee_host.get(t) {
+                Some(&h) if h != line => End::Line { line: h, x: q[0], y: q[1] },
+                Some(_) => End::Free { x: q[0], y: q[1] },
+                None => {
+                    tee_host.insert(t.to_string(), line);
+                    End::Free { x: q[0], y: q[1] }
+                }
+            })
+        };
+        let first = tee_end(from, qa, ids[0]).unwrap_or_else(|| end_at(from, qa, true));
+        let last = tee_end(to, qb, ids[ids.len() - 1]).unwrap_or_else(|| end_at(to, qb, true));
+        let mut nodes: Vec<End> = vec![first];
         for &m in &mids {
             let s = snapshot.get(&m).and_then(|i| symbols::get(&i.sym));
             let process: Vec<u8> = s.map(|s| s.ports.iter().enumerate().filter(|(_, x)| !x.signal).map(|(k, _)| k as u8).collect()).unwrap_or_default();
@@ -720,10 +881,10 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 lost += 1;
             }
         }
-        nodes.push(end_at(to, qb, true));
+        nodes.push(last);
         for (i, pair) in nodes.chunks(2).enumerate() {
             let [a, b] = pair else { continue };
-            let id = if i == 0 { lid } else { p.id() };
+            let id = ids.get(i).copied().unwrap_or_else(|| p.id());
             p.lines.push(crate::model::Line { id, sheet: sheet_id, kind: pc.kind, a: a.clone(), b: b.clone(), pts: vec![], flip: pc.flip, obj: pc.sys.unwrap_or(0) });
         }
     }
@@ -825,7 +986,7 @@ pub(crate) mod tests {
     fn the_pump_transfer_maps_to_dexpi_classes_and_attributes() {
         let p = crate::examples::get("pump").unwrap();
         let text = write(&p, &p.sheets[0]);
-        for s in ["ComponentClass=\"CentrifugalPump\"", "TagName=\"P-101A\"", "ComponentClass=\"GateValve\"", "ComponentClass=\"CheckValve\"", "ComponentClass=\"ProcessInstrumentationFunction\"", "Name=\"ProcessInstrumentationFunctionCategory\" Value=\"L\"", "ComponentClass=\"SignalLineFunction\"", "Name=\"DesignPressure\"", "Units=\"Pa\"", "Name=\"LineNumberAssignmentClass\" Value=\"3&quot;-P-1003-A1A\""] {
+        for s in ["ComponentClass=\"CentrifugalPump\"", "TagName=\"P-101A\"", "ComponentClass=\"GateValve\"", "ComponentClass=\"CheckValve\"", "ComponentClass=\"ProcessInstrumentationFunction\"", "Name=\"ProcessInstrumentationFunctionCategoryAssignmentClass\" Value=\"L\"", "Name=\"LocationSpecialization\"", "ComponentClass=\"SignalLineFunction\"", "Name=\"DesignPressure\"", "Units=\"Pa\"", "Name=\"LineNumberAssignmentClass\" Value=\"3&quot;-P-1003-A1A\""] {
             assert!(text.contains(s), "missing {s}");
         }
         // Hostile text stays text.
@@ -944,5 +1105,62 @@ pub(crate) mod tests {
         }
         let deep = "<PlantModel>".to_string() + &"<X>".repeat(300) + &"</X>".repeat(300) + "</PlantModel>";
         assert!(read(&deep).is_err());
+    }
+
+    /// The DEXPI 1.3 example P&IDs the DEXPI association publishes (CC BY 4.0, not kept in this
+    /// repository: CI downloads them at a fixed version into the folder `DEXPI_EXAMPLES` names;
+    /// without it this test says so and passes). Every file reads into a sound project with what
+    /// it shows: its equipment, instruments with their tags, lines joined to nozzles, parts folded
+    /// into their equipment, tees as branches; and it goes out and comes back the same.
+    #[test]
+    fn the_official_dexpi_examples_read() {
+        let Some(dir) = std::env::var_os("DEXPI_EXAMPLES") else {
+            eprintln!("DEXPI_EXAMPLES is not set: the official DEXPI examples were not read.");
+            return;
+        };
+        let mut files = vec![];
+        let mut stack = vec![std::path::PathBuf::from(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).expect("the examples folder").flatten() {
+                let pth = e.path();
+                if pth.is_dir() { stack.push(pth) } else if pth.extension().is_some_and(|x| x == "xml") && !pth.to_string_lossy().contains("reference_pid") { files.push(pth) }
+            }
+        }
+        files.sort();
+        assert!(files.len() >= 35, "{} example files", files.len());
+        let mut by_name: HashMap<String, Project> = HashMap::new();
+        for f in &files {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            let text = String::from_utf8_lossy(&std::fs::read(f).unwrap()).into_owned();
+            let (p, warn) = read(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(p.clone().normalize().is_empty(), "{name} is not sound");
+            let unknown = p.items.iter().filter(|i| i.sym == "unknown").count();
+            assert!(unknown <= usize::from(name.starts_with("C03")), "{name}: {unknown} stand-ins; {warn:?}");
+            // Out as DEXPI 1.3 and back: the same symbols and tags.
+            let back = read(&write(&p, &p.sheets[0])).unwrap_or_else(|e| panic!("{name} back: {e}")).0;
+            let tags = |p: &Project| { let mut v: Vec<String> = p.items.iter().map(|i| format!("{} {}", i.sym, p.tag_of(i))).collect(); v.sort(); v };
+            assert_eq!(tags(&back), tags(&p), "{name}: round trip");
+            by_name.insert(name[..3].to_string(), p);
+        }
+        let tags = |k: &str| by_name[k].objects.iter().map(|o| o.tag.clone()).filter(|t| !t.is_empty()).collect::<HashSet<_>>();
+        // Equipment parts are part of their equipment: one tank, not a tank and its chambers.
+        assert_eq!(by_name["E01"].items.len(), 1);
+        assert_eq!(by_name["E07"].items.len(), 1);
+        // Instruments: letters and number, where they are.
+        for t in ["FIC-032", "YCS-033", "US-031"] {
+            assert!(tags("I06").contains(t), "I06 lacks {t}: {:?}", tags("I06"));
+        }
+        assert!(tags("I01").contains("LI-01"));
+        assert!(by_name["I06"].items.iter().filter(|i| i.sym == "inst_panel").count() == 3, "central location: control room");
+        // A pipe between two nozzles joins them.
+        let p01 = &by_name["P01"];
+        assert!(p01.lines.iter().any(|l| matches!(l.a, End::Port { .. }) && matches!(l.b, End::Port { .. })), "{:?}", p01.lines);
+        // The reference P&ID: its pump, exchanger, tank, valves and instruments.
+        let c01 = &by_name["C01"];
+        for s in ["pump_cent", "pump_pd", "hx_plate", "hx_fixed", "tank_cone", "psv", "check"] {
+            assert!(c01.items.iter().any(|i| i.sym == s), "C01 lacks {s}");
+        }
+        // Tees are branches: some line ends on another line.
+        assert!(c01.lines.iter().any(|l| matches!(l.a, End::Line { .. }) || matches!(l.b, End::Line { .. })));
     }
 }
