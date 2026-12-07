@@ -16,6 +16,14 @@ The symbols are Datum Schema's own vector drawings, following the conventions of
 symbol standards ISO 10628-2 (equipment, valves, fittings and lines) and ISA-5.1 (instrument
 bubbles and letter codes). No symbol library from other software is copied.
 
+DEXPI: files are written and read following the DEXPI P&ID Specification (1.3, and 2.0.1 with
+its DEXPI XML Schema), published by the DEXPI initiative under CC BY 4.0
+(https://gitlab.com/dexpi/Specification). The DEXPI 2.0 writer uses the class, property and unit
+names that specification defines, as any DEXPI file must. The DEXPI example P&IDs
+(https://gitlab.com/dexpi/TrainingTestCases, CC BY 4.0) and the specification's reference P&ID
+are downloaded by CI to test against at fixed versions; they are not part of this repository or
+the app. Datum Schema is not certified by the DEXPI initiative.
+
 The unit table (crates/core/src/units.rs) is copied from Datum Calc (MIT, same author), by way of
 Datum Pipe, with factors from NIST SP 811 (2008). Pipe outside diameters and wall thicknesses
 (crates/core/src/pipes.rs, from Datum Pipe) are the published nominal dimensions of wrought steel

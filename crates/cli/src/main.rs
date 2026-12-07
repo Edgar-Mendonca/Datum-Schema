@@ -24,7 +24,7 @@ const HELP: &str = "datum-schema-cli: Datum Schema on the command line
   ops                                  the named operations, each with an example
   apply <project> --op <json> [--op <json>…] --save <out.dschema>
                                        change a project and save it (a failed operation changes nothing)
-  export <project> <out> [--sheet <number>] [--list <kind>]
+  export <project> <out> [--sheet <number>] [--list <kind>] [--dexpi 2.0 (an .xml file as DEXPI 2.0; 1.3 otherwise)]
                                        by the extension: .dschema .dxf .xml (DEXPI) .html (web page)
                                        .zip (handover package) .xlsx or .csv (needs --list) .json
   new <out.dschema> [--example <id>]   a new project, or one of the examples (see `examples`)
@@ -57,7 +57,7 @@ pub fn load(path: &str) -> Result<Doc, String> {
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if ext == "xml" {
         let text = std::fs::read_to_string(p).map_err(|e| format!("Could not open {path}: {e}"))?;
-        let (proj, _) = datum_core::dexpi::read(&text)?;
+        let (proj, _) = datum_core::dexpi::read_any(&text)?;
         return Ok(Doc::new(proj));
     }
     let (proj, history, _) = file::read(p)?;
@@ -158,7 +158,8 @@ pub fn write(d: &Doc, out: &str, args: &[String]) -> Result<String, String> {
             if s.pfd {
                 return Err(datum_core::dexpi::NOT_PFD.into());
             }
-            datum_core::dexpi::write(p, s).into_bytes()
+            // DEXPI 1.3 (Proteus XML) unless --dexpi 2.0 asks for DEXPI XML.
+            if flag(args, "--dexpi").is_some_and(|v| v.starts_with('2')) { datum_core::dexpi2::write(p, s).into_bytes() } else { datum_core::dexpi::write(p, s).into_bytes() }
         }
         "html" => webpage::page(p, &today).into_bytes(),
         "zip" => handover::zip(p, &today)?,

@@ -744,7 +744,7 @@ fn port_at(draw: String, w: f64, h: f64, x: f64, y: f64) -> symlib::CPort {
 async fn import_dexpi(app: AppHandle, st: State<'_, St>, path: Option<String>) -> R<Option<Out>> {
     let Some(path) = path.map(PathBuf::from).or_else(|| pick(&app, "DEXPI P&ID exchange file", &["xml"])) else { return Ok(None) };
     let text = doc::read_limited(&path)?;
-    let (mut p, warnings) = guard(|| datum_core::dexpi::read(&text))?;
+    let (mut p, warnings) = guard(|| datum_core::dexpi::read_any(&text))?;
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
         p.name = datum_core::clip(stem, 200);
     }
@@ -824,13 +824,14 @@ async fn save_file(app: AppHandle, name: String, data: String) -> R<Option<Strin
 #[tauri::command]
 async fn export(app: AppHandle, st: State<'_, St>, kind: String, what: String, sheet: u32) -> R<Option<String>> {
     let name = st.lock().doc.p.name.clone();
-    if kind == "dexpi" && st.lock().doc.p.sheet(sheet).is_some_and(|s| s.pfd) {
+    if (kind == "dexpi" || kind == "dexpi2") && st.lock().doc.p.sheet(sheet).is_some_and(|s| s.pfd) {
         return Err(datum_core::dexpi::NOT_PFD.into());
     }
     let (label, ext) = match kind.as_str() {
         "csv" => ("CSV", "csv"),
         "xlsx" | "datasheets" | "cause" => ("Excel workbook", "xlsx"),
-        "dexpi" => ("DEXPI P&ID exchange file", "xml"),
+        "dexpi" => ("DEXPI 1.3 P&ID exchange file", "xml"),
+        "dexpi2" => ("DEXPI 2.0 P&ID exchange file", "xml"),
         "html" => ("Web page", "html"),
         "handover" => ("Handover package", "zip"),
         "controlsys" => ("Excel workbook", "xlsx"),
@@ -838,7 +839,7 @@ async fn export(app: AppHandle, st: State<'_, St>, kind: String, what: String, s
         "dxf" => ("DXF drawing", "dxf"),
         k => return Err(format!("Unknown export type {k}.")),
     };
-    let file = if kind == "dxf" { format!("{name}.dxf") } else if kind == "datasheets" { format!("{name} datasheets.xlsx") } else if kind == "cause" { format!("{name} cause and effect.xlsx") } else if kind == "loopdxf" { format!("{name} loop {what}.dxf") } else if kind == "dexpi" { format!("{name}.xml") } else if kind == "html" { format!("{name}.html") } else if kind == "handover" { format!("{name} handover.zip") } else if kind == "controlsys" { format!("{name} control system.xlsx") } else { format!("{name} {what}.{ext}") };
+    let file = if kind == "dxf" { format!("{name}.dxf") } else if kind == "datasheets" { format!("{name} datasheets.xlsx") } else if kind == "cause" { format!("{name} cause and effect.xlsx") } else if kind == "loopdxf" { format!("{name} loop {what}.dxf") } else if kind == "dexpi" { format!("{name} DEXPI 1.3.xml") } else if kind == "dexpi2" { format!("{name} DEXPI 2.0.xml") } else if kind == "html" { format!("{name}.html") } else if kind == "handover" { format!("{name} handover.zip") } else if kind == "controlsys" { format!("{name} control system.xlsx") } else { format!("{name} {what}.{ext}") };
     let Some(path) = app.dialog().file().add_filter(label, &[ext]).set_file_name(file).blocking_save_file().and_then(|f| f.into_path().ok()) else { return Ok(None) };
     let bytes = guard(|| {
         let a = st.lock();
@@ -855,6 +856,10 @@ async fn export(app: AppHandle, st: State<'_, St>, kind: String, what: String, s
             "dexpi" => {
                 let s = p.sheet(sheet).or(p.sheets.first()).ok_or("There is no sheet.")?;
                 Ok(datum_core::dexpi::write(p, s).into_bytes())
+            }
+            "dexpi2" => {
+                let s = p.sheet(sheet).or(p.sheets.first()).ok_or("There is no sheet.")?;
+                Ok(datum_core::dexpi2::write(p, s).into_bytes())
             }
             _ => {
                 let s = p.sheet(sheet).or(p.sheets.first()).ok_or("There is no sheet.")?;

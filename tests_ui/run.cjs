@@ -424,6 +424,11 @@ const shots = process.env.SHOTS;
     check("a loop diagram exports to DXF", !!dx && dx.text.includes("LD-") && dx.text.trimEnd().endsWith("EOF")); }
   await p.keyboard.press("Escape"); await p.waitForTimeout(200);
 
+  // 29b. DEXPI 2.0 (0.11.20): the same sheet as DEXPI XML with its drawing.
+  await rb(".ribbon button:has-text('DEXPI 2.0')"); await p.waitForTimeout(400);
+  { const ex = await inv("exports"); const dx = ex.filter(e => e.kind === "dexpi2").pop();
+    check("the sheet exports as DEXPI 2.0 with its drawing", !!dx && dx.text.startsWith("<Model") && dx.text.includes('type="Plant/ProcessEquipment.CentrifugalCompressor"') && dx.text.includes('type="Core/Diagram.ShapeUsage"') && dx.text.trimEnd().endsWith("</Model>")); }
+
   // 30. DEXPI import: the compressor package exported above opens again as a new project.
   const before30 = await project();
   await p.click(".tabs .file"); await p.click(".bs .tile:has-text('From a DEXPI file')"); await p.waitForTimeout(300);

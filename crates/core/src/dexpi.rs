@@ -15,7 +15,22 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 /// XML text: the five special characters escaped, control characters dropped.
-fn esc(s: &str) -> String {
+/// The date and time now (UTC): year, month, day, seconds into the day.
+pub(crate) fn now() -> (i64, i64, i64, u64) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (days, secs) = (now / 86_400, now % 86_400);
+    // Civil date from days since 1970 (H. Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + i64::from(m <= 2), m, d, secs)
+}
+
+pub(crate) fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -31,7 +46,7 @@ fn esc(s: &str) -> String {
     o
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     crate::fmt_num((v * 1e4).round() / 1e4)
 }
 
@@ -55,7 +70,7 @@ fn si_unit(q: &str) -> &'static str {
 
 /// What a symbol is in the exchange model.
 #[derive(PartialEq, Clone, Copy)]
-enum Role {
+pub(crate) enum Role {
     Equipment,
     Component,
     Instrument,
@@ -63,7 +78,7 @@ enum Role {
     Skip,
 }
 
-fn role(p: &Project, it: &Item) -> Role {
+pub(crate) fn role(p: &Project, it: &Item) -> Role {
     let Some(s) = symbols::get(&it.sym) else { return Role::Skip };
     let class = p.obj(it.obj).map(|o| o.class.clone()).unwrap_or_default();
     let chain: Vec<&str> = classes::chain(&class).iter().map(|c| c.name.as_str()).collect();
@@ -87,7 +102,7 @@ fn role(p: &Project, it: &Item) -> Role {
 
 /// The class an object goes out as: the DEXPI class it was read with when it had no symbol here,
 /// else its own.
-fn class_out(p: &Project, o: &crate::model::Obj) -> String {
+pub(crate) fn class_out(p: &Project, o: &crate::model::Obj) -> String {
     p.data_of(o.id).get("dexpi_class").map(|v| v.text()).filter(|c| !c.trim().is_empty()).unwrap_or_else(|| o.class.clone())
 }
 
@@ -139,7 +154,7 @@ impl X {
 
 /// Where an instrumentation function is, as DEXPI names it: in the control room, on a local panel,
 /// or in the field.
-fn location_of(it: &Item) -> &'static str {
+pub(crate) fn location_of(it: &Item) -> &'static str {
     let k = it.base_key();
     if k.ends_with("_aux") || k.ends_with("_auxin") {
         "ControlPanel"
@@ -152,7 +167,7 @@ fn location_of(it: &Item) -> &'static str {
 
 /// The symbol for a DEXPI class we know by another name, or a part drawn as part of its
 /// equipment (None: not drawn on its own).
-fn dexpi_symbol(class: &str) -> Option<Option<&'static str>> {
+pub(crate) fn dexpi_symbol(class: &str) -> Option<Option<&'static str>> {
     Some(match class {
         // Parts of equipment: their nozzles belong to the equipment they are part of.
         "Chamber" | "Impeller" | "Displacer" | "TubeBundle" | "ColumnSection" | "ColumnPackingsArrangement" | "ColumnTraysArrangement" | "ColumnInternalsArrangement" | "Rotor" | "Casing" | "Shaft" | "PlateHeatExchangerPlates" => None,
@@ -182,7 +197,7 @@ fn dexpi_symbol(class: &str) -> Option<Option<&'static str>> {
 }
 
 /// Our own attributes that make a round trip exact (other programs may ignore them).
-const SYMBOL: &str = "DatumSchemaSymbol";
+pub(crate) const SYMBOL: &str = "DatumSchemaSymbol";
 const KIND: &str = "LineKind";
 const FLOW: &str = "FlowDirection";
 
@@ -251,17 +266,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             End::Free { .. } => None,
         }
     };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (days, secs) = (now / 86_400, now % 86_400);
-    // Civil date from days since 1970 (H. Hinnant's algorithm).
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (y, m, d, secs) = now();
     let s = &mut x.s;
     let _ = writeln!(s, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
     let _ = writeln!(s, "<PlantModel xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"ProteusPIDSchema_4.1.1.xsd\">");
@@ -490,7 +495,7 @@ fn to_si(v: f64, units: &str) -> f64 {
 }
 
 /// The symbol for an imported element: our own (round trip), else its class's, else by kind.
-fn symbol_for(class: &str, own: Option<&str>, fallback: &str) -> (String, bool) {
+pub(crate) fn symbol_for(class: &str, own: Option<&str>, fallback: &str) -> (String, bool) {
     if let Some(s) = own.filter(|s| symbols::get(s).is_some()) {
         return (s.to_string(), true);
     }
@@ -501,6 +506,11 @@ fn symbol_for(class: &str, own: Option<&str>, fallback: &str) -> (String, bool) 
         return (s.to_string(), true);
     }
     (fallback.to_string(), false)
+}
+
+/// Reads a DEXPI file of either version: DEXPI 2.0 (DEXPI XML) or DEXPI 1.x (Proteus XML).
+pub fn read_any(text: &str) -> Result<(Project, Vec<String>), String> {
+    if crate::dexpi2::is_dexpi2(text) { crate::dexpi2::read(text) } else { read(text) }
 }
 
 /// Reads a DEXPI (Proteus XML) P&ID into a new project with one sheet. Returns it with what could

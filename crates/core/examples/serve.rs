@@ -151,14 +151,14 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
                     let d = datum_core::loops::diagram(&s.doc.p, &what)?;
                     dxf::write_prims(&d.prims, d.w, d.h)
                 }
-                "dexpi" => {
+                "dexpi" | "dexpi2" => {
                     let sh = a["sheet"].as_u64().unwrap_or(0) as u32;
                     if s.doc.p.sheet(sh).is_some_and(|x| x.pfd) {
                         return Err(datum_core::dexpi::NOT_PFD.into());
                     }
                     let sheet = s.doc.p.sheet(sh).or(s.doc.p.sheets.first()).ok_or("There is no sheet.")?.clone();
                     // Kept as the file the next DEXPI import reads (the test cannot pick one).
-                    let text = datum_core::dexpi::write(&s.doc.p, &sheet);
+                    let text = if kind == "dexpi2" { datum_core::dexpi2::write(&s.doc.p, &sheet) } else { datum_core::dexpi::write(&s.doc.p, &sheet) };
                     std::fs::write(import_file().with_extension("xml"), &text).map_err(|e| e.to_string())?;
                     text
                 }
@@ -201,7 +201,7 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
         }
         "import_dexpi" => {
             let text = std::fs::read_to_string(import_file().with_extension("xml")).map_err(|_| "Export DEXPI first: the test imports the last export.".to_string())?;
-            let (p, w) = datum_core::dexpi::read(&text)?;
+            let (p, w) = datum_core::dexpi::read_any(&text)?;
             s.doc = Doc::new(p);
             s.doc.dirty = true;
             out(s, vec![], w)

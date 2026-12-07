@@ -238,6 +238,57 @@ fn damaged_pdf_sets_never_panic() {
     }
 }
 
+/// A large project (0.11.20): 50 sheets and 5,000 symbols with their lines. An edit, the checks,
+/// the line list, saving and opening the file, DEXPI 1.3 and 2.0 of every sheet and a DXF all
+/// finish, and in reasonable time even in a test build (the limits are generous; they catch a
+/// slowdown of many times, not a slow machine).
+#[test]
+fn fifty_sheets_and_five_thousand_symbols() {
+    use std::time::{Duration, Instant};
+    let one = crate::examples::get("pump").unwrap();
+    let per = one.items.len().max(1);
+    let copies = 5000usize.div_ceil(50 * per);
+    let mut d = crate::doc::Doc::new(Project::new());
+    let first = d.p.sheets[0].id;
+    let t = Instant::now();
+    for s in 0..50 {
+        let sheet = if s == 0 { first } else { d.apply(crate::doc::Op::AddSheet { sheet: Sheet { size: "A1".into(), ..Sheet::default() } }).unwrap()[0] };
+        for c in 0..copies {
+            d.apply(crate::doc::Op::Paste { sheet, items: one.items.clone(), lines: one.lines.clone(), notes: vec![], dx: (c % 2) as f64 * 400.0, dy: (c / 2) as f64 * 280.0 }).unwrap();
+        }
+    }
+    let built = t.elapsed();
+    assert!(d.p.sheets.len() == 50 && d.p.items.len() >= 5000, "{} sheets, {} symbols", d.p.sheets.len(), d.p.items.len());
+    let timed = |what: &str, limit: Duration, f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        let e = t.elapsed();
+        eprintln!("{what}: {e:?}");
+        assert!(e < limit, "{what} took {e:?}");
+    };
+    eprintln!("built {} symbols and {} lines on 50 sheets in {built:?}", d.p.items.len(), d.p.lines.len());
+    let id = d.p.items[d.p.items.len() / 2].id;
+    timed("an edit", Duration::from_secs(5), &mut || { d.apply(crate::doc::Op::Move { ids: vec![id], dx: 2.5, dy: 0.0 }).unwrap(); });
+    timed("the checks", Duration::from_secs(60), &mut || { let net = crate::graph::Net::new(&d.p); let hyd = crate::hydraulics::all(&d.p, &net); let _ = crate::checks::run(&d.p, &net, &hyd); });
+    timed("the line list", Duration::from_secs(30), &mut || { crate::lists::build(&d.p, "lines").unwrap(); });
+    let dir = std::env::temp_dir().join(format!("ds-large-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("large.dschema");
+    timed("saving and opening", Duration::from_secs(60), &mut || {
+        crate::file::write(&path, &d.p, &d.history).unwrap();
+        let (q, _, _) = crate::file::read(&path).unwrap();
+        assert_eq!(q.items.len(), d.p.items.len());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    timed("DEXPI 1.3 and 2.0 of every sheet", Duration::from_secs(120), &mut || {
+        for s in &d.p.sheets {
+            assert!(crate::dexpi::write(&d.p, s).len() > 1000);
+            assert!(crate::dexpi2::write(&d.p, s).len() > 1000);
+        }
+    });
+    timed("a DXF", Duration::from_secs(10), &mut || { assert!(crate::dxf::write(&d.p, &d.p.sheets[25]).len() > 1000); });
+}
+
 /// A PDF nested deep (a chain of 300 forms, each using the next, under 5,000 saved states), read,
 /// converted as a drawing and put behind a sheet on a thread of 1 MB, the least Windows gives one:
 /// running out of stack would end the app without a word, so it must not happen.

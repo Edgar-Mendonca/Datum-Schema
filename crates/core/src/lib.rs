@@ -14,6 +14,7 @@ pub mod cases;
 pub mod classes;
 pub mod develop;
 pub mod dexpi;
+pub mod dexpi2;
 pub mod datasheets;
 pub mod doc;
 pub mod dxf;
