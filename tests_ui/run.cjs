@@ -425,7 +425,7 @@ const shots = process.env.SHOTS;
   await p.keyboard.press("Escape"); await p.waitForTimeout(200);
 
   // 29b. DEXPI 2.0 (0.11.20): the same sheet as DEXPI XML with its drawing.
-  await rb(".ribbon button:has-text('DEXPI 2.0')"); await p.waitForTimeout(400);
+  await p.keyboard.press("Escape").catch(() => {}); await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('DEXPI 2.0')"); await p.waitForTimeout(400);
   { const ex = await inv("exports"); const dx = ex.filter(e => e.kind === "dexpi2").pop();
     check("the sheet exports as DEXPI 2.0 with its drawing", !!dx && dx.text.startsWith("<Model") && dx.text.includes('type="Plant/ProcessEquipment.CentrifugalCompressor"') && dx.text.includes('type="Core/Diagram.ShapeUsage"') && dx.text.trimEnd().endsWith("</Model>")); }
 
