@@ -52,6 +52,12 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             // four-page PDF set when the test said so.
             let (name, text) = match s.pick.take().as_deref() {
                 Some("pdf") => ("old-set.pdf".to_string(), datum_core::dxfin::source(&datum_core::pdfin::sample_pages(4))),
+                // A file of one's own, to look at a drawing in the window: DATUM_PICK=path.
+                _ if std::env::var("DATUM_PICK").is_ok() => {
+                    let path = std::env::var("DATUM_PICK").unwrap_or_default();
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    (path.rsplit(['/', '\\']).next().unwrap_or("drawing.dxf").to_string(), datum_core::dxfin::source_checked(&bytes)?)
+                }
                 _ => {
                     let p = examples::get("pump").ok_or("no example")?;
                     ("PID-100.dxf".to_string(), datum_core::dxf::write(&p, &p.sheets[0]))
