@@ -350,6 +350,8 @@ pub enum Look {
     Picture,
     Drawing,
     Both,
+    /// A DXF or DWG as its drawing alone, nothing converted yet (0.11.21).
+    Only,
 }
 
 /// A PDF page being converted: its size (points), its title block, its picture.
@@ -380,7 +382,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
     let rep = match dxfin::pdf_bytes(text) {
         None => {
             let (d, notes) = dxfin::load(text)?;
-            convert_one(p, d, notes, name, map, None, created)?
+            convert_one(p, d, notes, name, map, None, look, created)?
         }
         Some(bytes) => {
             let list: Vec<usize> = pages.map(|v| v.to_vec()).unwrap_or_else(|| vec![0]);
@@ -432,7 +434,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                     let (w, h) = crate::pdfin::page_size(&bytes, pg)?;
                     let tb = crate::pdfin::title_block(&d, w, h);
                     let page_name = if n > 1 { format!("{}, page {}", name, pg + 1) } else { name.to_string() };
-                    let r = convert_one(p, d, notes, &page_name, map, Some(PdfPage { w, h, tb, picture, look, page: pg + 1 }), created).map_err(one)?;
+                    let r = convert_one(p, d, notes, &page_name, map, Some(PdfPage { w, h, tb, picture, look, page: pg + 1 }), look, created).map_err(one)?;
                     if all.sheets.is_empty() {
                         all.sheet = r.sheet;
                     }
@@ -472,17 +474,51 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
     Ok(rep)
 }
 
-fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name: &str, map: &BTreeMap<String, String>, pdf: Option<PdfPage>, created: &mut Vec<u32>) -> Result<Report, String> {
+#[allow(clippy::too_many_arguments)]
+fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name: &str, map: &BTreeMap<String, String>, pdf: Option<PdfPage>, dxf_look: Look, created: &mut Vec<u32>) -> Result<Report, String> {
     let mut prims = vec![];
     dxfin::flatten(&d, &d.ents, Tf::ID, &mut prims, 0);
+    // A DXF or DWG as it looks (0.11.21): its pieces with their colours, line types and widths, for
+    // the drawing layer (unless it is to go behind the sheet as before).
+    let cad = d.cad.clone().filter(|_| pdf.is_none() && dxf_look != Look::Picture);
+    let pieces = cad.as_ref().map(|c| crate::cad::explode(c, false)).unwrap_or_default();
     // A PDF page's placement is its whole page (in the drawing's millimetres, y down); a DXF's, what it draws.
     let b = match &pdf {
         Some(pg) => [0.0, -pg.h * d.mm, pg.w * d.mm, 0.0],
+        None if cad.is_some() => {
+            // Its lines' extent (text can run past a frame); a paper size when it is one (an A1
+            // frame 841 × 594 from its corner), else everything it draws.
+            let all = crate::cad::bbox(&pieces).ok_or("That drawing has nothing to convert.")?;
+            let lines: Vec<crate::cad::Piece> = pieces.iter().filter(|x| !matches!(x.g, crate::cad::PG::Text { .. })).cloned().collect();
+            let paper = |w: f64, h: f64| crate::model::SIZES.iter().find(|s| (s.1 - w).abs() < 3.0 && (s.2 - h).abs() < 3.0);
+            let g = crate::cad::bbox(&lines).unwrap_or(all);
+            // The header's extent, when it is a paper size holding the drawing (a frame drawn
+            // inside the paper's edge); else the lines' own extent when that is one.
+            let ext = cad.as_ref().and_then(|c| c.ext.map(|e| [e[0] * c.mm, -e[3] * c.mm, e[2] * c.mm, -e[1] * c.mm])).filter(|e| paper(e[2] - e[0], e[3] - e[1]).is_some() && g[0] >= e[0] - 1.0 && g[1] >= e[1] - 1.0 && g[2] <= e[2] + 1.0 && g[3] <= e[3] + 1.0);
+            // A frame drawn inside a paper's edge (5 mm in all round): centred on that paper.
+            let (gw, gh) = (g[2] - g[0], g[3] - g[1]);
+            let inset = crate::model::SIZES.iter().find(|s| { let (dw, dh) = (s.1 - gw, s.2 - gh); (0.0..=40.0).contains(&dw) && (0.0..=40.0).contains(&dh) && (dw - dh).abs() <= 20.0 });
+            match (ext, paper(gw, gh), inset) {
+                (Some(e), _, _) => e,
+                (None, Some(s), _) => [g[0], g[1], g[0] + s.1, g[1] + s.2],
+                (None, None, Some(s)) => { let (dw, dh) = ((s.1 - gw) / 2.0, (s.2 - gh) / 2.0); [g[0] - dw, g[1] - dh, g[2] + dw, g[3] + dh] }
+                _ => all,
+            }
+        }
         None => dxfin::bbox(&prims).ok_or("That drawing has nothing to convert.")?,
     };
     let (w, h) = (b[2] - b[0], b[3] - b[1]);
-    // The smallest sheet it fits on, else A1 (scaled down); a PDF page's own title block names it.
-    let tb = pdf.as_ref().map(|x| x.tb.clone()).unwrap_or_default();
+    // The smallest sheet it fits on, else A1 (scaled down); a PDF page's own title block names it,
+    // and a DXF's (read from its text, as on a page).
+    let tb = match (&pdf, &cad) {
+        (Some(x), _) => x.tb.clone(),
+        (None, Some(_)) => {
+            let shift = [-b[0] / d.mm, b[3] / d.mm];
+            let page = dxfin::Dxf { mm: d.mm, ents: d.ents.iter().filter_map(|e| match e { Ent::Text { p, h, s, rot, anchor } => Some(Ent::Text { p: [p[0] + shift[0], p[1] + shift[1]], h: *h, s: s.clone(), rot: *rot, anchor: *anchor }), _ => None }).collect(), ..dxfin::Dxf::default() };
+            crate::pdfin::title_block(&page, w / d.mm, h / d.mm)
+        }
+        _ => Default::default(),
+    };
     let page_mm = pdf.as_ref().map(|x| [x.w * d.mm, x.h * d.mm]);
     // For the drawing layer: the page's picture (its logos and stamps are cut from it), its size.
     let for_drawing = pdf.as_ref().filter(|x| x.look != Look::Picture).map(|x| (x.picture.clone(), [x.w, x.h]));
@@ -497,7 +533,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let mut sheet = Sheet { number, title, rev: if tb.rev.is_empty() { "A".into() } else { tb.rev.clone() }, ..Sheet::default() };
     // A PDF page of a paper size Datum Schema has: a sheet of that size, the page at full size with
     // its own frame and title block.
-    let paper = pdf.as_ref().and_then(|_| crate::model::SIZES.iter().find(|s| (s.1 - w).abs() < 3.0 && (s.2 - h).abs() < 3.0)).map(|s| s.0);
+    let paper = (pdf.is_some() || cad.is_some()).then(|| crate::model::SIZES.iter().find(|s| (s.1 - w).abs() < 3.0 && (s.2 - h).abs() < 3.0)).flatten().map(|s| s.0);
     if let Some(size) = paper {
         sheet.size = size.into();
         sheet.own_frame = true;
@@ -529,6 +565,24 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             let rev = crate::model::Underlay::fingerprint(&draw);
             crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(draw), w, h, x: x0 + ((x1 - x0) - w * k) / 2.0, y: y0 + ((y1 - y0) - h * k) / 2.0, k, show: pg.look != Look::Drawing, print: false, rev, ..Default::default() }
         }
+        None if cad.is_some() => {
+            // The DXF's lines behind, placed as its pieces are (kept to compare with, not shown
+            // when it is on the sheet as a drawing).
+            let mut ps = prims.clone();
+            dxfin::transform(&mut ps, [-b[0], -b[1]], 1.0);
+            let draw = crate::symlib::to_draw(&ps);
+            let (x0, y0, x1, y1) = crate::frame::inner(&sheet);
+            let (k, x, y) = if sheet.own_frame { (1.0, 0.0, 0.0) } else {
+                let k = ((x1 - x0) / w).min((y1 - y0) / h).min(1.0);
+                (k, x0 + ((x1 - x0) - w * k) / 2.0, y0 + ((y1 - y0) - h * k) / 2.0)
+            };
+            if k < 1.0 {
+                notes.push(format!("The drawing is larger than the sheet; it is shown at {}%.", crate::fmt_num((k * 1000.0).round() / 10.0)));
+            }
+            let rev = crate::model::Underlay::fingerprint(&draw);
+            let both = dxf_look == Look::Both;
+            crate::model::Underlay { name: crate::clip(name, 120), draw: std::sync::Arc::new(if draw.len() > crate::model::MAX_UNDERLAY { String::new() } else { draw }), w, h, x, y, k, show: both, print: false, rev, ..Default::default() }
+        }
         None => {
             let (u, w) = dxfin::underlay_from(&d, name, &sheet)?;
             notes.extend(w);
@@ -547,7 +601,13 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         }).sum()
     };
     let ink0 = if is_pdf { ink_of(&d) } else { 0.0 };
-    crate::recognise::recognise(&mut d);
+    // Only the drawing: nothing read as symbols or pipes.
+    let only = cad.is_some() && dxf_look == Look::Only;
+    if only {
+        d.ents.retain(|e| !matches!(e, Ent::Insert { .. } | Ent::Poly { closed: false, fill: false, .. }));
+    } else {
+        crate::recognise::recognise(&mut d);
+    }
     let ink1 = if is_pdf { ink_of(&d) } else { 0.0 };
     let mut furniture = 0.0;
     if let Some(page) = page_mm {
@@ -584,6 +644,8 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     // Symbols.
     let mut left: BTreeMap<String, usize> = BTreeMap::new();
     let mut placed: Vec<u32> = vec![];
+    // The blocks placed as symbols (name, where): not drawn again on the drawing layer.
+    let mut became: Vec<(String, [f64; 2])> = vec![];
     let mut clashed: Vec<String> = vec![];
     let mut again = 0;
     for e in &d.ents {
@@ -626,6 +688,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         }
         if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: same }, &mut o).is_ok() {
             rep.symbols += 1;
+            became.push((block.clone(), *at));
             if connector {
                 if let (Some(id), Some(r)) = (o.first(), attribs.iter().find(|a| a.tag == "REF")) {
                     rep.offpage.push((*id, r.value.clone()));
@@ -670,7 +733,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     // with a line number beside it, then those starting from an accepted pipe (a branch from its
     // side, or one carrying on from its end). Everything else stays drawing: a vessel's wall that
     // pipes end on, a table, a symbol the converter did not know.
-    if is_pdf && !chains.is_empty() {
+    if (is_pdf || cad.is_some()) && !chains.is_empty() {
         // Each connection and the symbol's middle: a pipe comes in along that line.
         let ports: Vec<([f64; 2], [f64; 2])> = placed.iter().filter_map(|id| p.item(*id)).flat_map(|it| (0..symbols::get(&it.sym).map_or(0, |s| s.ports.len()) as u8).filter_map(move |k| crate::graph::port_pos(it, k).map(|x| (x.0, [it.x, it.y])))).collect();
         let on_axis = |e: [f64; 2], q: [f64; 2], c: [f64; 2]| {
@@ -903,6 +966,109 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     rep.line_numbers = by_number.len();
     // The drawing layer (0.11.14): the page as it was drawn, every line, text, fill and picture that
     // did not become a live symbol or pipe, in its own colours and widths.
+    // A DXF's or DWG's drawing layer (0.11.21): every piece as it looks in the file (colour, line
+    // type, width, text placed by its alignment), on the file's own layers, but for what became
+    // live: lines along pipes, the texts read as tags and line numbers, what a placed symbol covers.
+    if let Some(cad) = &cad {
+        use crate::cad::{HAl, PG};
+        use crate::drawing::{Drawing, Geom, Shape, Style};
+        let mut dr = Drawing::default();
+        for l in &cad.layer_order {
+            if pieces.iter().any(|x| &x.layer == l) {
+                dr.layer(l);
+            }
+        }
+        let at = |q: [f64; 2]| [(q[0] - b[0]) * k + ux, (q[1] - b[1]) * k + uy];
+        let cell = |q: [f64; 2]| (q[0].floor() as i64, q[1].floor() as i64);
+        type Seg = ([f64; 2], [f64; 2]);
+        let mut piped: HashMap<(i64, i64), Vec<Seg>> = HashMap::new();
+        for c in &chains {
+            for w in c.0.windows(2) {
+                let (lo, hi) = (cell([w[0][0].min(w[1][0]) - 0.5, w[0][1].min(w[1][1]) - 0.5]), cell([w[0][0].max(w[1][0]) + 0.5, w[0][1].max(w[1][1]) + 0.5]));
+                if (hi.0 as i128 - lo.0 as i128 + 1) * (hi.1 as i128 - lo.1 as i128 + 1) > 200_000 {
+                    continue;
+                }
+                for x in lo.0..=hi.0 {
+                    for y in lo.1..=hi.1 {
+                        piped.entry((x, y)).or_default().push((w[0], w[1]));
+                    }
+                }
+            }
+        }
+        let on_pipe = |q: [f64; 2]| piped.get(&cell(q)).is_some_and(|v| v.iter().any(|(a, c)| to_seg(q, *a, *c).0 < 0.3));
+        let boxes: Vec<[f64; 4]> = placed.iter().filter_map(|id| p.item(*id)).map(crate::view::bbox).collect();
+        let inside = |q: [f64; 2]| boxes.iter().any(|bb| q[0] >= bb[0] - 0.5 && q[0] <= bb[2] + 0.5 && q[1] >= bb[1] - 0.5 && q[1] <= bb[3] + 0.5);
+        let used: Vec<([f64; 2], &str)> = texts.iter().filter(|t| t.2).map(|t| (t.0, t.1.as_str())).collect();
+        let mut shapes: Vec<Shape> = vec![];
+        let model = if cad.model.is_empty() { &cad.paper } else { &cad.model };
+        let converted = |src: usize| matches!(model.get(src).map(|e| &e.g), Some(crate::cad::G::Insert { name, p: at, .. }) if became.iter().any(|(n, q)| n == name && q == at));
+        for pc in &pieces {
+            if converted(pc.src) {
+                continue;
+            }
+            let style = Style { stroke: pc.rgb, w: (pc.w * k) as f32, dash: pc.dash.iter().map(|v| (v * k) as f32).collect(), ..Style::default() };
+            let layer = dr.layer(&pc.layer);
+            let g = match &pc.g {
+                PG::Line { pts, closed } => {
+                    let q: Vec<[f64; 2]> = pts.iter().map(|x| at(*x)).collect();
+                    if !closed && q.iter().all(|x| on_pipe(*x)) || q.iter().all(|x| inside(*x)) {
+                        continue;
+                    }
+                    vec![(Geom::Line { p: q, closed: *closed }, style)]
+                }
+                PG::Fill { rings, paper } => {
+                    let q: Vec<Vec<[f64; 2]>> = rings.iter().map(|r| r.iter().map(|x| at(*x)).collect()).collect();
+                    if q.iter().flatten().all(|x| inside(*x)) {
+                        continue;
+                    }
+                    let fill = if *paper { 0xFF_FFFF } else { pc.rgb };
+                    q.into_iter().filter(|r| r.len() >= 3).map(|r| (Geom::Line { p: r, closed: true }, Style { fill: Some(fill), w: 0.0, dash: vec![], ..style.clone() })).collect()
+                }
+                PG::Circle { c, r } => {
+                    let c2 = at(*c);
+                    if inside([c2[0] - r * k, c2[1] - r * k]) && inside([c2[0] + r * k, c2[1] + r * k]) {
+                        continue;
+                    }
+                    vec![(Geom::Circle { c: c2, r: r * k }, style)]
+                }
+                PG::Arc { c, r, a0, a1 } => {
+                    let c2 = at(*c);
+                    if inside([c2[0] - r * k, c2[1] - r * k]) && inside([c2[0] + r * k, c2[1] + r * k]) {
+                        continue;
+                    }
+                    vec![(Geom::Arc { c: c2, r: r * k, a0: *a0, a1: *a1 }, style)]
+                }
+                PG::Text { p: tp, h: th, s: ts, rot, al, wf, fit, stroke_font } => {
+                    let q = at(*tp);
+                    // A text read as a tag or line number: the one at its place with its words.
+                    let (sn, cs) = rot.to_radians().sin_cos();
+                    let mid = [q[0] + sn * th * k / 2.0, q[1] - cs * th * k / 2.0];
+                    if used.iter().any(|(u, w)| *w == ts.trim() && dist(*u, mid) < th * k * 2.0 + 1.0) {
+                        continue;
+                    }
+                    let st = Style { stroke: pc.rgb, ta: match al { HAl::Left => 0, HAl::Center => 1, HAl::Right => 2 }, wf: *wf as f32, tw: fit.map_or(0.0, |f| (f * k) as f32), sf: *stroke_font, ..Style::default() };
+                    vec![(Geom::Text { p: q, h: th * k * crate::cad::FONT_SIZE, s: ts.clone(), rot: *rot }, st)]
+                }
+            };
+            for (g, st) in g {
+                shapes.push(Shape { id: p.id(), layer, g, s: st });
+            }
+            if shapes.len() > crate::drawing::MAX_SHAPES {
+                break;
+            }
+        }
+        dr.shapes = shapes;
+        dr.normalize();
+        rep.drawn = dr.shapes.len();
+        if let Some(sh) = p.sheets.iter_mut().find(|s| s.id == sid) {
+            sh.drawing = crate::drawing::DrawingRef(std::sync::Arc::new(dr));
+            sh.drawing_rev = crate::drawing::new_rev();
+        }
+        notes.push(format!("The drawing is on the sheet as {} drawing objects on its own {} layers, in its own colours, line types and widths{}.", rep.drawn, cad.layer_order.len().max(1), if only { "; nothing is converted yet" } else { "; the live symbols and pipes are on top" }));
+        if !cad.skipped.is_empty() {
+            notes.push(format!("Not shown: {}.", cad.skipped.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", ")));
+        }
+    }
     if let Some((picture, page_pt)) = for_drawing {
         use crate::drawing::{Drawing, Geom, Shape, FILLS, LINES, PICTURES, TEXT};
         let mut dr = Drawing::default();
@@ -1174,6 +1340,37 @@ pub fn suggested(s: &Scan) -> BTreeMap<String, String> {
 pub(crate) mod tests {
     use super::*;
     use crate::doc::Doc;
+
+    #[test]
+    fn a_dxf_comes_in_as_it_looks() {
+        // Our own A3 sheet as DXF, frame and title block and all: on an A3 sheet of its own frame,
+        // its drawing on its own layers in its colours, its number from its title block.
+        let src = crate::examples::get("pump").unwrap();
+        let text = crate::dxf::write(&src, &src.sheets[0]);
+        let s = scan(&text).unwrap();
+        let mut p = Project::new();
+        let r = convert_as(&mut p, &text, "PID-100.dxf", &suggested(&s), None, Look::Drawing, &mut vec![]).unwrap();
+        let sh = p.sheets.iter().find(|x| x.id == r.sheet).unwrap();
+        assert_eq!((sh.size.as_str(), sh.own_frame), ("A3", true));
+        assert_eq!(sh.number, src.sheets[0].number);
+        assert!(r.symbols >= 15 && r.lines >= 10, "{r:?}");
+        let dr = &sh.drawing.0;
+        assert!(r.drawn > 50 && dr.layers.len() >= 3, "{} {:?}", r.drawn, dr.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
+        assert!(dr.shapes.iter().any(|x| matches!(x.g, crate::drawing::Geom::Text { .. })));
+        assert!(!sh.underlay.as_ref().unwrap().show, "the lines behind are kept, not shown");
+        // Converted tags are not on the drawing layer again.
+        let tags: Vec<String> = p.objects.iter().map(|o| o.tag.clone()).filter(|t| !t.is_empty()).collect();
+        assert!(!tags.is_empty() && dr.shapes.iter().all(|x| !matches!(&x.g, crate::drawing::Geom::Text { s, .. } if tags.contains(s))));
+        // The drawing only: nothing converted, everything drawn.
+        let mut q = Project::new();
+        let r2 = convert_as(&mut q, &text, "PID-100.dxf", &suggested(&s), None, Look::Only, &mut vec![]).unwrap();
+        assert_eq!((r2.symbols, r2.lines, q.items.len()), (0, 0, 0));
+        assert!(r2.drawn > r.drawn);
+        // As before: the lines behind, shown.
+        let mut q = Project::new();
+        let r3 = convert_as(&mut q, &text, "PID-100.dxf", &suggested(&s), None, Look::Picture, &mut vec![]).unwrap();
+        assert!(q.sheets.iter().find(|x| x.id == r3.sheet).unwrap().drawing.is_empty() && r3.symbols >= 15);
+    }
 
     #[test]
     fn our_own_dxf_comes_back_as_a_live_sheet() {

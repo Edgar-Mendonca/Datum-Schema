@@ -1026,7 +1026,78 @@ async fn install_update(app: AppHandle, url: String, sums: Option<String>) -> R<
     tauri::async_runtime::spawn_blocking(move || update::install(&app, &url, sums.as_deref())).await.map_err(|e| e.to_string())?
 }
 
+/// The DWG worker (0.11.21): this program started again with `--dwg-worker`, given the DWG on its
+/// input, writing the DXF on its output. A DWG that makes the decoder fail hard ends that process,
+/// never the app; one that takes too long is stopped.
+fn dwg_in_worker(bytes: &[u8]) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--dwg-worker").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("The DWG reader could not start ({e}): save the drawing as DXF from the CAD program and use the DXF."))?;
+    let mut input = child.stdin.take().ok_or("The DWG reader could not start.")?;
+    let owned = bytes.to_vec();
+    let feed = std::thread::spawn(move || { let _ = input.write_all(&owned); });
+    let mut out = child.stdout.take().ok_or("The DWG reader could not start.")?;
+    let mut err = child.stderr.take().ok_or("The DWG reader could not start.")?;
+    let reader = std::thread::spawn(move || { let mut v = vec![]; let _ = out.by_ref().take(datum_core::doc::MAX_FILE).read_to_end(&mut v); v });
+    let errs = std::thread::spawn(move || { let mut v = String::new(); let _ = err.by_ref().take(4096).read_to_string(&mut v); v });
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break Some(st);
+        }
+        if start.elapsed() > std::time::Duration::from_secs(180) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let _ = feed.join();
+    let dxf = reader.join().unwrap_or_default();
+    let msg = errs.join().unwrap_or_default();
+    match status {
+        None => Err("That DWG took too long to read: save it as DXF from the CAD program and use the DXF.".into()),
+        Some(st) if st.success() => Ok(String::from_utf8_lossy(&dxf).into_owned()),
+        Some(_) if !msg.trim().is_empty() => Err(msg.trim().to_string()),
+        Some(_) => Err("That DWG could not be read (the reader stopped): save it as DXF from the CAD program and use the DXF.".into()),
+    }
+}
+
+/// Runs as the DWG worker when started so; returns whether it did.
+fn dwg_worker_main() -> bool {
+    if std::env::args().nth(1).as_deref() != Some("--dwg-worker") {
+        return false;
+    }
+    use std::io::{Read, Write};
+    let mut bytes = vec![];
+    let _ = std::io::stdin().take(datum_core::dxfin::MAX_DWG as u64 + 1).read_to_end(&mut bytes);
+    let run = std::thread::Builder::new().stack_size(256 << 20).spawn(move || datum_core::dxfin::dwg_to_dxf_here(&bytes)).ok().and_then(|h| h.join().ok());
+    match run {
+        Some(Ok(dxf)) => {
+            let _ = std::io::stdout().write_all(dxf.as_bytes());
+            std::process::exit(0);
+        }
+        Some(Err(e)) => {
+            let _ = std::io::stderr().write_all(e.as_bytes());
+            std::process::exit(2);
+        }
+        None => std::process::exit(3),
+    }
+}
+
 fn main() {
+    if dwg_worker_main() {
+        return;
+    }
+    datum_core::dxfin::set_dwg_worker(dwg_in_worker);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {

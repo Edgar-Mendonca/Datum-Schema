@@ -360,6 +360,18 @@ fn random_dxf_never_panics() {
             crate::tidy::tidy(&mut d, Some([420.0, 297.0]));
             assert!(d.ents.len() <= 2 * n + 1 && d.ents.len() == d.layers.len());
         }
+        // Read as it looks, and opened as a drawing (0.11.21).
+        if let Ok(cad) = crate::cad::read(&text) {
+            let ps = crate::cad::explode(&cad, false);
+            assert!(ps.len() <= crate::cad::MAX_PIECES + 1000);
+            if i % 4 == 0 {
+                let mut p = Project::new();
+                if let Ok(r) = crate::convert::convert_as(&mut p, &text, HOSTILE[i % HOSTILE.len()], &Default::default(), None, crate::convert::Look::Drawing, &mut vec![]) {
+                    assert!(p.sheets.iter().any(|s| s.id == r.sheet));
+                }
+            }
+        }
+        let _ = crate::dxfin::binary_dxf(text.as_bytes());
         if let Ok((u, _)) = crate::dxfin::underlay(&text, HOSTILE[i % HOSTILE.len()], &sheet) {
             assert!(u.k.is_finite() && u.k > 0.0 && u.x.is_finite() && u.y.is_finite());
             let _ = symbols::svg(&u.prims());

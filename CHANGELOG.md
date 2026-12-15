@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.21 — 2026-12-15
+
+DXF and DWG drawings that look right.
+
+**A CAD drawing as it looks.** A DXF or DWG now comes in looking as it does in the CAD program that drew it, checked line for line against an independent renderer:
+- Colours from the entity, its layer or its block (the 256-colour index and true colour), line types with their scale, line weights, layers switched off or frozen left out.
+- Text placed by its alignment (left, centre, right, middle, top, fitted, aligned), turned, with its width factor; multi-line text wrapped to its width, attached as written, indented lines kept; attributes; accented text from older drawings.
+- Patterned hatches as well as filled ones, splines (by control points or fit points), ellipses, wide polylines, dimensions, leaders and multileaders, tables, multilines, block arrays, blocks inside blocks (drawn by block or on layer 0 as their insert says), mirrored blocks, wipeouts, picture frames.
+- Binary DXF as well as text DXF.
+
+**Opened on its own sheet.** Convert Old P&ID now offers, for a DXF or DWG: *Drawing with live plant* (the drawing as editable drawing objects on its own layers, with the symbols and pipes it shows converted on top), *Drawing only* (nothing converted yet), or *Lines behind* (as before). A drawing of a paper size (A1, A3, ANSI B, ANSI D, its frame drawn to the paper's edge or inside it) goes on a sheet of that size with its own frame and title block, its drawing number and revision read from it (also from one field such as "DWG NO: … REV: A"). As with PDFs, a line becomes a live pipe only when something shows it is one; the rest stays drawing.
+
+**DWG.** Read from release 12 to 2018 (release 12 is new), with a newer DWG reader. In the app it is read in a separate process: a damaged or huge DWG gives a message and can never close Datum Schema.
+
+**Tested on every build:** test drawings with every feature above, in DXF R12, 2000 and 2018 and binary, are drawn by Datum Schema and by an independent renderer and compared; public sample drawings (DWG release 12 to 2018, text and binary DXF) are read. The files are downloaded by the build, not kept in Datum Schema.
+
 ## 0.11.20 — 2026-12-07
 
 DEXPI in both current versions, tested against the DEXPI initiative's own files.

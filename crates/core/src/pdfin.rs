@@ -578,7 +578,20 @@ pub fn title_block(d: &Dxf, w: f64, h: f64) -> TitleBlock {
     let up = |s: &str| s.to_uppercase().replace(' ', "");
     let label = |s: &str, keys: &[&str]| { let u = up(s); keys.iter().any(|k| u.contains(&k.replace(' ', ""))) };
     // After a label's colon, on the same text ("REV: C2").
-    let after = |s: &str| s.split_once(':').map(|x| x.1.trim().to_string()).filter(|x| !x.is_empty());
+    // A field ends where a wide gap or the next label ("DWG NO: X-1   REV: A") starts.
+    let after = |s: &str| {
+        s.split_once(':').map(|x| {
+            let v = x.1.trim();
+            let v = v.split("  ").next().unwrap_or(v);
+            let words: Vec<&str> = v.split(' ').collect();
+            let end = words.iter().position(|w| w.ends_with(':')).unwrap_or(words.len());
+            let end = if end > 0 && words.get(end).is_some() && words[end - 1].chars().all(|c| c.is_ascii_uppercase() || c == '.') && end >= 2 { end - 1 } else { end };
+            let v = words[..end].join(" ");
+            // Without a remark in brackets after it ("X-1 (PLACEHOLDER)").
+            let v = match v.find(" (") { Some(i) if i > 0 => &v[..i], _ => v.as_str() };
+            v.trim().to_string()
+        }).filter(|x| !x.is_empty())
+    };
     // How near t is to label l: beside it on its line, else under it.
     let near = |l: &T, t: &T| -> Option<f64> {
         let hh = l.1.max(1.0);
@@ -613,7 +626,10 @@ pub fn title_block(d: &Dxf, w: f64, h: f64) -> TitleBlock {
         .or_else(|| texts.iter().filter(|t| number_like(&t.2)).max_by(|a, b| a.1.total_cmp(&b.1).then(a.2.len().cmp(&b.2.len()))).map(|t| t.2.clone()))
         .unwrap_or_default();
     let rev_labels: Vec<&T> = texts.iter().filter(|t| { let u = up(&t.2); (u.starts_with("REV") && u.len() <= 9) || u.starts_with("REVISION:") }).collect();
+    // A revision written in another field's text ("DWG NO: X-1   REV: A (DRAFT)").
+    let inline_rev = texts.iter().find_map(|t| { let u = t.2.to_uppercase(); let i = u.find("REV:").or_else(|| u.find("REV.:"))?; (i > 0).then(|| t.2[i..].split_once(':').map(|x| x.1.split_whitespace().next().unwrap_or("").to_string())).flatten().filter(|x| rev_like(x)) });
     let rev = rev_labels.iter().filter_map(|l| after(&l.2).filter(|x| rev_like(x))).next()
+        .or(inline_rev)
         .or_else(|| { let mut c: Vec<(f64, &T)> = rev_labels.iter().flat_map(|l| texts.iter().filter(|t| rev_like(&t.2) && !up(&t.2).starts_with("REV")).filter_map(move |t| { let hh = l.1.max(1.0); let (dx, dy) = (t.0[0] - l.0[0], (l.0[1] - t.0[1]).abs()); (dy < 0.8 * hh && dx > 0.0 && dx < 20.0 * hh).then_some((dx, t)) })).collect(); c.sort_by(|a, b| a.0.total_cmp(&b.0)); c.first().map(|x| x.1 .2.clone()) })
         .unwrap_or_default();
     let title_labels: Vec<&T> = texts.iter().filter(|t| { let u = up(&t.2); u.starts_with("DRAWINGTITLE") || u.starts_with("DWGTITLE") || u == "TITLE" || u == "TITLE:" }).collect();

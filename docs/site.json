@@ -30,7 +30,7 @@
     "A Selection tab and a quick bar with everything for what you pick; nothing opens or moves unless you ask",
     "Process flow diagrams: streams in diamonds, a stream table on the sheet, heat and mass balance checks",
     "A client's legend (DXF, DWG or PDF) becomes a symbol library, kept in one project or for all; draw a project to their standard and back, or draw the symbols that are missing",
-    "Old P&IDs (DXF, DWG or PDF) turned into live sheets: every page of a PDF on its own sheet, as an editable drawing that looks as the page did, its symbols and pipes live",
+    "Old P&IDs (DXF, DWG or PDF) turned into live sheets: a DXF or DWG exactly as the CAD program shows it (colours, line types, text, hatches, dimensions, layers, its own frame), every page of a PDF as it was printed, the symbols and pipes live on top",
     "Drafting on the sheet: lines, polylines, rectangles, circles, arcs and text, with snaps, typed sizes, move, copy, rotate, scale, mirror, offset, arrays, trim, extend and fillet",
     "Send a line to Datum Pipe, a control loop to Datum Sim, and equipment and lines to Datum Calc as calculation sheets",
     "Sizing of control valves (IEC 60534-2-1), orifice plates (ISO 5167-2) and relief valves (API 520), written to their datasheets",
@@ -176,7 +176,11 @@
         "0.11.18: more symbols: instruments to ISA-5.1, calculation blocks, lights and push buttons, flow elements (done)",
         "0.11.19: more symbols: pumps, compressors, drivers, tanks, exchangers by type, flares and stacks (done)",
         "0.11.20: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project (done)",
-        "0.11.21: recorded steps replayed, and design variants: a working copy compared and merged back"
+        "0.11.21: DXF and DWG that look right: colours, line types, weights, text, hatches, dimensions and layers as the CAD program shows them, on a sheet of their own frame; DWG from release 12, read safely (done)",
+        "0.11.22: conversion that understands drawings without blocks: the drawing's own legend, layers as services, symbols from loose lines and circles, text attached to what it labels",
+        "0.11.23: lists from drawings: instrument index, equipment list, line list, tie-in schedule, trip and interlock summary, utility summary",
+        "0.11.24: big projects: a folder of drawings opened at once, off-page connectors paired across sheets",
+        "0.11.25: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]
     },
     {

@@ -1067,7 +1067,10 @@ const shots = process.env.SHOTS;
   { const n0 = (await project()).sheets.length;
     await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(1500);
     const q = await project(); const s = q.sheets[q.sheets.length - 1];
-    check("the old drawing is a new live sheet", q.sheets.length === n0 + 1 && q.items.filter(i => i.sheet === s.id).length >= 15 && q.lines.filter(l => l.sheet === s.id).length >= 10 && !!s.underlay, `${q.items.filter(i => i.sheet === s.id).length} symbols`); }
+    check("the old drawing is a new live sheet", q.sheets.length === n0 + 1 && q.items.filter(i => i.sheet === s.id).length >= 15 && q.lines.filter(l => l.sheet === s.id).length >= 10 && !!s.underlay, `${q.items.filter(i => i.sheet === s.id).length} symbols`);
+    // 0.11.21: the DXF as it looks, on its own frame, as drawing objects on its own layers.
+    await p.waitForSelector(".dsvg .dw [data-sid]", { timeout: 5000 }).catch(() => {});
+    check("a DXF comes in as it looks: its drawing on its own layers and frame", !!s.drawing_rev && s.own_frame && (await p.$$(".dsvg .dw [data-sid]")).length > 50, JSON.stringify({ rev: !!s.drawing_rev, own: s.own_frame, n: (await p.$$(".dsvg .dw [data-sid]")).length })); }
 
   // 78. A PDF behind a sheet, its tags placed; a scan behind a sheet.
   await openEx("Pump transfer");

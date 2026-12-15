@@ -24,6 +24,11 @@ names that specification defines, as any DEXPI file must. The DEXPI example P&ID
 are downloaded by CI to test against at fixed versions; they are not part of this repository or
 the app. Datum Schema is not certified by the DEXPI initiative.
 
+CAD drawings: DXF is read following the published DXF reference. CI checks Datum Schema's
+drawing of test DXF files against ezdxf (MIT, https://github.com/mozman/ezdxf), installed in CI
+only, and reads the sample drawings of the ACadSharp project (MIT, https://github.com/DomCR/ACadSharp),
+downloaded by CI at a fixed commit; neither is part of this repository or the app.
+
 The unit table (crates/core/src/units.rs) is copied from Datum Calc (MIT, same author), by way of
 Datum Pipe, with factors from NIST SP 811 (2008). Pipe outside diameters and wall thicknesses
 (crates/core/src/pipes.rs, from Datum Pipe) are the published nominal dimensions of wrought steel

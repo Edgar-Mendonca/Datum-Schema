@@ -29,7 +29,7 @@ export const convertDrawing = async () => {
     const mapped = () => scan.blocks.filter(b => map()[b.block]).reduce((n, b) => n + b.count, 0);
     const pages = scan.pages ?? [];
     // How each page looks on its sheet (0.11.14): editable drawing objects, its picture, or both.
-    const [look, setLook] = createSignal<"drawing" | "picture" | "both">("drawing");
+    const [look, setLook] = createSignal<"drawing" | "picture" | "both" | "only">("drawing");
     const [picked, setPicked] = createSignal<number[]>(pages.map(p => p.n));
     const on = (n: number) => picked().includes(n);
     const flip = (n: number) => setPicked(v => (v.includes(n) ? v.filter(x => x !== n) : [...v, n].sort((a, b) => a - b)));
@@ -41,13 +41,13 @@ export const convertDrawing = async () => {
     onCleanup(() => { stop?.(); if (busy()) invoke("convert_cancel", {}).catch(() => {}); });
     const ok = async () => {
       setBusy([0, pages.length ? picked().length : 1]);
-      const o = await call<[Out, Report] | null>("convert_apply", { map: map(), pages: pages.length ? picked() : null, look: pages.length ? look() : null });
+      const o = await call<[Out, Report] | null>("convert_apply", { map: map(), pages: pages.length ? picked() : null, look: look() });
       setBusy(null);
       if (!o) return false;
       const [out, rep] = o;
       setOut(out); setBackstage(null); setSheetId(rep.sheet, true);
       const n = rep.sheets?.length ?? 1;
-      toast(`Converted${n > 1 ? ` into ${n} sheets` : ""}: ${rep.symbols} symbols, ${rep.lines} lines, ${rep.line_numbers} line numbers; ${rep.open_ends} ends left open. ${look() === "picture" || !pages.length ? `The old drawing is behind ${n > 1 ? "each sheet" : "the sheet"}` : `Each page's lines, text and pictures are drawing objects you can change`}; Checks lists what is left to finish.`, true);
+      toast(`Converted${n > 1 ? ` into ${n} sheets` : ""}: ${rep.symbols} symbols, ${rep.lines} lines, ${rep.line_numbers} line numbers; ${rep.open_ends} ends left open. ${look() === "picture" ? `The old drawing is behind ${n > 1 ? "each sheet" : "the sheet"}` : pages.length ? `Each page's lines, text and pictures are drawing objects you can change` : `The drawing's lines, text and fills are drawing objects in its own colours and layers`}; Checks lists what is left to finish.`, true);
       return true;
     };
     const okText = () => (pages.length > 1 ? (picked().length === 1 ? "Convert 1 page to a new sheet" : `Convert ${picked().length} pages to new sheets`) : "Convert to a new sheet");
@@ -56,6 +56,12 @@ export const convertDrawing = async () => {
     return (
       <Dialog title={`Convert ${name}`} wide ok={ok} okText={okText()} okOff={okOff} help="convert"
         extra={<Show when={busy()}>{b => <span class="cvprog" role="status"><span class="bar"><i style={{ width: `${(100 * b()[0]) / Math.max(1, b()[1])}%` }} /></span>{progress()}</span>}</Show>}>
+        <Show when={pages.length === 0}>
+          <div class="cvlook" role="radiogroup" aria-label="How the drawing comes in">
+            <For each={[["drawing", "Drawing with live plant", "The drawing as it looks in the file (its colours, line types, widths, text and layers) as drawing objects, with the symbols and pipes it shows converted on top"], ["only", "Drawing only", "The drawing as it looks in the file, nothing converted yet: to look at, print, or finish by hand"], ["picture", "Lines behind", "Converted symbols and pipes, the old drawing's lines faintly behind the sheet (as before 0.11.21)"]] as const}>{([k, l, t]) =>
+              <label title={t}><input type="radio" name="cvlook" checked={look() === k} onChange={() => setLook(k)} /> <b>{l}</b></label>}</For>
+          </div>
+        </Show>
         <Show when={pages.length > 0}>
           <div class="cvlook" role="radiogroup" aria-label="How each page looks on its sheet">
             <For each={[["drawing", "As a drawing", "Every line, text, fill and logo of the page as drawing objects you can pick, move, delete and edit, looking as it did"], ["picture", "As a picture behind", "The page faintly behind the sheet, to compare and trace over"], ["both", "Both", "The drawing, with the page's picture faintly behind it"]] as const}>{([k, l, t]) =>

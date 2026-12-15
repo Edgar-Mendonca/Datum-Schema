@@ -5,6 +5,7 @@
 pub mod abbrev;
 pub mod api;
 pub mod arrange;
+pub mod cad;
 pub mod cause;
 pub mod checks;
 pub mod controlsys;

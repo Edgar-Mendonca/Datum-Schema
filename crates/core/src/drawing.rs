@@ -24,10 +24,27 @@ pub struct Style {
     /// A text's width on the page (0: its own).
     #[serde(default, skip_serializing_if = "zero")]
     pub tw: f32,
+    /// A text's alignment on its point: 0 its start, 1 its middle, 2 its end (0.11.21).
+    #[serde(default, skip_serializing_if = "zero_u8")]
+    pub ta: u8,
+    /// A text's width factor (0: 1), as a CAD text style gives it.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub wf: f32,
+    /// A text in a CAD drawing's single-stroke lettering: drawn in a plain narrow face.
+    #[serde(default, skip_serializing_if = "not")]
+    pub sf: bool,
 }
 
 fn zero(v: &f32) -> bool {
     *v == 0.0
+}
+
+fn zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn not(v: &bool) -> bool {
+    !*v
 }
 
 /// What a shape is, on the sheet in millimetres (y down).
@@ -166,10 +183,12 @@ pub fn bbox(s: &Shape) -> [f64; 4] {
         Geom::Line { p, .. } => from(&mut p.iter().copied()),
         Geom::Circle { c, r } | Geom::Arc { c, r, .. } => [c[0] - r, c[1] - r, c[0] + r, c[1] + r],
         Geom::Text { p, h, s: t, rot } => {
-            let w = if s.s.tw > 0.0 { s.s.tw as f64 } else { 0.6 * h * t.chars().count() as f64 };
+            let wf = if s.s.wf > 0.0 { s.s.wf as f64 } else { 1.0 };
+            let w = if s.s.tw > 0.0 { s.s.tw as f64 } else { 0.6 * h * wf * t.chars().count() as f64 };
+            let x0 = match s.s.ta { 1 => -w / 2.0, 2 => -w, _ => 0.0 };
             let (c, sn) = (rot.to_radians().cos(), rot.to_radians().sin());
             let at = |x: f64, y: f64| [p[0] + x * c - y * sn, p[1] + x * sn + y * c];
-            from(&mut [at(0.0, 0.25 * h), at(w, 0.25 * h), at(0.0, -h), at(w, -h)].into_iter())
+            from(&mut [at(x0, 0.25 * h), at(x0 + w, 0.25 * h), at(x0, -0.75 * h), at(x0 + w, -0.75 * h)].into_iter())
         }
         Geom::Image { x, y, w, h, .. } => [*x, *y, x + w, y + h],
     }
@@ -299,8 +318,19 @@ pub fn shape_svg(s: &Shape) -> String {
         }
         Geom::Text { p, h, s: t, rot } => {
             let fit = if st.tw > 0.0 { format!(" textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\"", n(st.tw as f64)) } else { String::new() };
-            let turn = if rot.abs() > 0.01 { format!(" transform=\"rotate({} {} {})\"", n(*rot), n(p[0]), n(p[1])) } else { String::new() };
-            format!("<text data-sid=\"{id}\" x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{}\"{fit}{turn}>{}</text>", n(p[0]), n(p[1]), n(*h), colour(st.fill.unwrap_or(st.stroke)), esc(t))
+            let anchor = match st.ta { 1 => " text-anchor=\"middle\"", 2 => " text-anchor=\"end\"", _ => "" };
+            // Spaces kept as written (an indented line stays indented).
+            let pre = if t.starts_with(' ') || t.contains("  ") { " style=\"white-space:pre\"" } else { "" };
+            let font = if st.sf { " font-family=\"'Arial Narrow', 'Liberation Sans Narrow', 'DejaVu Sans Condensed', sans-serif\"" } else { "" };
+            // Turned round its point, then a width factor across its length.
+            let wf = (st.wf > 0.0 && (st.wf - 1.0).abs() > 0.01 && st.tw == 0.0).then_some(st.wf as f64);
+            if wf.is_some() || rot.abs() > 0.01 {
+                let turn = if rot.abs() > 0.01 { format!(" rotate({})", n(*rot)) } else { String::new() };
+                let scale = wf.map_or(String::new(), |k| format!(" scale({} 1)", n(k)));
+                format!("<text data-sid=\"{id}\" transform=\"translate({} {}){turn}{scale}\" font-size=\"{}\" fill=\"{}\"{anchor}{font}{fit}{pre}>{}</text>", n(p[0]), n(p[1]), n(*h), colour(st.fill.unwrap_or(st.stroke)), esc(t))
+            } else {
+                format!("<text data-sid=\"{id}\" x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{}\"{anchor}{font}{fit}{pre}>{}</text>", n(p[0]), n(p[1]), n(*h), colour(st.fill.unwrap_or(st.stroke)), esc(t))
+            }
         }
         Geom::Image { x, y, w, h, src } => format!("<image data-sid=\"{id}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{}\"/>", n(*x), n(*y), n(*w), n(*h), esc(src)),
     }

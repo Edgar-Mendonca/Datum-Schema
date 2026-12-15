@@ -50,6 +50,8 @@ pub struct Dxf {
     pub aside: Vec<(Ent, String, crate::drawing::Style)>,
     /// Where a PDF page's pictures are: (x0, y0, x1, y1) in its units, y up.
     pub pictures: Vec<[f64; 4]>,
+    /// A DXF or DWG as read, with its pens, layers and blocks: what its drawing layer is made of.
+    pub cad: Option<std::sync::Arc<crate::cad::Cad>>,
 }
 
 impl Dxf {
@@ -59,441 +61,69 @@ impl Dxf {
     }
 }
 
-const MAX_ENTS: usize = 500_000;
-
-/// The pairs of a DXF file: (group code, value).
-fn pairs(text: &str) -> Result<Vec<(i32, &str)>, String> {
-    // A binary DXF opens with a signature line ending in "Binary DXF".
-    if text.lines().next().is_some_and(|l| l.contains("Binary DXF")) {
-        return Err("This is a binary DXF; save it as an ASCII DXF and import that.".into());
-    }
-    let mut v = vec![];
-    let mut lines = text.lines();
-    while let Some(c) = lines.next() {
-        let c = c.trim();
-        if c.is_empty() {
-            continue;
-        }
-        let code: i32 = c.parse().map_err(|_| "This is not a DXF file (it does not start with DXF group codes).".to_string())?;
-        let val = lines.next().unwrap_or("").trim_end_matches('\r');
-        v.push((code, val));
-    }
-    if !v.iter().any(|p| p == &(0, "SECTION")) {
-        return Err("This is not a DXF file (it has no sections).".into());
-    }
-    Ok(v)
-}
-
-fn f(v: &str) -> f64 {
-    v.trim().parse::<f64>().ok().filter(|x| x.is_finite()).unwrap_or(0.0)
-}
-
-/// DXF text: \U+XXXX escapes decoded, %%d °, %%p ±, %%c ⌀, %%% %; MTEXT codes removed.
-fn text(s: &str, mtext: bool) -> String {
-    let mut s = s.replace("%%d", "°").replace("%%D", "°").replace("%%p", "±").replace("%%P", "±").replace("%%c", "⌀").replace("%%C", "⌀").replace("%%%", "%");
-    if mtext {
-        // Paragraphs, then formatting groups {\f…;text} and codes \A1; \H2.5; \C1; \L \O …
-        s = s.replace("\\P", " ").replace("\\~", " ");
-        let mut o = String::new();
-        let mut cs = s.chars().peekable();
-        while let Some(c) = cs.next() {
-            match c {
-                '{' | '}' => {}
-                '\\' => match cs.next() {
-                    Some('\\') => o.push('\\'),
-                    Some('{') => o.push('{'),
-                    Some('}') => o.push('}'),
-                    Some('U') => o.push_str("\\U"),
-                    Some('S') => {
-                        // Stacked text a^b: written a/b.
-                        for d in cs.by_ref() {
-                            if d == ';' {
-                                break;
-                            }
-                            o.push(if d == '^' || d == '#' { '/' } else { d });
-                        }
-                    }
-                    Some(c2) if "LlOoKk".contains(c2) => {}
-                    Some(_) => {
-                        for d in cs.by_ref() {
-                            if d == ';' {
-                                break;
-                            }
-                        }
-                    }
-                    None => {}
-                },
-                c => o.push(c),
-            }
-        }
-        s = o;
-    }
-    // \U+XXXX
-    let mut o = String::new();
-    let mut i = 0;
-    let b: Vec<char> = s.chars().collect();
-    while i < b.len() {
-        if b[i] == '\\' && i + 6 < b.len() + 1 && b.get(i + 1) == Some(&'U') && b.get(i + 2) == Some(&'+') {
-            let hex: String = b[i + 3..(i + 7).min(b.len())].iter().collect();
-            if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                o.push(ch);
-                i += 7;
-                continue;
-            }
-        }
-        o.push(b[i]);
-        i += 1;
-    }
-    crate::clip(o.split_whitespace().collect::<Vec<_>>().join(" ").as_str(), 300)
-}
+const MAX_ENTS: usize = crate::cad::MAX_ENTS;
 
 /// Points of an arc from a0 to a1 degrees (counter-clockwise, y up).
 fn arc_pts(c: [f64; 2], r: f64, a0: f64, a1: f64) -> Vec<[f64; 2]> {
-    let mut sweep = (a1 - a0).rem_euclid(360.0);
-    if sweep < 1e-9 {
-        sweep = 360.0;
-    }
-    let n = ((sweep / 10.0).ceil() as usize).clamp(2, 64);
-    (0..=n).map(|i| { let a = (a0 + sweep * i as f64 / n as f64).to_radians(); [c[0] + r * a.cos(), c[1] + r * a.sin()] }).collect()
+    crate::cad::arc_pts(c, r, a0, a1)
 }
 
-/// A polyline vertex list with bulges (arc segments) to plain points.
-fn bulged(v: &[([f64; 2], f64)], closed: bool) -> Vec<[f64; 2]> {
-    let mut out = vec![];
-    let n = v.len();
-    for i in 0..n {
-        let (p, b) = v[i];
-        out.push(p);
-        if i + 1 == n && !closed {
-            break;
-        }
-        let q = v[(i + 1) % n].0;
-        if b.abs() > 1e-9 {
-            // The arc from p to q with bulge b = tan(θ/4).
-            let th = 4.0 * b.atan();
-            let d = (q[0] - p[0]).hypot(q[1] - p[1]);
-            if d < 1e-12 {
-                continue;
-            }
-            let r = d / (2.0 * (th / 2.0).sin());
-            let m = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
-            let h = r * (th / 2.0).cos();
-            let (ux, uy) = ((q[0] - p[0]) / d, (q[1] - p[1]) / d);
-            let c = [m[0] - uy * h, m[1] + ux * h];
-            let (a0, a1) = ((p[1] - c[1]).atan2(p[0] - c[0]).to_degrees(), (q[1] - c[1]).atan2(q[0] - c[0]).to_degrees());
-            let pts = if th > 0.0 { arc_pts(c, r.abs(), a0, a1) } else { let mut v = arc_pts(c, r.abs(), a1, a0); v.reverse(); v };
-            out.extend(pts.into_iter().skip(1).take_while(|_| true));
-            out.pop();
-        }
-    }
-    out
+/// A drawing's entity as the converter reads it: a text by the middle of its height at its
+/// alignment (left, centre or right), arcs and curves as points, fills as filled polylines.
+fn ent_of(e: &crate::cad::CEnt) -> Option<Ent> {
+    use crate::cad::{HAl, G};
+    Some(match &e.g {
+        G::Poly { pts, closed, .. } => Ent::Poly { pts: pts.clone(), closed: *closed, fill: false },
+        G::Fill { rings } => Ent::Poly { pts: rings.first()?.clone(), closed: true, fill: true },
+        G::Wipe { .. } | G::Point { .. } => return None,
+        G::Circle { c, r } => Ent::Circle { c: *c, r: *r },
+        G::Arc { c, r, a0, a1 } => Ent::Poly { pts: arc_pts(*c, *r, *a0, *a1), closed: false, fill: false },
+        G::Text(t) => Ent::Text { p: text_mid(t), h: t.h, s: crate::clip(&t.s, 300), rot: t.rot, anchor: match t.al { HAl::Left => 0, HAl::Center => 1, HAl::Right => 2 } },
+        G::Insert { name, p, sx, sy, rot, attrs, .. } => Ent::Insert {
+            name: name.clone(),
+            p: *p,
+            sx: *sx,
+            sy: *sy,
+            rot: *rot,
+            attribs: attrs.iter().map(|a| Attrib { tag: a.tag.clone(), value: a.text.s.clone(), p: text_mid(&a.text), h: a.text.h, visible: a.visible }).collect(),
+        },
+    })
 }
 
-/// Reads an entity list from `pairs[i..]` up to ENDSEC or ENDBLK; returns it and where it stopped.
-fn entities(ps: &[(i32, &str)], i: usize, end: &str, skipped: &mut std::collections::BTreeMap<String, usize>, count: &mut usize) -> Result<(Vec<Ent>, usize), String> {
-    entities_layered(ps, i, end, skipped, count).map(|(e, _, k)| (e, k))
+/// A text line's point at the middle of its height (its point is on its baseline).
+fn text_mid(t: &crate::cad::TextLine) -> [f64; 2] {
+    let (s, c) = t.rot.to_radians().sin_cos();
+    [t.p[0] - s * t.h / 2.0, t.p[1] + c * t.h / 2.0]
 }
 
-/// The entities and each one's layer.
-fn entities_layered(ps: &[(i32, &str)], mut i: usize, end: &str, skipped: &mut std::collections::BTreeMap<String, usize>, count: &mut usize) -> Result<(Vec<Ent>, Vec<String>, usize), String> {
-    let mut out = vec![];
-    let mut layers: Vec<String> = vec![];
-    while i < ps.len() {
-        // Every entity read so far has its layer (the entity just handled gave its own).
-        while layers.len() < out.len() {
-            layers.push(String::new());
-        }
-        let (c, v) = ps[i];
-        if c != 0 {
-            i += 1;
+/// Reads a DXF file (`crate::cad` reads it; this is the converter's view of it, with the full
+/// drawing kept in `cad`).
+pub fn read(text_in: &str) -> Result<Dxf, String> {
+    let cad = crate::cad::read(text_in)?;
+    let mut d = Dxf { mm: cad.mm, skipped: cad.skipped.clone(), ..Dxf::default() };
+    let ents = if cad.model.is_empty() { &cad.paper } else { &cad.model };
+    for e in ents {
+        if cad.hidden(&e.layer) {
             continue;
         }
-        if v == end || v == "ENDSEC" || v == "EOF" {
-            layers.resize(out.len(), String::new());
-            return Ok((out, layers, i));
-        }
-        *count += 1;
-        if *count > MAX_ENTS {
-            return Err("That drawing is too large to read.".into());
-        }
-        // The entity's own pairs.
-        let ty = v;
-        let mut j = i + 1;
-        while j < ps.len() && ps[j].0 != 0 {
-            j += 1;
-        }
-        let g = &ps[i + 1..j];
-        let get = |code: i32| g.iter().find(|p| p.0 == code).map(|p| p.1);
-        let layer = get(8).unwrap_or("").trim().to_string();
-        let before = out.len();
-        let num = |code: i32, d: f64| get(code).map_or(d, f);
-        let pt = |cx: i32| [num(cx, 0.0), num(cx + 10, 0.0)];
-        match ty {
-            "LINE" => out.push(Ent::Poly { pts: vec![pt(10), pt(11)], closed: false, fill: false }),
-            "LWPOLYLINE" => {
-                let mut v: Vec<([f64; 2], f64)> = vec![];
-                for (k, &(code, val)) in g.iter().enumerate() {
-                    if code == 10 {
-                        let y = g[k + 1..].iter().find(|p| p.0 == 20).map_or(0.0, |p| f(p.1));
-                        v.push(([f(val), y], 0.0));
-                    } else if code == 42 {
-                        if let Some(last) = v.last_mut() {
-                            last.1 = f(val);
-                        }
-                    }
-                }
-                let closed = (get(70).map_or(0, |x| x.trim().parse::<i32>().unwrap_or(0)) & 1) == 1;
-                if v.len() >= 2 {
-                    out.push(Ent::Poly { pts: bulged(&v, closed), closed, fill: false });
-                }
-            }
-            "POLYLINE" => {
-                let closed = (get(70).map_or(0, |x| x.trim().parse::<i32>().unwrap_or(0)) & 1) == 1;
-                let mut v: Vec<([f64; 2], f64)> = vec![];
-                let mut k = j;
-                while k < ps.len() && ps[k] != (0, "SEQEND") {
-                    if ps[k] == (0, "VERTEX") {
-                        let mut m = k + 1;
-                        let (mut x, mut y, mut b) = (0.0, 0.0, 0.0);
-                        while m < ps.len() && ps[m].0 != 0 {
-                            match ps[m].0 {
-                                10 => x = f(ps[m].1),
-                                20 => y = f(ps[m].1),
-                                42 => b = f(ps[m].1),
-                                _ => {}
-                            }
-                            m += 1;
-                        }
-                        v.push(([x, y], b));
-                        k = m;
-                    } else {
-                        k += 1;
-                    }
-                    if ps.get(k).is_some_and(|p| p.0 == 0 && p.1 != "VERTEX" && p.1 != "SEQEND") {
-                        break;
-                    }
-                }
-                if v.len() >= 2 {
-                    out.push(Ent::Poly { pts: bulged(&v, closed), closed, fill: false });
-                }
-                while layers.len() < before {
-                    layers.push(String::new());
-                }
-                while layers.len() < out.len() {
-                    layers.push(layer.clone());
-                }
-                i = k;
+        // An MTEXT's further lines join its first: one text, as it was written.
+        if e.ty == "MTEXT+" {
+            if let (Some(Ent::Text { s, .. }), crate::cad::G::Text(t)) = (d.ents.last_mut(), &e.g) {
+                *s = crate::clip(&format!("{s} {}", t.s), 300);
                 continue;
             }
-            "CIRCLE" => out.push(Ent::Circle { c: pt(10), r: num(40, 0.0).abs() }),
-            "ARC" => out.push(Ent::Poly { pts: arc_pts(pt(10), num(40, 0.0).abs(), num(50, 0.0), num(51, 360.0)), closed: false, fill: false }),
-            "ELLIPSE" => {
-                let (c, m, ratio) = (pt(10), pt(11), num(40, 1.0));
-                let (t0, t1) = (num(41, 0.0), num(42, std::f64::consts::TAU));
-                let mut sweep = (t1 - t0).rem_euclid(std::f64::consts::TAU);
-                if sweep < 1e-9 {
-                    sweep = std::f64::consts::TAU;
-                }
-                let minor = [-m[1] * ratio, m[0] * ratio];
-                let n = 48;
-                let pts = (0..=n).map(|k| { let t = t0 + sweep * k as f64 / n as f64; [c[0] + m[0] * t.cos() + minor[0] * t.sin(), c[1] + m[1] * t.cos() + minor[1] * t.sin()] }).collect();
-                out.push(Ent::Poly { pts, closed: false, fill: false });
-            }
-            "SPLINE" => {
-                let pick = |cx: i32| -> Vec<[f64; 2]> { g.iter().enumerate().filter(|(_, p)| p.0 == cx).map(|(k, p)| [f(p.1), g[k + 1..].iter().find(|q| q.0 == cx + 10).map_or(0.0, |q| f(q.1))]).collect() };
-                let fit = pick(11);
-                let pts = if fit.len() >= 2 { fit } else { pick(10) };
-                if pts.len() >= 2 {
-                    out.push(Ent::Poly { pts, closed: false, fill: false });
-                }
-            }
-            "SOLID" | "TRACE" => {
-                let (a, b, c, d) = (pt(10), pt(11), pt(12), pt(13));
-                out.push(Ent::Poly { pts: if c == d { vec![a, b, c] } else { vec![a, b, d, c] }, closed: true, fill: true });
-            }
-            "HATCH" => {
-                // Solid fills with polyline or line boundaries.
-                let solid = get(70).is_some_and(|x| x.trim() == "1");
-                if solid {
-                    let mut pts: Vec<[f64; 2]> = vec![];
-                    for (k, &(code, val)) in g.iter().enumerate() {
-                        if code == 10 {
-                            let y = g.get(k + 1).filter(|p| p.0 == 20).map_or(0.0, |p| f(p.1));
-                            pts.push([f(val), y]);
-                        }
-                    }
-                    // The first 10/20 of a hatch is its elevation point (0, 0): skip it.
-                    if pts.len() > 3 {
-                        pts.remove(0);
-                        pts.dedup();
-                        out.push(Ent::Poly { pts, closed: true, fill: true });
-                    }
-                } else {
-                    *skipped.entry("HATCH (pattern)".into()).or_insert(0) += 1;
-                }
-            }
-            "TEXT" | "ATTDEF" if ty == "TEXT" => {
-                let (h72, v73) = (get(72).map_or(0, |x| x.trim().parse::<i32>().unwrap_or(0)), get(73).map_or(0, |x| x.trim().parse::<i32>().unwrap_or(0)));
-                let p = if h72 != 0 || v73 != 0 { pt(11) } else { pt(10) };
-                let anchor = match h72 { 1 | 4 => 1, 2 => 2, _ => 0 };
-                let s = text(get(1).unwrap_or(""), false);
-                if !s.is_empty() {
-                    out.push(Ent::Text { p, h: num(40, 2.5), s, rot: num(50, 0.0), anchor });
-                }
-            }
-            "MTEXT" => {
-                let raw: String = g.iter().filter(|p| p.0 == 3).map(|p| p.1).chain(get(1)).collect();
-                let s = text(&raw, true);
-                let att = get(71).map_or(1, |x| x.trim().parse::<i32>().unwrap_or(1));
-                let anchor = match (att - 1) % 3 { 1 => 1, 2 => 2, _ => 0 };
-                if !s.is_empty() {
-                    out.push(Ent::Text { p: pt(10), h: num(40, 2.5), s, rot: num(50, 0.0), anchor });
-                }
-            }
-            "INSERT" => {
-                let name = get(2).unwrap_or("").to_string();
-                let mut attribs = vec![];
-                let mut k = j;
-                if get(66).is_some_and(|x| x.trim() == "1") {
-                    while k < ps.len() && ps[k] != (0, "SEQEND") {
-                        if ps[k] == (0, "ATTRIB") {
-                            let mut m = k + 1;
-                            let mut a = Attrib { tag: String::new(), value: String::new(), p: [0.0, 0.0], h: 2.5, visible: true };
-                            let mut al: Option<[f64; 2]> = None;
-                            while m < ps.len() && ps[m].0 != 0 {
-                                match ps[m].0 {
-                                    2 => a.tag = ps[m].1.to_string(),
-                                    1 => a.value = text(ps[m].1, false),
-                                    10 => a.p[0] = f(ps[m].1),
-                                    20 => a.p[1] = f(ps[m].1),
-                                    11 => al = Some([f(ps[m].1), al.map_or(0.0, |q| q[1])]),
-                                    21 => al = Some([al.map_or(0.0, |q| q[0]), f(ps[m].1)]),
-                                    40 => a.h = f(ps[m].1),
-                                    70 => a.visible = ps[m].1.trim().parse::<i32>().unwrap_or(0) & 1 == 0,
-                                    _ => {}
-                                }
-                                m += 1;
-                            }
-                            if let Some(q) = al.filter(|q| *q != [0.0, 0.0]) {
-                                a.p = q;
-                            }
-                            attribs.push(a);
-                            k = m;
-                        } else {
-                            k += 1;
-                        }
-                    }
-                }
-                out.push(Ent::Insert { name, p: pt(10), sx: num(41, 1.0), sy: num(42, 1.0), rot: num(50, 0.0), attribs });
-                while layers.len() < before {
-                    layers.push(String::new());
-                }
-                layers.push(layer.clone());
-                if k > j {
-                    i = k;
-                    continue;
-                }
-            }
-            "SEQEND" | "VERTEX" | "ATTRIB" | "ATTDEF" | "ENDBLK" => {}
-            other => *skipped.entry(other.to_string()).or_insert(0) += 1,
         }
-        while layers.len() < before {
-            layers.push(String::new());
+        if let Some(x) = ent_of(e) {
+            d.ents.push(x);
+            d.layers.push(e.layer.clone());
         }
-        while layers.len() < out.len() {
-            layers.push(layer.clone());
-        }
-        i = j;
     }
-    layers.resize(out.len(), String::new());
-    Ok((out, layers, i))
-}
-
-/// Reads a DXF file.
-pub fn read(text_in: &str) -> Result<Dxf, String> {
-    if text_in.len() > crate::doc::MAX_FILE as usize {
-        return Err("That drawing is too large to read.".into());
+    for (up, b) in &cad.blocks {
+        let name = cad.block_names.get(up).cloned().unwrap_or_else(|| up.clone());
+        d.blocks.insert(name, b.ents.iter().filter_map(ent_of).collect());
     }
-    let ps = pairs(text_in)?;
-    let mut d = Dxf { mm: 1.0, ..Dxf::default() };
-    let mut count = 0usize;
-    let mut i = 0;
-    while i < ps.len() {
-        if ps[i] == (0, "SECTION") {
-            let name = ps.get(i + 1).map_or("", |p| p.1);
-            i += 2;
-            match name {
-                "HEADER" => {
-                    while i < ps.len() && ps[i] != (0, "ENDSEC") {
-                        if ps[i] == (9, "$INSUNITS") {
-                            if let Some(&(70, v)) = ps.get(i + 1) {
-                                d.mm = match v.trim() { "1" => 25.4, "2" => 304.8, "5" => 10.0, "6" => 1000.0, "14" => 100.0, "8" => 0.0254, _ => 1.0 };
-                            }
-                        }
-                        i += 1;
-                    }
-                }
-                "BLOCKS" => {
-                    while i < ps.len() && ps[i] != (0, "ENDSEC") {
-                        if ps[i] == (0, "BLOCK") {
-                            let mut j = i + 1;
-                            let mut name = String::new();
-                            let mut base = [0.0, 0.0];
-                            while j < ps.len() && ps[j].0 != 0 {
-                                match ps[j].0 {
-                                    2 => name = ps[j].1.to_string(),
-                                    10 => base[0] = f(ps[j].1),
-                                    20 => base[1] = f(ps[j].1),
-                                    _ => {}
-                                }
-                                j += 1;
-                            }
-                            let (mut ents, stop) = entities(&ps, j, "ENDBLK", &mut d.skipped, &mut count)?;
-                            // Block geometry relative to its base point.
-                            if base != [0.0, 0.0] {
-                                for e in &mut ents {
-                                    shift(e, [-base[0], -base[1]]);
-                                }
-                            }
-                            d.blocks.insert(name, ents);
-                            i = stop + 1;
-                            continue;
-                        }
-                        i += 1;
-                    }
-                }
-                "ENTITIES" => {
-                    let (ents, layers, stop) = entities_layered(&ps, i, "ENDSEC", &mut d.skipped, &mut count)?;
-                    d.ents = ents;
-                    d.layers = layers;
-                    i = stop;
-                }
-                _ => {
-                    while i < ps.len() && ps[i] != (0, "ENDSEC") {
-                        i += 1;
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
+    d.cad = Some(std::sync::Arc::new(cad));
     Ok(d)
-}
-
-fn shift(e: &mut Ent, by: [f64; 2]) {
-    let mv = |p: &mut [f64; 2]| {
-        p[0] += by[0];
-        p[1] += by[1];
-    };
-    match e {
-        Ent::Poly { pts, .. } => pts.iter_mut().for_each(mv),
-        Ent::Circle { c, .. } => mv(c),
-        Ent::Text { p, .. } => mv(p),
-        Ent::Insert { p, attribs, .. } => {
-            mv(p);
-            attribs.iter_mut().for_each(|a| mv(&mut a.p));
-        }
-    }
 }
 
 /// A 2D transform: x' = a·x + b·y + e, y' = c·x + d·y + f.
@@ -618,11 +248,44 @@ pub fn is_dwg(b: &[u8]) -> bool {
     b.len() >= 6 && b.starts_with(b"AC1") && b[3..6].iter().all(|c| c.is_ascii_digit() || *c == b'.')
 }
 
-/// A DWG drawing as DXF text, through the acadrust library. Versions before R13 are refused, and a
-/// file the library cannot read (or that makes it fail) is an error, never a crash.
+/// A DWG from before release 12 (R12 and later are read).
+fn too_old(b: &[u8]) -> bool {
+    b.starts_with(b"AC1.") || [&b"AC1001"[..], b"AC1002", b"AC1003", b"AC1004", b"AC1006"].iter().any(|v| b.starts_with(v))
+}
+
+/// How a DWG is decoded away from the caller (0.11.21): the app sets one that runs the decoder in a
+/// separate process of its own (a file that makes the decoder run out of memory or crash ends that
+/// process, not the app). Unset (the tests, the command line), it is decoded here.
+pub type DwgWorker = fn(&[u8]) -> Result<String, String>;
+static DWG_WORKER: std::sync::OnceLock<DwgWorker> = std::sync::OnceLock::new();
+
+/// Sets the DWG worker (once, at start).
+pub fn set_dwg_worker(f: DwgWorker) {
+    let _ = DWG_WORKER.set(f);
+}
+
+/// A DWG at most this large is decoded (its DXF is several times larger).
+pub const MAX_DWG: usize = 64 << 20;
+
+/// A DWG drawing as DXF text, through the acadrust library: in the app's worker process when it
+/// has one. Versions before R13 are refused, and a file the library cannot read (or that makes it
+/// fail) is an error, never a crash.
 pub fn dwg_to_dxf(bytes: &[u8]) -> Result<String, String> {
-    if bytes.starts_with(b"AC1.") || bytes.starts_with(b"AC1001") || bytes.starts_with(b"AC1002") || bytes.starts_with(b"AC1003") || bytes.starts_with(b"AC1004") || bytes.starts_with(b"AC1006") || bytes.starts_with(b"AC1009") {
-        return Err("That DWG is from before release 13, which Datum Schema cannot read: save it as DXF from the CAD program and use the DXF.".into());
+    if bytes.len() > MAX_DWG {
+        return Err("That drawing is too large to read.".into());
+    }
+    if let Some(w) = DWG_WORKER.get() {
+        if !too_old(bytes) {
+            return w(bytes);
+        }
+    }
+    dwg_to_dxf_here(bytes)
+}
+
+/// `dwg_to_dxf`, in this process (what the worker process runs).
+pub fn dwg_to_dxf_here(bytes: &[u8]) -> Result<String, String> {
+    if too_old(bytes) {
+        return Err("That DWG is from before release 12, which Datum Schema cannot read: save it as DXF from the CAD program and use the DXF.".into());
     }
     if bytes.len() as u64 > crate::doc::MAX_FILE {
         return Err("That drawing is too large to read.".into());
@@ -648,6 +311,71 @@ pub fn source_checked(bytes: &[u8]) -> Result<String, String> {
     Ok(source(bytes))
 }
 
+/// A byte in the Windows Western code page (1252): ASCII and Latin-1, with its own 0x80–0x9F.
+pub fn cp1252(b: u8) -> char {
+    const HIGH: [char; 32] = ['€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ'];
+    match b {
+        0x80..=0x9F => HIGH[(b - 0x80) as usize],
+        _ => b as char,
+    }
+}
+
+/// A binary DXF as the text of an ASCII one (its group codes and values, one a line); none when
+/// the bytes are not one. Group codes are two bytes (release 13 on) or one (with 255 then two).
+pub fn binary_dxf(b: &[u8]) -> Option<String> {
+    const SIG: &[u8] = b"Binary DXF\r\n\x1a\0";
+    let start = (0..30).find(|&i| b.get(i..i + SIG.len()) == Some(SIG))? + SIG.len();
+    let mut i = start;
+    let wide = b.get(i) == Some(&0) && b.get(i + 1) == Some(&0);
+    let mut out = String::with_capacity(b.len() * 2);
+    let text = |s: &[u8]| -> String { match std::str::from_utf8(s) { Ok(t) => t.to_string(), Err(_) => s.iter().map(|c| cp1252(*c)).collect() } };
+    let mut n = 0usize;
+    while i < b.len() {
+        n += 1;
+        if n > 20_000_000 {
+            return None;
+        }
+        let code: u32 = if wide {
+            let c = u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32;
+            i += 2;
+            c
+        } else {
+            let c = b[i] as u32;
+            i += 1;
+            if c == 255 {
+                let c2 = u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32;
+                i += 2;
+                c2
+            } else {
+                c
+            }
+        };
+        let take = |i: &mut usize, k: usize| -> Option<&[u8]> { let s = b.get(*i..*i + k)?; *i += k; Some(s) };
+        let v: String = match code {
+            10..=59 | 110..=149 | 210..=239 | 460..=469 | 1010..=1059 => format!("{}", f64::from_le_bytes(take(&mut i, 8)?.try_into().ok()?)),
+            60..=79 | 170..=179 | 270..=289 | 370..=389 | 400..=409 | 1060..=1070 => format!("{}", i16::from_le_bytes(take(&mut i, 2)?.try_into().ok()?)),
+            90..=99 | 420..=429 | 440..=459 | 1071 => format!("{}", i32::from_le_bytes(take(&mut i, 4)?.try_into().ok()?)),
+            160..=169 => format!("{}", i64::from_le_bytes(take(&mut i, 8)?.try_into().ok()?)),
+            290..=299 => format!("{}", take(&mut i, 1)?[0]),
+            310..=319 | 1004 => {
+                let k = *take(&mut i, 1)?.first()? as usize;
+                take(&mut i, k)?.iter().map(|x| format!("{x:02X}")).collect()
+            }
+            _ => {
+                let end = b[i..].iter().position(|c| *c == 0)? + i;
+                let s = text(&b[i..end]);
+                i = end + 1;
+                s.replace(['\r', '\n'], " ")
+            }
+        };
+        out.push_str(&format!("{code}\n{v}\n"));
+        if code == 0 && v == "EOF" {
+            break;
+        }
+    }
+    Some(out)
+}
+
 /// A drawing file as text: a DXF as it is, a PDF or a picture (PNG, JPEG) as a data URL (a DWG reads
 /// as its DXF, or as nothing when it cannot be read: use `source_checked` for the reason).
 pub fn source(bytes: &[u8]) -> String {
@@ -660,8 +388,14 @@ pub fn source(bytes: &[u8]) -> String {
         format!("{PDF_DATA}{}", b64(bytes))
     } else if let Some((mime, _, _)) = picture_size(bytes) {
         format!("data:{mime};base64,{}", b64(bytes))
+    } else if let Some(t) = binary_dxf(bytes) {
+        t
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        match std::str::from_utf8(bytes) {
+            Ok(t) => t.to_string(),
+            // A DXF before 2007 is written in its Windows code page.
+            Err(_) => bytes.iter().map(|b| cp1252(*b)).collect(),
+        }
     }
 }
 
@@ -895,7 +629,6 @@ pub(crate) mod tests {
     #[test]
     fn anything_else_is_refused_politely() {
         assert!(read("hello").is_err());
-        assert!(read("Binary DXF\r\n\x1a\0").unwrap_err().contains("binary"));
         let mut r = 5u64;
         for n in [10usize, 2000, 50_000] {
             let s: String = (0..n).map(|_| { r ^= r << 13; r ^= r >> 7; r ^= r << 17; ["0\n", "SECTION\n", "10\n", "1.5\n", "LWPOLYLINE\n", "42\n", "INSERT\n", "2\n", "X\n", "ENDSEC\n", "BLOCK\n", "SEQEND\n", "66\n", "1\n"][(r % 14) as usize] }).collect();
