@@ -101,7 +101,7 @@ jobs:
           python-version: "3.12"
       - name: Drawn as another renderer draws them
         run: |
-          pip install ezdxf==1.4.5
+          pip install ezdxf==1.4.5 pillow==11.3.0
           cargo build -q -p datum-core --example cadjson
           python3 scripts/dxf_render_check.py cad-files/out
 
