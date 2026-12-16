@@ -179,7 +179,7 @@
         "0.11.20: DEXPI in both current schema versions, tested with the official examples; tested on a 50-sheet project (done)",
         "0.11.21: DXF and DWG that look right: colours, line types, weights, text, hatches, dimensions and layers as the CAD program shows them, on a sheet of their own frame; DWG from release 12, read safely (done)",
         "0.11.22: old drawings without blocks converted (valves, check and relief valves, tie-ins, equipment boxes, line services from the legend), and the project's own lists from Excel read into the plant (done)",
-        "0.11.23: lists from drawings in our style: instrument index, equipment list, line list, tie-in schedule, trip and interlock summary, utility summary; DEXPI 2.0 carrying them",
+        "0.11.23: the package workbook (instrument index, equipment list, line list, tie-in schedule, trips and interlocks, utilities) and DEXPI 2.0 carrying the plant's data (done)",
         "0.11.24: big projects: a folder of drawings opened at once, off-page connectors paired across sheets",
         "0.11.25: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]

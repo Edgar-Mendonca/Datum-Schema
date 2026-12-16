@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.23 — 2026-12-16
+
+The lists a package is handed over with, and DEXPI 2.0 that carries the plant's data.
+
+**The package workbook.** Export › Excel › Package workbook (also on File › Export) writes one workbook with the instrument index, equipment list, line list, tie-in schedule, trip and interlock summary and utility summary. Each worksheet opens with its title, the project, the sheets it comes from, a note, its total and its open items; cells still to be filled (HOLD, TBA, XXXX, blank) are highlighted. The tie-in schedule, trip and interlock summary and utility summary are also lists of their own under Lists.
+
+**DEXPI 2.0 carries the data.** Equipment design conditions and description, sizes, piping classes, fluid codes, insulation and tracing, relief valve set pressures, off-page connector references and the rest now go out in DEXPI 2.0's own attributes, and anything it has no attribute for goes as a note that comes back exactly. Signal and measuring lines keep their kind and both ends (lines ending free, or on another line, included), and pipes come back as many as went out.
+
+**Converting old drawings:**
+- An orifice plate drawn as two short bars across a line is recognised.
+- A pipe that meets equipment drawn as a box connects to it, with a nozzle there if needed.
+
+**Fixed:**
+- Equipment of a class the class library does not have (a blower) was left out of DEXPI: it goes out as equipment.
+- The line list showed its insulation columns twice.
+
 ## 0.11.22 — 2026-12-16
 
 Old drawings drawn without blocks come in live, and the project's own lists come into the plant.
