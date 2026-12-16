@@ -72,7 +72,8 @@ pub fn tieins(p: &Project) -> List {
             let l = line_at(p, it.id).and_then(|id| lines.get(&id)).cloned().unwrap_or_default();
             let g = |k: usize| l.get(k).cloned().unwrap_or_default();
             let kind = if it.sym == "tiein" { "Tie-in" } else { "Off-page" };
-            let to = if words.is_empty() { it.link.ne(&0).then(|| p.item(it.link).map(|x| sheet_no(p, x.sheet)).unwrap_or_default()).unwrap_or_default() } else { words };
+            // Where it goes: its words, else its partner's sheet.
+            let to = if !words.is_empty() { words } else if it.link != 0 { p.item(it.link).map(|x| sheet_no(p, x.sheet)).unwrap_or_default() } else { String::new() };
             let mut cells = vec![tag, kind.into(), g(1), g(2), g(3), g(4), to, g(0), sheet_no(p, it.sheet)];
             let open = [0usize, 2, 4, 7].iter().any(|k| open_value(&cells[*k]));
             cells.push(if open { "Open".into() } else { "Complete".into() });
