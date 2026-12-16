@@ -17,6 +17,7 @@
 //! a connector's label in REF) and the lines it was made of are taken out, so they are not read
 //! again as pipes.
 
+use crate::symbols;
 use crate::dxfin::{Attrib, Dxf, Ent};
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -119,6 +120,29 @@ pub(crate) fn arc_fit(pts: &[[f64; 2]]) -> Option<([f64; 2], f64, f64)> {
     Some((u, r, sweep.abs()))
 }
 
+/// The symbol a box's words name (a block P&ID's equipment: "OIL COOLER", "AIR BLOWER"),
+/// by the common words for equipment, the most particular first; none for a box that is not one
+/// piece of equipment (a console, a skid, a panel, seals, a gear box).
+pub(crate) fn equipment_by_words(words: &str) -> Option<&'static str> {
+    let u = format!(" {} ", words.to_uppercase().replace(['/', ',', '(', ')', '.'], " "));
+    let has = |w: &str| u.contains(&format!(" {w} "));
+    const NOT: [&str; 10] = ["CONSOLE", "SKID", "PANEL", "SEALS", "SEAL", "GEAR", "GEARBOX", "COUPLING", "CONTROLLER", "BASEPLATE"];
+    if NOT.iter().any(|w| has(w)) {
+        return None;
+    }
+    const BY: [(&str, &str); 38] = [
+        ("GAS TURBINE", "gas_turbine"), ("STEAM TURBINE", "turbine"), ("TURBINE", "turbine"), ("EXPANDER", "expander"),
+        ("AIR COOLER", "air_cooler"), ("FIN FAN", "air_cooler"), ("COOLING TOWER", "cooling_tower"), ("SAMPLE COOLER", "sample_cooler"),
+        ("COMPRESSOR", "comp_cent"), ("BLOWER", "fan"), ("FAN", "fan"), ("EJECTOR", "ejector"), ("MOTOR", "motor"), ("ENGINE", "engine_diesel"),
+        ("PUMP", "pump_cent"), ("CONDENSER", "hx_fixed"), ("COOLER", "hx_fixed"), ("EXCHANGER", "hx_fixed"), ("REBOILER", "hx_kettle"),
+        ("ELECTRIC HEATER", "elec_heater"), ("FIRED HEATER", "fired_heater"), ("FURNACE", "fired_heater"), ("HEATER", "elec_heater"),
+        ("COALESCER", "filter_horz"), ("FILTER", "filter"), ("FILTERS", "filter"), ("STRAINER", "filter"), ("DEMISTER", "filter"), ("DEMISTERS", "filter"), ("PURIFIER", "filter"),
+        ("SEPARATOR", "separator"), ("KNOCK OUT", "ko_drum"), ("KO DRUM", "ko_drum"), ("DRUM", "hdrum"), ("ACCUMULATOR", "vvessel"), ("RECEIVER", "vvessel"), ("VESSEL", "vvessel"), ("RESERVOIR", "tank_flat"),
+    ];
+    const MORE: [(&str, &str); 6] = [("TANK", "tank_flat"), ("COLUMN", "column_trays"), ("TOWER", "column_trays"), ("REACTOR", "reactor"), ("STACK", "stack"), ("FLARE", "flare")];
+    BY.iter().chain(MORE.iter()).find(|(w, _)| has(w)).map(|x| x.1)
+}
+
 /// A tag written inside an interlock's diamond: letters, a dash or not, and digits (I-201, Z12).
 fn interlock_like(s: &str) -> bool {
     let t = s.trim();
@@ -164,7 +188,7 @@ impl SegGrid {
 /// there or a ball in its body (ball), a stem with an actuator (control valve), else a gate valve;
 /// and its turn. `sa`: its size along its axis; `horiz`: its axis across the page.
 #[allow(clippy::too_many_arguments)]
-fn valve_kind(gone: &mut [bool], circles: &[Circle], opens: &[(usize, Vec<[f64; 2]>)], rects: &[(usize, [f64; 4])], apex: [f64; 2], sa: f64, horiz: bool, body: bool) -> (&'static str, f64) {
+fn valve_kind(gone: &mut [bool], circles: &[Circle], opens: &[(usize, Vec<[f64; 2]>)], rects: &[(usize, [f64; 4])], domes: &[(usize, Vec<[f64; 2]>)], apex: [f64; 2], sa: f64, horiz: bool, body: bool) -> (&'static str, f64) {
     let mut sym = "gate";
     let kill = |gone: &mut [bool], c: &Circle| c.parts.iter().for_each(|i| gone[*i] = true);
     if let Some(c) = circles.iter().find(|c| !gone[c.i] && dist(c.c, apex) < 0.15 * sa && c.r < 0.45 * sa) {
@@ -191,7 +215,9 @@ fn valve_kind(gone: &mut [bool], circles: &[Circle], opens: &[(usize, Vec<[f64; 
         // An actuator is wide (a dome, a box, a circle): at least half the valve across the stem; a
         // small handle on a short stem is a hand valve's.
         let across = |p: &[[f64; 2]]| { let (lo, hi) = p.iter().map(|q| if horiz { q[0] } else { q[1] }).fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v))); hi - lo };
-        let top = opens.iter().find(|(i, p)| *i != *si && !gone[*i] && p.iter().all(|q| dist(*q, far) < 0.9 * sa) && p.len() >= 2 && across(p) >= 0.45 * sa).map(|x| x.0).or_else(|| circles.iter().find(|c| !gone[c.i] && dist(c.c, far) < 0.6 * sa && 2.0 * c.r >= 0.45 * sa).map(|c| c.i)).or_else(|| rects.iter().find(|(i, r)| !gone[*i] && far[0] >= r[0] - 0.5 && far[0] <= r[2] + 0.5 && far[1] >= r[1] - 0.5 && far[1] <= r[3] + 0.5 && (if horiz { r[2] - r[0] } else { r[3] - r[1] }) >= 0.45 * sa).map(|x| x.0));
+        let top = opens.iter().find(|(i, p)| *i != *si && !gone[*i] && p.iter().all(|q| dist(*q, far) < 0.9 * sa) && p.len() >= 2 && across(p) >= 0.45 * sa).map(|x| x.0).or_else(|| circles.iter().find(|c| !gone[c.i] && dist(c.c, far) < 0.6 * sa && 2.0 * c.r >= 0.45 * sa).map(|c| c.i)).or_else(|| rects.iter().find(|(i, r)| !gone[*i] && far[0] >= r[0] - 0.5 && far[0] <= r[2] + 0.5 && far[1] >= r[1] - 0.5 && far[1] <= r[3] + 0.5 && (if horiz { r[2] - r[0] } else { r[3] - r[1] }) >= 0.45 * sa).map(|x| x.0))
+            // A dome drawn as one closed outline on the stem's end.
+            .or_else(|| domes.iter().find(|(i, p)| !gone[*i] && p.iter().any(|q| dist(*q, far) < 0.5 * sa + 0.3) && p.iter().all(|q| dist(*q, far) < 0.9 * sa) && across(p) >= 0.45 * sa).map(|x| x.0));
         if let Some(t) = top {
             sym = "cv_pneu";
             gone[*si] = true;
@@ -227,6 +253,12 @@ pub fn recognise(d: &mut Dxf) -> usize {
     let mut opens: Vec<(usize, Vec<[f64; 2]>)> = vec![];
     let mut segs: Vec<(usize, [f64; 2], [f64; 2])> = vec![];
     let mut texts: Vec<(usize, [f64; 2], String)> = vec![];
+    // Closed outlines that are not circles or boxes: crossed four-corner bow ties, five-corner
+    // arrows (tie-ins), domes; and which triangles are filled.
+    let mut quads: Vec<(usize, Vec<[f64; 2]>)> = vec![];
+    let mut arrows: Vec<(usize, Vec<[f64; 2]>)> = vec![];
+    let mut domes: Vec<(usize, Vec<[f64; 2]>)> = vec![];
+    let mut filled: Vec<usize> = vec![];
     for (i, e) in d.ents.iter().enumerate() {
         match e {
             Ent::Circle { c, r } => circles.push(Circle { i, parts: vec![i], c: m(*c), r: r * mm, fill: false }),
@@ -240,8 +272,17 @@ pub fn recognise(d: &mut Dxf) -> usize {
                     if let Some((c, r)) = roundish(&pts) {
                         circles.push(Circle { i, parts: vec![i], c, r, fill });
                     } else if v.len() == 3 {
+                        if fill {
+                            filled.push(i);
+                        }
                         tris.push((i, v));
+                    } else if v.len() == 5 && !fill {
+                        arrows.push((i, v.clone()));
+                        domes.push((i, v));
+                    } else if v.len() > 5 && !fill {
+                        domes.push((i, v));
                     } else if v.len() == 4 {
+                        quads.push((i, v.clone()));
                         let (x0, x1) = (v.iter().map(|p| p[0]).fold(f64::MAX, f64::min), v.iter().map(|p| p[0]).fold(f64::MIN, f64::max));
                         let (y0, y1) = (v.iter().map(|p| p[1]).fold(f64::MAX, f64::min), v.iter().map(|p| p[1]).fold(f64::MIN, f64::max));
                         // Axis-aligned: every corner on the box.
@@ -417,7 +458,7 @@ pub fn recognise(d: &mut Dxf) -> usize {
             used_tri[bi] = true;
             gone[tris[a].0] = true;
             gone[tris[bi].0] = true;
-            let (sym, rot) = valve_kind(&mut gone, &circles, &opens, &rects, apex, sa, horiz, false);
+            let (sym, rot) = valve_kind(&mut gone, &circles, &opens, &rects, &domes, apex, sa, horiz, false);
             inside(&opens, &mut gone, apex, half);
             found.push(ins(sym, apex, rot, None));
         }
@@ -489,7 +530,7 @@ pub fn recognise(d: &mut Dxf) -> usize {
             }
             let apex = [(m1[0] + m2[0]) / 2.0, (m1[1] + m2[1]) / 2.0];
             let axis = sub(m2, m1);
-            let (sym, rot) = valve_kind(&mut gone, &circles, &opens, &rects, apex, sep, axis[0].abs() >= axis[1].abs(), true);
+            let (sym, rot) = valve_kind(&mut gone, &circles, &opens, &rects, &domes, apex, sep, axis[0].abs() >= axis[1].abs(), true);
             // What lies within its own box (not a round reach, which takes a neighbour's cap).
             let corners4 = [a0, a1, segs[s2].1, segs[s2].2];
             let (bx0, bx1) = (corners4.iter().map(|p| p[0]).fold(f64::MAX, f64::min) - 0.2, corners4.iter().map(|p| p[0]).fold(f64::MIN, f64::max) + 0.2);
@@ -640,6 +681,171 @@ pub fn recognise(d: &mut Dxf) -> usize {
                 }
             }
         }
+    }
+
+    // Valves drawn as one crossed outline: four corners, two of its sides the end caps (parallel,
+    // of a length) and the other two crossing between them.
+    for (qi, v) in &quads {
+        if gone[*qi] {
+            continue;
+        }
+        let (a, b, c, e) = (v[0], v[1], v[2], v[3]);
+        // Which pair of opposite sides are the caps: the others must cross.
+        let crosses = |p: [f64; 2], q: [f64; 2], r: [f64; 2], s2: [f64; 2]| {
+            let side = |x: [f64; 2], y: [f64; 2], z: [f64; 2]| (y[0] - x[0]) * (z[1] - x[1]) - (y[1] - x[1]) * (z[0] - x[0]);
+            side(p, q, r) * side(p, q, s2) < 0.0 && side(r, s2, p) * side(r, s2, q) < 0.0
+        };
+        let caps = if crosses(b, c, e, a) { Some(((a, b), (c, e))) } else if crosses(a, b, c, e) { Some(((b, c), (e, a))) } else { None };
+        let Some(((p0, p1), (q0, q1))) = caps else { continue };
+        let (la, lb) = (dist(p0, p1), dist(q0, q1));
+        let (ua, ub) = (unit(sub(p1, p0)), unit(sub(q1, q0)));
+        if !(1.5..=12.0).contains(&la) || (la - lb).abs() > 0.15 * la.max(lb) || (ua[0] * ub[1] - ua[1] * ub[0]).abs() > 0.08 {
+            continue;
+        }
+        let (m1, m2) = ([(p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0], [(q0[0] + q1[0]) / 2.0, (q0[1] + q1[1]) / 2.0]);
+        let sep = dist(m1, m2);
+        if !(0.6 * la..=3.5 * la).contains(&sep) {
+            continue;
+        }
+        gone[*qi] = true;
+        let apex = [(m1[0] + m2[0]) / 2.0, (m1[1] + m2[1]) / 2.0];
+        let axis = sub(m2, m1);
+        let (sym, rot) = valve_kind(&mut gone, &circles, &opens, &rects, &domes, apex, sep, axis[0].abs() >= axis[1].abs(), true);
+        found.push(ins(sym, apex, rot, None));
+    }
+
+    // Check valves drawn as a small box with a filled triangle in it, pointing the way of flow.
+    for (ri, r) in &rects {
+        let (w, h) = (r[2] - r[0], r[3] - r[1]);
+        if gone[*ri] || !(1.5..=12.0).contains(&w) || !(1.5..=12.0).contains(&h) || w / h > 2.5 || h / w > 2.5 {
+            continue;
+        }
+        let inside_box = |p: [f64; 2]| p[0] >= r[0] - 0.2 && p[0] <= r[2] + 0.2 && p[1] >= r[1] - 0.2 && p[1] <= r[3] + 0.2;
+        let Some((ti, t)) = tris.iter().find(|(i, t)| !gone[*i] && filled.contains(i) && t.iter().all(|q| inside_box(*q))) else { continue };
+        // Its point: the corner farthest from the other two's middle.
+        let c = centroid(t);
+        let tip = t.iter().copied().max_by(|x, y| dist(*x, c).total_cmp(&dist(*y, c))).unwrap_or(c);
+        let way = sub(tip, c);
+        let rot = if way[0].abs() >= way[1].abs() { if way[0] >= 0.0 { 0.0 } else { 180.0 } } else if way[1] >= 0.0 { 90.0 } else { 270.0 };
+        gone[*ri] = true;
+        gone[*ti] = true;
+        found.push(ins("check", [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0], rot, None));
+    }
+
+    // Relief valves: two triangles meeting at a point at a right angle (an angle body), a spring
+    // (a zigzag) rising from the point.
+    for a in 0..tris.len() {
+        for bi in a + 1..tris.len() {
+            let ((ia, ta), (ib, tb)) = (&tris[a], &tris[bi]);
+            if gone[*ia] || gone[*ib] {
+                continue;
+            }
+            let Some(apex) = ta.iter().find(|p| tb.iter().any(|q| dist(**p, *q) < 0.2)).copied() else { continue };
+            let (da, db) = (unit(sub(centroid(ta), apex)), unit(sub(centroid(tb), apex)));
+            let sa = ta.iter().flat_map(|p| ta.iter().map(move |q| dist(*p, *q))).fold(0.0, f64::max);
+            if !(1.5..=12.0).contains(&sa) || (da[0] * db[0] + da[1] * db[1]).abs() > 0.3 {
+                continue;
+            }
+            // The spring: a path of several bends starting at the point, away from both triangles.
+            let spring = opens.iter().find(|(i, p)| !gone[*i] && p.len() >= 5 && (dist(p[0], apex) < 0.3 || dist(p[p.len() - 1], apex) < 0.3));
+            let Some((si, sp)) = spring else { continue };
+            gone[*ia] = true;
+            gone[*ib] = true;
+            gone[*si] = true;
+            // The symbol's inlet below and outlet to the side; its spring up.
+            let far = if dist(sp[0], apex) < 0.3 { sp[sp.len() - 1] } else { sp[0] };
+            let up = unit(sub(far, apex));
+            let rot = if up[1].abs() >= up[0].abs() { if up[1] > 0.0 { 0.0 } else { 180.0 } } else if up[0] < 0.0 { 90.0 } else { 270.0 };
+            found.push(ins("psv", apex, rot, None));
+        }
+    }
+
+    // Tie-in and off-page arrows: a five-corner box with a point (a box with one end drawn to a
+    // point), its words inside naming where the line goes.
+    for (ai, v) in &arrows {
+        if gone[*ai] {
+            continue;
+        }
+        // The point: the corner whose neighbours are the two corners nearest each other in a line.
+        let n = v.len();
+        let tip_at = (0..n).find(|&k| {
+            let (p, c, q) = (v[(k + n - 1) % n], v[k], v[(k + 1) % n]);
+            let (u1, u2) = (unit(sub(p, c)), unit(sub(q, c)));
+            let ang = (u1[0] * u2[0] + u1[1] * u2[1]).clamp(-1.0, 1.0).acos().to_degrees();
+            (60.0..=130.0).contains(&ang) && { let m = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]; let ax = unit(sub(c, m)); ax[0].abs().min(ax[1].abs()) < 0.1 }
+        });
+        let Some(k) = tip_at else { continue };
+        let tip = v[k];
+        let base = [(v[(k + n - 1) % n][0] + v[(k + 1) % n][0]) / 2.0, (v[(k + n - 1) % n][1] + v[(k + 1) % n][1]) / 2.0];
+        let ax = unit(sub(tip, base));
+        let (x0, x1) = (v.iter().map(|p| p[0]).fold(f64::MAX, f64::min), v.iter().map(|p| p[0]).fold(f64::MIN, f64::max));
+        let (y0, y1) = (v.iter().map(|p| p[1]).fold(f64::MAX, f64::min), v.iter().map(|p| p[1]).fold(f64::MIN, f64::max));
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w.min(h) < 2.0 || w.max(h) > 120.0 || w.max(h) < 1.8 * w.min(h) {
+            continue;
+        }
+        let mut label: Vec<&(usize, [f64; 2], String)> = texts.iter().filter(|t| !gone[t.0] && t.1[0] >= x0 - 0.5 && t.1[0] <= x1 + 0.5 && t.1[1] >= y0 - 0.5 && t.1[1] <= y1 + 0.5).collect();
+        if label.is_empty() {
+            continue;
+        }
+        label.sort_by(|a, b| b.1[1].total_cmp(&a.1[1]));
+        let reference = label.iter().map(|t| t.2.clone()).collect::<Vec<_>>().join(" ");
+        gone[*ai] = true;
+        label.iter().for_each(|t| gone[t.0] = true);
+        // A line leaving from the point goes on: the connector's port at the point (its own
+        // drawing points along +x), or at its back when the line comes in to the back.
+        let ang = ax[1].atan2(ax[0]).to_degrees();
+        let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+        found.push(ins("offpage", centre, ang, Some(("REF", reference))));
+    }
+
+    // Tie-in points drawn as a small box with their number ("TP-3251", "TIE-IN 12").
+    for (ri, r) in &rects {
+        let (w, h) = (r[2] - r[0], r[3] - r[1]);
+        if gone[*ri] || !(4.0..=40.0).contains(&w) || !(3.0..=16.0).contains(&h) {
+            continue;
+        }
+        let words: Vec<&(usize, [f64; 2], String)> = texts.iter().filter(|t| !gone[t.0] && t.1[0] > r[0] - 0.5 && t.1[0] < r[2] + 0.5 && t.1[1] > r[1] - 0.5 && t.1[1] < r[3] + 0.5).collect();
+        let tp = words.iter().find(|t| { let u = t.2.trim().to_uppercase(); (u.starts_with("TP") || u.starts_with("TIE-IN") || u.starts_with("TI-")) && u.chars().any(|c| c.is_ascii_digit() || c == 'X') && u.len() <= 24 });
+        let Some(tp) = tp else { continue };
+        gone[*ri] = true;
+        words.iter().for_each(|t| gone[t.0] = true);
+        let label = tp.2.trim().to_uppercase().replace("TIE-IN ", "TP-");
+        found.push(ins("tiein", [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0], 0.0, Some(("TAG", label))));
+    }
+
+    // Equipment drawn as a labelled box (a block P&ID): its words name it ("OIL TANK", "AIR
+    // COOLER"), a tag among them; the symbol is chosen from the words and sized to the box.
+    for (ri, r) in &rects {
+        let (w, h) = (r[2] - r[0], r[3] - r[1]);
+        if gone[*ri] || w < 12.0 || h < 8.0 || w > 260.0 || h > 200.0 {
+            continue;
+        }
+        let words: Vec<&(usize, [f64; 2], String)> = texts.iter().filter(|t| !gone[t.0] && t.1[0] > r[0] && t.1[0] < r[2] && t.1[1] > r[1] && t.1[1] < r[3]).collect();
+        if words.is_empty() || words.len() > 8 {
+            continue;
+        }
+        // Nothing else drawn inside (a box round a group of symbols is a package or a zone).
+        let busy = found.iter().any(|f| matches!(f, Ent::Insert { p, .. } if p[0] * mm > r[0] && p[0] * mm < r[2] && p[1] * mm > r[1] && p[1] * mm < r[3]));
+        if busy {
+            continue;
+        }
+        let mut lines: Vec<&&(usize, [f64; 2], String)> = words.iter().collect();
+        lines.sort_by(|a, b| b.1[1].total_cmp(&a.1[1]));
+        // The first line names it ("OIL TANK", then "ELECTRIC HEATER" as a detail of it).
+        let Some(sym) = lines.first().and_then(|t| equipment_by_words(&t.2)) else { continue };
+        // Its tag: a word with letters, a dash and a number or placeholder ("KM-XXX", "730-B-00-0101A").
+        let tag = lines.iter().flat_map(|t| t.2.split_whitespace()).find(|x| x.contains('-') && x.len() >= 4 && x.chars().any(|c| c.is_ascii_digit() || c == 'X') && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/')).map(|x| x.to_string());
+        let desc = lines.first().map(|t| t.2.clone()).unwrap_or_default();
+        let def = symbols::get(sym).map_or((10.0, 10.0), |s| (s.w, s.h));
+        let k = (0.8 * w / def.0).min(0.8 * h / def.1).clamp(0.5, 6.0);
+        gone[*ri] = true;
+        let mut attribs = vec![Attrib { tag: "DESC".into(), value: desc, p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false }];
+        if let Some(t) = tag {
+            attribs.push(Attrib { tag: "TAG".into(), value: t, p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false });
+        }
+        // The tag and words stay on the drawing; the box is the symbol now.
+        found.push(Ent::Insert { name: format!("{SHAPE}{sym}"), p: [(r[0] + r[2]) / 2.0 / mm, (r[1] + r[3]) / 2.0 / mm], sx: k, sy: k, rot: 0.0, attribs });
     }
 
     // Pumps: a plain circle with a pump's tag beside it.

@@ -91,6 +91,12 @@ fn desc_of(attribs: &[dxfin::Attrib]) -> String {
 /// Does a text look like a tag (letters, then a number: P-101A, FIC 101)?
 pub(crate) fn tag_like(s: &str) -> bool {
     let t = s.trim();
+    // A tag still to be numbered: letters, a dash and X's ("PCV-XXXX", "TX-XXXX-XX").
+    if let Some((pre, rest)) = t.split_once('-') {
+        if (1..=6).contains(&pre.len()) && pre.chars().all(|c| c.is_ascii_uppercase()) && rest.len() >= 2 && rest.chars().all(|c| c == 'X' || c == '-') && t.len() <= 16 {
+            return true;
+        }
+    }
     let (pre, num, suf) = crate::tags::split(t);
     // A short suffix only (P-101A, 301AB): "A1B-CS2" is a piping class, not a tag.
     num.is_some() && !pre.is_empty() && pre.len() <= 6 && pre.chars().all(|c| c.is_ascii_alphabetic()) && t.len() <= 16 && !t.contains('"') && suf.len() <= 3 && suf.chars().all(|c| c.is_ascii_alphanumeric())
@@ -141,6 +147,54 @@ fn kind_of(layer: &str) -> Kind {
 fn skip_layer(layer: &str) -> bool {
     let u = layer.to_uppercase();
     ["FRAME", "BORDER", "TITLE", "TEXT", "FILL", "SHAPES", "DIM", "NOTE", "MARK", "BACKGROUND", "REVISION", "HAZOP", "HATCH", "DEFPOINTS", "VIEWPORT", "SYM-"].iter().any(|w| u.contains(w))
+}
+
+/// A drawing's legend of lines: under the word LEGEND, each short sample line with the words beside
+/// it, as (colour, dashed, words).
+fn legend_of(d: &dxfin::Dxf) -> Vec<(u32, bool, String)> {
+    let texts: Vec<([f64; 2], f64, &str)> = d.ents.iter().filter_map(|e| match e { Ent::Text { p, h, s, .. } => Some((*p, *h, s.as_str())), _ => None }).collect();
+    let Some(head) = texts.iter().find(|t| { let u = t.2.trim().to_uppercase(); u == "LEGEND" || u == "LEGEND:" || u == "LINE LEGEND" }) else { return vec![] };
+    let hh = head.1.max(0.1);
+    let (x0, y0) = (head.0[0] - 5.0 * hh, head.0[1]);
+    let mut out: Vec<(u32, bool, String)> = vec![];
+    for (i, e) in d.ents.iter().enumerate() {
+        let Ent::Poly { pts, closed: false, .. } = e else { continue };
+        if pts.len() != 2 {
+            continue;
+        }
+        let (a, b) = (pts[0], pts[1]);
+        let len = (b[0] - a[0]).abs();
+        if (a[1] - b[1]).abs() > 0.05 * len || !(2.0 * hh..=40.0 * hh).contains(&len) {
+            continue;
+        }
+        let (lx, rx, y) = (a[0].min(b[0]), a[0].max(b[0]), a[1]);
+        if lx < x0 || lx > x0 + 150.0 * hh || y > y0 || y < y0 - 120.0 * hh {
+            continue;
+        }
+        let name = texts.iter().filter(|t| (t.0[1] - y).abs() < 1.5 * t.1.max(0.5) && t.0[0] > rx && t.0[0] - rx < 25.0 * hh).min_by(|p, q| (p.0[0] - rx).total_cmp(&(q.0[0] - rx))).map(|t| t.2.trim().to_string());
+        let Some(name) = name.filter(|n| n.chars().any(|c| c.is_alphabetic())) else { continue };
+        let st = d.style(i);
+        let key = (st.stroke, !st.dash.is_empty());
+        if !out.iter().any(|x| (x.0, x.1) == key) {
+            out.push((key.0, key.1, name));
+        }
+    }
+    out
+}
+
+/// A line's service from its layer's name ("LUBE-OIL", "N2", "FLARE"), when the name says one.
+fn layer_service(layer: &str) -> Option<String> {
+    let u = layer.to_uppercase().replace(['-', '_'], " ");
+    let words: Vec<&str> = u.split_whitespace().collect();
+    if words.contains(&"N2") && words.contains(&"IA") {
+        return Some("Nitrogen / instrument air".into());
+    }
+    const BY: [(&str, &str); 13] = [
+        ("LUBE", "Lube oil"), ("CONTROL OIL", "Control oil"), ("SEAL", "Seal gas"), ("NITROGEN", "Nitrogen"), ("N2", "Nitrogen"),
+        ("IA", "Instrument air"), ("FLARE", "Flare"), ("STEAM", "Steam"), ("CONDENSATE", "Condensate"), ("CW", "Cooling water"),
+        ("COOLING", "Cooling water"), ("DRAIN", "Drain"), ("VENT", "Vent"),
+    ];
+    BY.iter().find(|(w, _)| words.contains(w) || (w.len() > 3 && u.contains(w))).map(|x| x.1.to_string())
 }
 
 /// Reads a drawing for the review: its blocks with the symbols suggested, its lines and texts.
@@ -657,17 +711,25 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         }
         let pos = to(*at);
         let q = ((rot / 90.0).round() as i64).rem_euclid(4) as u8;
-        let item = Item { sheet: sid, sym: sym.clone(), x: pos[0], y: pos[1], rot: (4 - q) % 4, flip: sx * sy < 0.0, ..Item::default() };
+        // A recognised shape drawn larger or smaller than the symbol (equipment drawn as a box): its size.
+        let scale = if block.starts_with(crate::recognise::SHAPE) && (sx - sy).abs() < 1e-9 && *sx > 0.0 && (sx - 1.0).abs() > 1e-9 { sx.clamp(0.25, 8.0) } else { 1.0 };
+        let item = Item { sheet: sid, sym: sym.clone(), x: pos[0], y: pos[1], rot: (4 - q) % 4, flip: sx * sy < 0.0, scale, ..Item::default() };
         // The tag: its attributes, else the nearest free text that looks like a tag.
         // An off-page connector has no tag: its label names the drawing it goes to, kept to pair it.
         let connector = symbols::get(&sym).is_some_and(|s| s.cat == crate::symbols::Cat::Connector);
         let mut tag = if connector { None } else { tag_from(attribs).map(|t| t.to_uppercase()) };
+        // A recognised box's tag as the drawing writes it ("730-B-00-0101A", "KM-XXX").
+        if tag.is_none() && !connector && block.starts_with(crate::recognise::SHAPE) {
+            tag = attribs.iter().find(|a| a.tag == "TAG").map(|a| a.value.trim().to_uppercase()).filter(|t| !t.is_empty() && t.len() <= 40);
+        }
         if tag.is_none() && !connector {
             // Not the revision mark beside a change ("C2" in its triangle).
-            let near = texts.iter_mut().filter(|t| !t.2 && tag_like(&t.1) && !(!tb.rev.is_empty() && t.1.eq_ignore_ascii_case(&tb.rev)) && dist(t.0, pos) < 14.0).min_by(|a, b| dist(a.0, pos).total_cmp(&dist(b.0, pos)));
+            // A text that is a tag, or begins with one ("PCV-101 (SET 3 barg)").
+            let lead = |s: &str| -> Option<String> { if tag_like(s) { return Some(s.trim().to_string()); } let w = s.split_whitespace().next()?.trim_end_matches([',', ';', ':']); tag_like(w).then(|| w.to_string()) };
+            let near = texts.iter_mut().filter(|t| !t.2 && lead(&t.1).is_some() && !(!tb.rev.is_empty() && t.1.eq_ignore_ascii_case(&tb.rev)) && dist(t.0, pos) < 14.0).min_by(|a, b| dist(a.0, pos).total_cmp(&dist(b.0, pos)));
             if let Some(t) = near {
                 t.2 = true;
-                tag = Some(t.1.replace(' ', "-").to_uppercase());
+                tag = lead(&t.1).map(|x| x.replace(' ', "-").to_uppercase());
             }
         }
         // A tag the project has, on a symbol of the same kind: the same thing drawn again (an
@@ -676,9 +738,14 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         if same.is_none() && tag.as_ref().is_some_and(|t| taken.contains(t)) {
             clashed.push(tag.clone().unwrap_or_default());
         }
-        let tag = tag.filter(|t| !taken.contains(t));
-        if let Some(t) = &tag {
+        // A tag still to be numbered ("PCV-XXXX") may be on many symbols: kept on each (the
+        // checks list the repeats as open points).
+        let placeholder = |t: &str| t.contains("XX");
+        let tag = tag.filter(|t| placeholder(t) || !taken.contains(t));
+        if let Some(t) = tag.as_ref().filter(|t| !placeholder(t)) {
             taken.insert(t.clone());
+        }
+        if tag.is_some() {
             rep.tagged += 1;
         }
         let mut o = vec![];
@@ -689,6 +756,14 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: same }, &mut o).is_ok() {
             rep.symbols += 1;
             became.push((block.clone(), *at));
+            // What the drawing calls it (a box's words): its service, when it has none yet.
+            if let Some(desc) = attribs.iter().find(|a| a.tag == "DESC").map(|a| a.value.trim().to_string()).filter(|d| !d.is_empty()) {
+                if let Some(obj) = o.first().and_then(|id| p.item(*id)).map(|it| it.obj) {
+                    if let Some(ob) = p.objects.iter_mut().find(|x| x.id == obj) {
+                        ob.data.entry("service".into()).or_insert(Val::Text(crate::clip(&desc, 200)));
+                    }
+                }
+            }
             if connector {
                 if let (Some(id), Some(r)) = (o.first(), attribs.iter().find(|a| a.tag == "REF")) {
                     rep.offpage.push((*id, r.value.clone()));
@@ -702,16 +777,36 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     rep.left_out.sort_by_key(|x| std::cmp::Reverse(x.1));
 
     // Lines: open polylines on line layers, in sheet millimetres.
+    // What each line is, by the drawing's legend (a sample line in each colour and line type,
+    // named beside it), else by its layer's name (0.11.22).
+    let legend = if is_pdf { vec![] } else { legend_of(&d) };
+    let service_of = |i: usize| -> Option<String> {
+        let st = d.style(i);
+        let dashed = !st.dash.is_empty();
+        legend.iter().find(|x| x.0 == st.stroke && x.1 == dashed).map(|x| x.2.clone()).or_else(|| layer_service(d.layers.get(i).map_or("", |s| s.as_str())))
+    };
     let mut chains: Vec<(Vec<[f64; 2]>, Kind)> = vec![];
+    // Each drawn piece of line, for its service after the lines are made: (sheet points, service).
+    let mut served: Vec<(Vec<[f64; 2]>, String)> = vec![];
     for (i, e) in d.ents.iter().enumerate() {
         let Ent::Poly { pts, closed: false, .. } = e else { continue };
         let layer = d.layers.get(i).map_or("", |s| s.as_str());
         if skip_layer(layer) || pts.len() < 2 {
             continue;
         }
+        let service = service_of(i);
+        let up = service.as_deref().unwrap_or("").to_uppercase();
+        // The legend's boundaries and zones are not lines of the plant.
+        if ["BOUNDARY", "ZONE", "LIMIT", "MATCH LINE"].iter().any(|w| up.contains(w)) {
+            continue;
+        }
+        let kind = if ["SIGNAL", "ELECTRIC", "SOFTWARE", "DATA LINK"].iter().any(|w| up.contains(w)) { if up.contains("PNEUMATIC") { Kind::Pneumatic } else { Kind::Electric } } else { kind_of(layer) };
         let pts: Vec<[f64; 2]> = simplify(&pts.iter().map(|q| to(*q)).collect::<Vec<_>>());
         if pts.len() >= 2 {
-            chains.push((pts, kind_of(layer)));
+            if let Some(sv) = service.filter(|_| kind.process()) {
+                served.push((pts.clone(), sv));
+            }
+            chains.push((pts, kind));
         }
     }
     rep.joined_ends = join_gaps(&mut chains, 4.0);
@@ -855,6 +950,15 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         };
         let mut o = vec![];
         if exec_op(p, Op::AddLine { line: Line { sheet: sid, kind: *kind, a, b: b2, pts: bends, obj, ..Line::default() } }, &mut o).is_ok() {
+            // Its service: the drawn piece it lies along.
+            let mid = [(pts[0][0] + pts[1][0]) / 2.0, (pts[0][1] + pts[1][1]) / 2.0];
+            if let Some(sv) = served.iter().find(|(q, _)| q.windows(2).any(|w| to_seg(mid, w[0], w[1]).0 < 0.5)).map(|x| x.1.clone()) {
+                if let Some(lo) = o.first().and_then(|id| p.line(*id)).map(|l| l.obj).filter(|x| *x != 0) {
+                    if let Some(ob) = p.obj_mut(lo) {
+                        ob.data.entry("service".into()).or_insert(Val::Text(crate::clip(&sv, 120)));
+                    }
+                }
+            }
             ids.push(o.first().copied().unwrap_or(0));
             created.extend(o);
         } else {
@@ -1340,6 +1444,71 @@ pub fn suggested(s: &Scan) -> BTreeMap<String, String> {
 pub(crate) mod tests {
     use super::*;
     use crate::doc::Doc;
+
+    /// A block P&ID drawn without blocks (0.11.22): loose outlines read as valves, a check valve, a
+    /// relief valve, tie-ins and equipment, the lines' services from the drawing's own legend.
+    #[test]
+    fn a_drawing_without_blocks_comes_in_live() {
+        let mut e = String::new();
+        let mut poly = |layer: &str, col: i32, pts: &[[f64; 2]], closed: bool| {
+            e += &format!("0\nLWPOLYLINE\n8\n{layer}\n62\n{col}\n90\n{}\n70\n{}\n", pts.len(), closed as i32);
+            for q in pts {
+                e += &format!("10\n{}\n20\n{}\n", q[0], q[1]);
+            }
+        };
+        let mut text = String::new();
+        let mut t = |s: &str, x: f64, y: f64, h: f64| text += &format!("0\nTEXT\n8\nTEXT\n62\n7\n10\n{x}\n20\n{y}\n40\n{h}\n1\n{s}\n72\n1\n11\n{x}\n21\n{y}\n");
+        // A process line (red) through a control valve: a crossed bow tie, a stem and a dome.
+        poly("PROC", 1, &[[20.0, 100.0], [77.4, 100.0]], false);
+        poly("PROC", 1, &[[82.6, 100.0], [160.0, 100.0]], false);
+        poly("EQ", 7, &[[77.4, 98.2], [77.4, 101.8], [82.6, 98.2], [82.6, 101.8]], true);
+        poly("EQ", 7, &[[80.0, 100.0], [80.0, 104.5]], false);
+        poly("EQ", 7, &[[77.8, 104.5], [78.4, 105.9], [80.0, 106.4], [81.6, 105.9], [82.2, 104.5]], true);
+        t("TCV-1201", 80.0, 95.0, 1.8);
+        // A check valve: a small box with a filled triangle pointing right.
+        poly("EQ", 7, &[[118.0, 98.3], [118.0, 101.7], [122.0, 101.7], [122.0, 98.3]], true);
+        let solid = "0\nSOLID\n8\nEQ\n10\n118.0\n20\n98.3\n11\n118.0\n21\n101.7\n12\n122.0\n22\n100.0\n13\n122.0\n23\n100.0\n";
+        // A relief valve: two triangles at a right angle, a spring up.
+        poly("EQ", 7, &[[138.2, 96.5], [141.8, 96.5], [140.0, 100.0]], true);
+        poly("EQ", 7, &[[143.5, 98.2], [143.5, 101.8], [140.0, 100.0]], true);
+        poly("EQ", 7, &[[140.0, 100.0], [140.0, 101.5], [138.8, 102.2], [141.2, 103.0], [138.8, 103.8], [141.2, 104.6], [140.0, 105.2]], false);
+        t("PSV-1202", 140.0, 108.0, 1.8);
+        // Where the line leaves: an arrow box with its words, and a tie-in box with its number.
+        poly("TIE", 1, &[[160.0, 96.0], [196.0, 96.0], [200.0, 100.0], [196.0, 104.0], [160.0, 104.0]], true);
+        t("TO FLARE HEADER", 178.0, 99.0, 1.4);
+        poly("TIE", 1, &[[2.0, 96.0], [20.0, 96.0], [20.0, 104.0], [2.0, 104.0]], true);
+        t("TP-0101", 11.0, 99.5, 1.4);
+        // Equipment drawn as a labelled box, a still-to-be-numbered tag in it.
+        poly("EQ", 7, &[[30.0, 10.0], [140.0, 10.0], [140.0, 80.0], [30.0, 80.0]], true);
+        t("LUBE OIL COOLER", 85.0, 58.0, 2.2);
+        t("EX-XXXX-XX", 85.0, 53.0, 2.0);
+        // The legend: red is process gas.
+        t("LEGEND", 220.0, 150.0, 2.5);
+        poly("LEG", 1, &[[220.0, 140.0], [235.0, 140.0]], false);
+        let mut leg = String::new();
+        leg += "0\nTEXT\n8\nTEXT\n62\n7\n10\n240\n20\n139.5\n40\n1.5\n1\nPROCESS GAS (TEST)\n";
+        let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{e}{solid}{text}{leg}0\nENDSEC\n0\nEOF\n");
+        let mut p = Project::new();
+        let r = convert_as(&mut p, &dxf, "block.dxf", &suggested(&scan(&dxf).unwrap()), None, Look::Drawing, &mut vec![]).unwrap();
+        let syms: Vec<(String, String)> = p.items.iter().filter(|i| i.sheet == r.sheet).map(|i| (i.sym.clone(), p.tag_of(i).to_string())).collect();
+        let has = |k: &str, tag: &str| syms.iter().any(|(s, t)| s == k && (tag.is_empty() || t == tag));
+        assert!(has("cv_pneu", "TCV-1201"), "a crossed bow tie with a dome is a control valve: {syms:?}");
+        assert!(has("check", "") && has("psv", "PSV-1202") && has("offpage", "") && has("tiein", "TP-0101"), "{syms:?}");
+        assert!(has("hx_fixed", "EX-XXXX-XX"), "a labelled box is the equipment its words name, its tag kept to be numbered: {syms:?}");
+        let cooler = p.items.iter().find(|i| i.sym == "hx_fixed").unwrap();
+        assert!(cooler.scale > 1.5, "sized to its box: {}", cooler.scale);
+        assert_eq!(p.obj(cooler.obj).unwrap().data.get("service"), Some(&Val::Text("LUBE OIL COOLER".into())));
+        // The lines: their service from the legend.
+        let services: Vec<String> = p.lines.iter().filter_map(|l| p.obj(l.obj)).filter_map(|o| match o.data.get("service") { Some(Val::Text(t)) => Some(t.clone()), _ => None }).collect();
+        assert!(!services.is_empty() && services.iter().all(|s| s == "PROCESS GAS (TEST)"), "{services:?}");
+        // Layers name services when there is no legend.
+        assert_eq!(layer_service("LUBE-OIL").as_deref(), Some("Lube oil"));
+        assert_eq!(layer_service("N2-IA").as_deref(), Some("Nitrogen / instrument air"));
+        assert_eq!(layer_service("PROCESS"), None);
+        assert_eq!(crate::recognise::equipment_by_words("OIL AIR COOLER E-1"), Some("air_cooler"));
+        assert_eq!(crate::recognise::equipment_by_words("DRY GAS SEALS"), None);
+        assert!(tag_like("PCV-XXXX") && tag_like("TX-XXXX-XX") && !tag_like("XXXX") && !tag_like("NOTE-XX X"));
+    }
 
     #[test]
     fn a_dxf_comes_in_as_it_looks() {

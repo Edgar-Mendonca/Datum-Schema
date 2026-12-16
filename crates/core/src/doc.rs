@@ -440,7 +440,8 @@ fn finite(v: &[f64]) -> Result<(), String> {
 fn auto_tag(p: &Project, it: &Item, typed: &str) -> String {
     let Some(s) = symbols::get(&it.sym) else { return typed.to_string() };
     let t = typed.trim();
-    if !t.is_empty() && t.chars().any(|c| c.is_ascii_digit()) {
+    // A tag with its number, or one still to be numbered ("PCV-XXXX"), as typed.
+    if !t.is_empty() && (t.chars().any(|c| c.is_ascii_digit()) || t.contains("XX")) {
         return t.to_string();
     }
     if (s.cat.instrument() || s.cat == Cat::Control) && !t.is_empty() {

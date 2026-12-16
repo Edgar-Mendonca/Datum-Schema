@@ -116,6 +116,9 @@ pub fn read(text_in: &str) -> Result<Dxf, String> {
         if let Some(x) = ent_of(e) {
             d.ents.push(x);
             d.layers.push(e.layer.clone());
+            // How it is drawn (its colour and dashes, resolved): for its service by the legend.
+            let st = crate::cad::explode_ent(&cad, e, 0).first().map(|pc| crate::drawing::Style { stroke: pc.rgb, dash: pc.dash.iter().map(|v| *v as f32).collect(), ..Default::default() }).unwrap_or_default();
+            d.styles.push(st);
         }
     }
     for (up, b) in &cad.blocks {
