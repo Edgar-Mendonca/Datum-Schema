@@ -2,9 +2,13 @@
 //! 2.0 file read into a new project. The plant: equipment with its nozzles (and a chamber holding
 //! its design pressure and temperature), piping network systems with one segment and one pipe per
 //! drawn piece, the piping components in them, instrumentation functions with their signal and
-//! measuring lines and the actuating systems of the valves they work. The drawing: a shape for
-//! every symbol used, made from the symbol's own drawing, placed, turned and mirrored as on the
-//! sheet, and each pipe's route. Lengths are millimetres with y down, as on the sheet.
+//! measuring lines and the actuating systems of the valves they work. Objects' data goes into the
+//! model's own attributes where it has them (`ATTRS`); the rest, which DEXPI 2.0.1 has no
+//! attribute for, travels as notes (Core/Note, referred to by the object), so nothing is lost on
+//! the way back. Every line that is not a pipe is a signal conveying function, wherever its ends
+//! are: on an instrument, a valve's actuator, equipment, a pipe, another line or nothing. The
+//! drawing: a shape for every symbol used, made from the symbol's own drawing, placed, turned and
+//! mirrored as on the sheet, and each line's route. Lengths are millimetres with y down, as on the sheet.
 //!
 //! Class names are those of the DEXPI 2.0.1 model; a class it does not have goes out as the
 //! nearest one it has, and comes back as ours (our symbol travels in the shape's registration
@@ -157,8 +161,16 @@ fn idn(s: &str) -> String {
 struct W {
     s: String,
     d: usize,
+    /// The notes written at the end of the plant model, in order (NT0, NT1…): (key, value).
+    notes: Vec<(String, Val)>,
 }
 impl W {
+    /// Notes for these values, referred to from the object being written.
+    fn note_refs(&mut self, more: Vec<(String, Val)>) {
+        let ids: Vec<String> = (0..more.len()).map(|k| format!("NT{}", self.notes.len() + k)).collect();
+        self.notes.extend(more);
+        self.refs("ReferencedNotes", &ids);
+    }
     fn line(&mut self, t: &str) {
         for _ in 0..self.d {
             self.s.push_str("  ");
@@ -232,32 +244,147 @@ fn dbl(v: f64) -> String {
     if s.contains('.') || s.contains('e') { s } else { format!("{s}.0") }
 }
 
-/// The quantities we carry: (our key, DEXPI property, unit, SI value → that unit, the DEXPI
-/// classes that have the property).
-type Carried = (&'static str, &'static str, &'static str, fn(f64) -> f64, &'static [&'static str]);
+/// How a value goes into DEXPI: plain text, a multi-language text, or a physical quantity in a
+/// DEXPI unit (SI = value × k + off).
+#[derive(Clone, Copy, PartialEq)]
+enum A {
+    Text,
+    Lang,
+    Q(&'static str, f64, f64),
+}
+/// Which DEXPI object holds a value.
+#[derive(Clone, Copy, PartialEq)]
+enum H {
+    Equipment,
+    Chamber,
+    Component,
+    Function,
+    System,
+    Segment,
+}
+const BAR_G: A = A::Q("PressureGaugeUnit.Bar", 1e5, 0.0);
+const DEG_C: A = A::Q("TemperatureUnit.DegreeCelsius", 1.0, 273.15);
+const METRE: A = A::Q("LengthUnit.Metre", 1.0, 0.0);
+const KW: A = A::Q("PowerUnit.Kilowatt", 1000.0, 0.0);
 const PUMPS: &[&str] = &["CentrifugalPump", "ReciprocatingPump", "RotaryPump", "Pump", "EjectorPump"];
-const CARRIED: &[Carried] = &[
-    ("volume", "NominalCapacityVolume", "VolumeUnit.MetreCubed", |v| v, &["Vessel", "Tank", "PressureVessel"]),
-    ("flow", "DesignVolumeFlowRate", "VolumeFlowRateUnit.MetreCubedPerHour", |v| v * 3600.0, PUMPS),
-    ("head", "DesignPressureHead", "LengthUnit.Metre", |v| v, PUMPS),
-    ("power", "DesignShaftPower", "PowerUnit.Kilowatt", |v| v / 1000.0, &["CentrifugalPump", "CentrifugalCompressor"]),
-    ("power", "NominalPower", "PowerUnit.Kilowatt", |v| v / 1000.0, &["Motor"]),
-    ("duty", "DesignHeatFlowRate", "PowerUnit.Kilowatt", |v| v / 1000.0, &["TubularHeatExchanger", "PlateHeatExchanger", "SpiralHeatExchanger", "HeatExchanger"]),
-    ("area", "DesignHeatTransferArea", "AreaUnit.MetreSquared", |v| v, &["TubularHeatExchanger", "PlateHeatExchanger", "SpiralHeatExchanger", "HeatExchanger"]),
+const EXCHANGERS: &[&str] = &["TubularHeatExchanger", "PlateHeatExchanger", "SpiralHeatExchanger", "HeatExchanger"];
+/// Our keys carried in the DEXPI 2.0.1 model's own attributes: (key, holder, DEXPI property, how,
+/// the DEXPI classes that have it (empty: every class of the holder)). Everything else an object
+/// holds travels as a note (`notes`).
+const ATTRS: &[(&str, H, &str, A, &[&str])] = &[
+    ("service", H::Equipment, "EquipmentDescription", A::Lang, &[]),
+    ("tema", H::Equipment, "TemaStandardType", A::Text, &["TubularHeatExchanger"]),
+    ("volume", H::Equipment, "NominalCapacityVolume", A::Q("VolumeUnit.MetreCubed", 1.0, 0.0), &["Vessel", "Tank", "PressureVessel"]),
+    ("flow", H::Equipment, "DesignVolumeFlowRate", A::Q("VolumeFlowRateUnit.MetreCubedPerHour", 1.0 / 3600.0, 0.0), PUMPS),
+    ("head", H::Equipment, "DesignPressureHead", METRE, PUMPS),
+    ("power", H::Equipment, "DesignShaftPower", KW, &["CentrifugalPump", "CentrifugalCompressor"]),
+    ("power", H::Equipment, "NominalPower", KW, &["Motor"]),
+    ("duty", H::Equipment, "DesignHeatFlowRate", KW, EXCHANGERS),
+    ("area", H::Equipment, "DesignHeatTransferArea", A::Q("AreaUnit.MetreSquared", 1.0, 0.0), EXCHANGERS),
+    ("design_p", H::Chamber, "UpperLimitDesignPressure", BAR_G, &[]),
+    ("design_t", H::Chamber, "UpperLimitDesignTemperature", DEG_C, &[]),
+    ("material", H::Chamber, "MaterialOfConstructionCode", A::Text, &[]),
+    ("diameter", H::Chamber, "InsideDiameter", METRE, &[]),
+    ("length_tt", H::Chamber, "Length", METRE, &[]),
+    ("pipe_class", H::Component, "PipingClassCode", A::Text, &["~piped"]),
+    ("pipe_class", H::Component, "FlowInPipingClassCode", A::Text, &["~safety"]),
+    ("set_p", H::Component, "SetPressureHigh", BAR_G, &["~safety"]),
+    ("fluid", H::Component, "FluidCode", A::Text, &["~piping"]),
+    ("to_text", H::Component, "PipeConnectorDescription", A::Lang, &["~offpage"]),
+    ("manufacturer", H::Function, "VendorCompanyName", A::Text, &[]),
+    ("fluid", H::System, "FluidCode", A::Text, &[]),
+    ("class", H::System, "PipingClassCode", A::Text, &[]),
+    ("size", H::System, "NominalDiameterRepresentation", A::Text, &[]),
+    ("ins_thk", H::System, "InsulationThickness", A::Q("LengthUnit.Millimetre", 1e-3, 0.0), &[]),
+    ("ins_type", H::System, "InsulationType", A::Text, &[]),
+    ("tracing", H::System, "HeatTracingTypeRepresentation", A::Text, &[]),
+    ("oper_t", H::Segment, "OperatingTemperature", DEG_C, &[]),
 ];
+
+/// Does a DEXPI class (without its package) have an attribute listed for it in `ATTRS`?
+fn has(class: &str, on: &[&str]) -> bool {
+    let offpage = class.contains("OffPageConnector");
+    let safety = ["Safety", "Breather", "RuptureDisc", "FlameArrestor"].iter().any(|x| class.contains(x));
+    let meter = class.contains("FlowMeter") || class.contains("MeasuringElement") || class == "FlowNozzle" || class == "VenturiTube";
+    on.is_empty()
+        || on.iter().any(|c| match *c {
+            "~piping" => !offpage,
+            "~safety" => safety,
+            "~piped" => !offpage && !safety && !meter,
+            "~offpage" => offpage,
+            c => c == class,
+        })
+}
+
+/// A note's classification: our attribute as text, or as a number in SI units.
+const NOTE_TEXT: &str = "Datum Schema attribute";
+const NOTE_NUM: &str = "Datum Schema attribute (SI)";
+/// A system's LineNumber made from its parts (not typed), so it does not come back as typed.
+const NOTE_COMPOSED: &str = "Datum Schema composed line number";
+/// A signal or measuring line's kind where its class and conveying type do not say it.
+const NOTE_KIND: &str = "Datum Schema line kind";
+
+/// Writes the values of `data` that `holder` carries in the model's attributes for `class`;
+/// returns the keys written.
+fn model_attrs(w: &mut W, holder: H, class: &str, data: &crate::model::Data) -> Vec<&'static str> {
+    let mut done = vec![];
+    for (key, h, prop, how, on) in ATTRS {
+        if *h != holder || !has(class, on) || done.contains(key) {
+            continue;
+        }
+        let Some(v) = data.get(*key) else { continue };
+        match how {
+            A::Q(unit, k, off) => match v {
+                Val::Num(x) if x.is_finite() => w.quantity(prop, (x - off) / k, unit),
+                _ => continue,
+            },
+            A::Lang if !v.text().trim().is_empty() => w.text(prop, &v.text()),
+            A::Text if !v.text().trim().is_empty() => w.string(prop, &v.text()),
+            _ => continue,
+        }
+        done.push(*key);
+    }
+    done
+}
+
+/// The data an object keeps that is not hidden and not in `done`.
+fn rest(data: &crate::model::Data, done: &[&str]) -> Vec<(String, Val)> {
+    data.iter().filter(|(k, _)| !crate::propagate::hidden(k) && !done.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// What one end of a signal or measuring line is in DEXPI 2.0: an instrumentation function, the
+/// actuating function of a valve, a process signal generating function (a source, at a sensing
+/// location if it has one) or an actuating electrical function (a target, at a nozzle if it has
+/// one). The reader places an end without a location where the line's drawn route ends.
+#[derive(Clone, PartialEq)]
+enum Sig {
+    Pif(u32),
+    Act(u32),
+    Sense(Option<String>),
+    Elec(Option<String>),
+}
+impl Sig {
+    fn source(&self) -> bool {
+        !matches!(self, Sig::Elec(_))
+    }
+    fn target(&self) -> bool {
+        !matches!(self, Sig::Sense(_))
+    }
+}
 
 /// Writes a sheet as a DEXPI 2.0.1 file (DEXPI XML).
 pub fn write(p: &Project, sheet: &Sheet) -> String {
     let (w_mm, h_mm) = sheet.dims();
-    let mut w = W { s: String::with_capacity(1 << 16), d: 0 };
+    let mut w = W { s: String::with_capacity(1 << 16), d: 0, notes: vec![] };
     let items: Vec<&Item> = p.items.iter().filter(|i| i.sheet == sheet.id && !i.virt).collect();
     let by_id: HashMap<u32, &Item> = items.iter().map(|i| (i.id, *i)).collect();
     let roles: HashMap<u32, Role> = items.iter().map(|i| (i.id, role(p, i))).collect();
     let classes: HashMap<u32, String> = items.iter().map(|i| (i.id, class2(p, i, roles[&i.id]))).collect();
+    let short = |id: u32| classes[&id].rsplit('.').next().unwrap_or("").to_string();
     let routes = crate::view::routes(p, sheet.id, None);
     // Process ports of a symbol, in order: nozzle k and node k are the k-th.
     let process = |it: &Item| -> Vec<usize> { symbols::get(&it.sym).map(|s| s.ports.iter().enumerate().filter(|(_, q)| !q.signal).map(|(k, _)| k).collect()).unwrap_or_default() };
-    let node_of = |it: &Item, port: u8| -> usize { process(it).iter().position(|k| *k == port as usize).unwrap_or(0) };
+    let node_of = |it: &Item, port: u8| -> Option<usize> { process(it).iter().position(|k| *k == port as usize) };
     let data_of = |o: u32| p.data_of(o);
     w.line(&format!("<Model name=\"DatumSchema\" uri=\"urn:datum-schema:{}\">", idn(&sheet.number)));
     w.d += 1;
@@ -277,38 +404,18 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         w.comps("TaggedPlantItems");
         for it in &eq {
             let Some(o) = p.obj(it.obj) else { continue };
-            let class = &classes[&it.id];
-            let short = class.rsplit('.').next().unwrap_or("");
-            w.open(Some(&format!("E{}", it.id)), class);
+            let class = short(it.id);
+            w.open(Some(&format!("E{}", it.id)), &classes[&it.id]);
             let d = data_of(it.obj);
-            let (dp, dt) = (d.get("design_p").and_then(Val::num), d.get("design_t").and_then(Val::num));
-            if dp.is_some() || dt.is_some() {
+            let mut done = vec![];
+            if ATTRS.iter().any(|a| a.1 == H::Chamber && d.contains_key(a.0)) {
                 w.comps("Chambers");
                 w.open(Some(&format!("E{}_CH", it.id)), "Plant/ProcessEquipment.Chamber");
-                if let Some(v) = dp {
-                    w.quantity("UpperLimitDesignPressure", v / 1e5, "PressureGaugeUnit.Bar");
-                }
-                if let Some(v) = dt {
-                    w.quantity("UpperLimitDesignTemperature", v - 273.15, "TemperatureUnit.DegreeCelsius");
-                }
+                done = model_attrs(&mut w, H::Chamber, &class, d);
                 w.close();
                 w.end_comps();
             }
-            for (key, prop, unit, f, on) in CARRIED {
-                if on.contains(&short) {
-                    if let Some(v) = d.get(*key).and_then(Val::num) {
-                        w.quantity(prop, f(v), unit);
-                    }
-                }
-            }
-            if let Some(s) = d.get("service").map(|v| v.text()).filter(|s| !s.trim().is_empty()) {
-                w.text("EquipmentDescription", &s);
-            }
-            if short == "TubularHeatExchanger" {
-                if let Some(t) = d.get("tema").map(|v| v.text()).filter(|s| !s.trim().is_empty()) {
-                    w.string("TemaStandardType", &t);
-                }
-            }
+            done.extend(model_attrs(&mut w, H::Equipment, &class, d));
             let ports = process(it);
             if !ports.is_empty() {
                 w.comps("Nozzles");
@@ -328,6 +435,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             if !o.tag.is_empty() {
                 w.string("TagName", &o.tag);
             }
+            w.note_refs(rest(d, &done));
             w.close();
         }
         w.end_comps();
@@ -345,13 +453,34 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     }
     let write_comp = |w: &mut W, it: &Item| {
         w.open(Some(&format!("C{}", it.id)), &classes[&it.id]);
+        let d = data_of(it.obj);
+        let size = d.get("size").map(Val::text).filter(|s| !s.trim().is_empty());
         let n = process(it).len().max(1);
         w.comps("Nodes");
         for k in 0..n {
             w.open(Some(&format!("CN{}_{k}", it.id)), "Plant/Piping.PipingNode");
+            if let Some(s) = &size {
+                w.string("NominalDiameterRepresentation", s);
+            }
             w.close();
         }
         w.end_comps();
+        let class = short(it.id);
+        let mut done = model_attrs(w, H::Component, &class, d);
+        if size.is_some() {
+            done.push("size");
+        }
+        // An off-page connector's partner: its drawing and number.
+        if let Some(other) = Some(it.link).filter(|l| *l != 0 && roles[&it.id] == Role::OffPage).and_then(|l| p.item(l)) {
+            w.comps("ConnectorReference");
+            w.open(None, "Plant/Piping.PipeOffPageConnectorReferenceByNumber");
+            w.string("ReferencedConnectorNumber", p.tag_of(other));
+            if let Some(s) = p.sheets.iter().find(|s| s.id == other.sheet) {
+                w.string("ReferencedDrawingNumber", &s.number);
+            }
+            w.close();
+            w.end_comps();
+        }
         let tag = p.obj(it.obj).map(|o| o.tag.clone()).unwrap_or_default();
         if !tag.is_empty() {
             // Safety devices are numbered by position; connectors by their own number.
@@ -359,6 +488,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             let prop = if roles[&it.id] == Role::OffPage { "PipeConnectorNumber" } else if ["Safety", "Breather", "RuptureDisc", "FlameArrestor"].iter().any(|x| c.contains(x)) { "PositionNumber" } else { "PipingComponentNumber" };
             w.string(prop, &tag);
         }
+        w.note_refs(rest(d, &done));
         w.close();
     };
     // The source or target an end of a pipe names: (item, node).
@@ -366,9 +496,10 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         match e {
             End::Port { item, port } => {
                 let it = by_id.get(item)?;
+                let k = node_of(it, *port).unwrap_or(0);
                 match roles.get(item)? {
-                    Role::Equipment => { let k = node_of(it, *port); Some((format!("N{}_{k}", it.id), format!("ND{}_{k}", it.id))) }
-                    Role::Component | Role::OffPage => Some((format!("C{}", it.id), format!("CN{}_{}", it.id, node_of(it, *port)))),
+                    Role::Equipment => Some((format!("N{}_{k}", it.id), format!("ND{}_{k}", it.id))),
+                    Role::Component | Role::OffPage => Some((format!("C{}", it.id), format!("CN{}_{k}", it.id))),
                     _ => None,
                 }
             }
@@ -377,26 +508,27 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         }
     };
     let mut tees: Vec<(String, [f64; 2])> = vec![];
-    let mut loose_segments = 0usize;
     if !lines.is_empty() || items.iter().any(|i| comp_role(i.id)) {
         w.comps("PipingNetworkSystems");
         for so in &systems {
             let number = obj_number(p, *so);
             w.open(Some(&format!("PNS{so}")), "Plant/Piping.PipingNetworkSystem");
             let d = data_of(*so);
-            if let Some(f) = d.get("fluid").map(|v| v.text()).filter(|s| !s.trim().is_empty()) {
-                w.string("FluidCode", &f);
-            }
+            let mut done = model_attrs(&mut w, H::System, "", d);
             if !number.is_empty() {
                 w.string("LineNumber", &number);
             }
-            if let Some(c) = d.get("class").map(|v| v.text()).filter(|s| !s.trim().is_empty()) {
-                w.string("PipingClassCode", &c);
+            done.push("number");
+            let mut more = rest(d, &done);
+            if let Some(n) = d.get("number") {
+                more.push(("number".into(), n.clone()));
+            } else if !number.is_empty() {
+                more.push((NOTE_COMPOSED.into(), Val::Text(number.clone())));
             }
+            w.note_refs(more);
             w.comps("Segments");
             for l in lines.iter().filter(|l| l.obj == *so) {
                 w.open(Some(&format!("SEG{}", l.id)), "Plant/Piping.PipingNetworkSegment");
-                let path = routes.get(&l.id).cloned().unwrap_or_default();
                 // The items: components first reached here, and a tee at each branching end.
                 let mut its: Vec<&Item> = vec![];
                 for e in [&l.a, &l.b] {
@@ -444,8 +576,8 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
                 if l.flip {
                     w.enumv("FlowDirection", "Plant/Enumerations.PipingNetworkSegmentFlowClassification.FlowAgainstTheDirectionOfTheSegment");
                 }
+                model_attrs(&mut w, H::Segment, "", d);
                 w.string("SegmentNumber", &format!("{}{}", kind_mark(l.kind), l.id));
-                let _ = path;
                 w.close();
             }
             w.end_comps();
@@ -454,7 +586,6 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         // Components no pipe reaches: a system of their own, so they are not lost.
         let loose: Vec<&&Item> = items.iter().filter(|i| comp_role(i.id) && !placed.contains(&i.id)).collect();
         if !loose.is_empty() {
-            loose_segments = 1;
             w.open(Some("PNS_LOOSE"), "Plant/Piping.PipingNetworkSystem");
             w.comps("Segments");
             w.open(Some("SEG_LOOSE"), "Plant/Piping.PipingNetworkSegment");
@@ -469,85 +600,99 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         }
         w.end_comps();
     }
-    let _ = loose_segments;
-    // Instrumentation functions with their signal and measuring lines and the actuating systems of
-    // the valves they work.
-    let inst: Vec<&&Item> = items.iter().filter(|i| roles[&i.id] == Role::Instrument).collect();
-    let mut actuated: Vec<u32> = vec![];
-    // The signal and measuring lines written, for their routes in the drawing.
-    let mut signals: Vec<u32> = vec![];
-    if !inst.is_empty() {
-        w.comps("ProcessInstrumentationFunctions");
-        for it in &inst {
-            let tag = p.obj(it.obj).map(|o| o.tag.clone()).unwrap_or_default();
-            let (letters, n) = crate::dexpi::instrument_parts(&tag);
-            w.open(Some(&format!("PIF{}", it.id)), "Plant/Instrumentation.ProcessInstrumentationFunction");
-            // What its lines do, from its side: they leave it (the other end is not an instrument
-            // that holds them already).
-            let mine: Vec<&Line> = p.lines.iter().filter(|l| l.sheet == sheet.id && (!l.kind.process() || instrument_connection(p, l)) && [&l.a, &l.b].iter().any(|e| matches!(e, End::Port { item, .. } if *item == it.id))).collect();
-            let mut psgf: Vec<(String, String)> = vec![];
-            let mut acts: Vec<(String, String)> = vec![];
-            // Signals to equipment (a motor stopped by an interlock): an actuating electrical
-            // function, the equipment found by the line's drawn route.
-            let mut aefs: Vec<String> = vec![];
-            let mut scf: Vec<(String, &str, String, String)> = vec![];
-            for l in mine {
-                let other = if matches!(l.a, End::Port { item, .. } if item == it.id) { &l.b } else { &l.a };
-                let class = if l.kind.process() { "MeasuringLineFunction" } else { "SignalLineFunction" };
-                let me = format!("PIF{}", it.id);
-                match other {
-                    End::Port { item, port } => {
-                        let Some(o) = by_id.get(item) else { continue };
-                        match roles.get(item) {
-                            Some(Role::Instrument) => {
-                                // Between two instruments: held by the one with the lower id.
-                                if it.id < o.id {
-                                    scf.push((format!("SCF{}", l.id), class, me.clone(), format!("PIF{}", o.id)));
-                                }
-                            }
-                            Some(Role::Component) if symbols::get(&o.sym).and_then(|s| s.ports.get(*port as usize)).is_some_and(|q| q.signal) && operated(&classes[&o.id]) => {
-                                let af = format!("AF{}_{}", it.id, o.id);
-                                acts.push((af.clone(), format!("AS{}", o.id)));
-                                scf.push((format!("SCF{}", l.id), "SignalLineFunction", me.clone(), af));
-                                actuated.push(o.id);
-                            }
-                            Some(Role::Equipment) if !l.kind.process() => {
-                                let f = format!("AEF{}", l.id);
-                                aefs.push(f.clone());
-                                scf.push((format!("SCF{}", l.id), "SignalLineFunction", me.clone(), f));
-                            }
-                            Some(Role::Equipment) | Some(Role::Component) | Some(Role::OffPage) => {
-                                let loc = match roles[item] { Role::Equipment => format!("N{}_{}", o.id, node_of(o, *port)), _ => format!("C{}", o.id) };
-                                let g = format!("PSGF{}", l.id);
-                                psgf.push((g.clone(), loc));
-                                scf.push((format!("SCF{}", l.id), "MeasuringLineFunction", g, me.clone()));
-                            }
-                            _ => {}
-                        }
-                    }
-                    End::Line { line, .. } => {
-                        if let Some(t) = p.line(*line).filter(|t| t.kind.process() && !instrument_connection(p, t) && t.sheet == sheet.id) {
-                            let g = format!("PSGF{}", l.id);
-                            psgf.push((g.clone(), format!("SEG{}", t.id)));
-                            scf.push((format!("SCF{}", l.id), "MeasuringLineFunction", g, me.clone()));
-                        }
-                    }
-                    End::Free { .. } => {}
+    // Every other line (signal lines, and process lines to instruments) is a signal conveying
+    // function held by an instrumentation function: one at either end, else one at an end of a
+    // line it joins, else the sheet's first. Each end is what `Sig` says.
+    let inst: Vec<u32> = items.iter().filter(|i| roles[&i.id] == Role::Instrument).map(|i| i.id).collect();
+    let others: Vec<&Line> = p.lines.iter().filter(|l| l.sheet == sheet.id && !(l.kind.process() && !instrument_connection(p, l))).collect();
+    let inst_at = |l: &Line| [&l.a, &l.b].iter().find_map(|e| e.item().map(|x| x.0).filter(|i| inst.contains(i)));
+    let pipe_ids: HashSet<u32> = lines.iter().map(|l| l.id).collect();
+    let sig_of = |e: &End, l: &Line| -> Sig {
+        match e {
+            End::Port { item, port } => {
+                let Some(it) = by_id.get(item) else { return Sig::Sense(None) };
+                let signal_port = symbols::get(&it.sym).and_then(|s| s.ports.get(*port as usize)).is_some_and(|q| q.signal);
+                match roles[item] {
+                    Role::Instrument => Sig::Pif(*item),
+                    Role::Component if operated(&classes[item]) && (signal_port || !l.kind.process()) => Sig::Act(*item),
+                    Role::Equipment if l.kind.process() => Sig::Sense(None),
+                    Role::Equipment => Sig::Elec(node_of(it, *port).map(|k| format!("N{item}_{k}"))),
+                    Role::Component | Role::OffPage => Sig::Sense(Some(format!("C{item}"))),
+                    Role::Skip => Sig::Sense(None),
                 }
             }
-            if !acts.is_empty() {
+            End::Line { line, .. } if pipe_ids.contains(line) => Sig::Sense(Some(format!("SEG{line}"))),
+            _ => Sig::Sense(None),
+        }
+    };
+    // Per holder: actuating functions (id, valve), actuating electrical functions (id, nozzle),
+    // signal generating functions (id, location), signal conveying functions (line, source, target).
+    type Held = (Vec<(String, u32)>, Vec<(String, Option<String>)>, Vec<(String, Option<String>)>, Vec<(u32, String, String)>);
+    let mut held: HashMap<u32, Held> = HashMap::new();
+    let mut actuated: Vec<u32> = vec![];
+    let mut signals: Vec<u32> = vec![];
+    for l in &others {
+        let joined = |e: &End| match e { End::Line { line, .. } => p.line(*line).and_then(inst_at), _ => None };
+        let near = || others.iter().filter(|o| [&o.a, &o.b].iter().any(|e| matches!(e, End::Line { line, .. } if *line == l.id))).find_map(|o| inst_at(o));
+        let Some(h) = inst_at(l).or_else(|| joined(&l.a)).or_else(|| joined(&l.b)).or_else(near).or_else(|| inst.first().copied()) else { continue };
+        let (mut a, mut b) = (sig_of(&l.a, l), sig_of(&l.b, l));
+        if usize::from(b.source()) + usize::from(a.target()) > usize::from(a.source()) + usize::from(b.target()) {
+            std::mem::swap(&mut a, &mut b);
+        }
+        // Source and target the model allows; the reader finds the end by the route.
+        if !a.source() {
+            a = Sig::Sense(None);
+        }
+        if !b.target() {
+            b = Sig::Elec(None);
+        }
+        let e = held.entry(h).or_default();
+        let mut name = |s: &Sig, k: usize, e: &mut Held| -> String {
+            match s {
+                Sig::Pif(i) => format!("PIF{i}"),
+                Sig::Act(v) => {
+                    actuated.push(*v);
+                    e.0.push((format!("AF{}_{k}", l.id), *v));
+                    format!("AF{}_{k}", l.id)
+                }
+                Sig::Elec(n) => {
+                    e.1.push((format!("AEF{}_{k}", l.id), n.clone()));
+                    format!("AEF{}_{k}", l.id)
+                }
+                Sig::Sense(n) => {
+                    e.2.push((format!("PSGF{}_{k}", l.id), n.clone()));
+                    format!("PSGF{}_{k}", l.id)
+                }
+            }
+        };
+        let (s, t) = (name(&a, 0, e), name(&b, 1, e));
+        e.3.push((l.id, s, t));
+        signals.push(l.id);
+    }
+    if !inst.is_empty() {
+        w.comps("ProcessInstrumentationFunctions");
+        for id in &inst {
+            let it = by_id[id];
+            let tag = p.obj(it.obj).map(|o| o.tag.clone()).unwrap_or_default();
+            let (letters, n) = crate::dexpi::instrument_parts(&tag);
+            w.open(Some(&format!("PIF{id}")), "Plant/Instrumentation.ProcessInstrumentationFunction");
+            let (afs, aefs, psgf, scf) = held.remove(id).unwrap_or_default();
+            if !afs.is_empty() {
                 w.comps("ActuatingFunctions");
-                for (af, sys) in &acts {
+                for (af, v) in &afs {
                     w.open(Some(af), "Plant/Instrumentation.ActuatingFunction");
-                    w.refs("Systems", std::slice::from_ref(sys));
+                    w.refs("Systems", &[format!("AS{v}")]);
                     w.close();
                 }
                 w.end_comps();
             }
             if !aefs.is_empty() {
                 w.comps("ActuatingElectricalFunctions");
-                for f in &aefs {
+                for (f, at) in &aefs {
                     w.open(Some(f), "Plant/Instrumentation.ActuatingElectricalFunction");
+                    if let Some(n) = at {
+                        w.refs("ActuatingElectricalLocation", std::slice::from_ref(n));
+                    }
                     w.close();
                 }
                 w.end_comps();
@@ -568,26 +713,38 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
                 w.comps("ProcessSignalGeneratingFunctions");
                 for (g, loc) in &psgf {
                     w.open(Some(g), "Plant/Instrumentation.ProcessSignalGeneratingFunction");
-                    w.refs("SensingLocation", std::slice::from_ref(loc));
+                    if let Some(loc) = loc {
+                        w.refs("SensingLocation", std::slice::from_ref(loc));
+                    }
                     w.close();
                 }
                 w.end_comps();
             }
             if !scf.is_empty() {
                 w.comps("SignalConveyingFunctions");
-                signals.extend(scf.iter().filter_map(|x| x.0.strip_prefix("SCF").and_then(|n| n.parse::<u32>().ok())));
-                for (id, class, src, tgt) in &scf {
-                    w.open(Some(id), &format!("Plant/Instrumentation.{class}"));
-                    let kind = id.strip_prefix("SCF").and_then(|n| n.parse().ok()).and_then(|n| p.line(n)).map(|l| l.kind);
-                    if let Some(t) = match kind { Some(Kind::Electric) => Some("Electrical"), Some(Kind::Pneumatic) => Some("Pneumatic"), Some(Kind::Capillary) => Some("Capillary"), _ => None } {
+                for (lid, src, tgt) in &scf {
+                    let Some(l) = p.line(*lid) else { continue };
+                    let measuring = l.kind.process();
+                    w.open(Some(&format!("SCF{lid}")), &format!("Plant/Instrumentation.{}", if measuring { "MeasuringLineFunction" } else { "SignalLineFunction" }));
+                    let t = match l.kind { Kind::Electric => Some("Electrical"), Kind::Pneumatic => Some("Pneumatic"), Kind::Capillary => Some("Capillary"), _ => None };
+                    if let Some(t) = t {
                         w.enumv("SignalConveyingType", &format!("Plant/Enumerations.SignalConveyingTypeClassification.{t}SignalConveying"));
                     }
                     w.refs("Source", std::slice::from_ref(src));
                     w.refs("Target", std::slice::from_ref(tgt));
+                    // The kind where class and type do not tell it, and a measuring line's data.
+                    let mut more = if measuring { rest(data_of(l.obj), &[]) } else { vec![] };
+                    if (measuring && l.kind != Kind::Minor) || (!measuring && t.is_none()) {
+                        more.push((NOTE_KIND.into(), Val::Text(format!("{:?}", l.kind))));
+                    }
+                    w.note_refs(more);
                     w.close();
                 }
                 w.end_comps();
             }
+            let d = data_of(it.obj);
+            let done = model_attrs(&mut w, H::Function, "", d);
+            w.note_refs(rest(d, &done));
             w.close();
         }
         w.end_comps();
@@ -607,6 +764,26 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             w.refs("Valve", &[format!("C{v}")]);
             w.close();
             w.end_comps();
+            w.close();
+        }
+        w.end_comps();
+    }
+    // The notes: our attributes the model has no place for.
+    let notes = std::mem::take(&mut w.notes);
+    if !notes.is_empty() {
+        w.comps("Notes");
+        for (k, (key, v)) in notes.iter().enumerate() {
+            w.open(Some(&format!("NT{k}")), "Core/Note");
+            let (class, id) = match key.as_str() {
+                NOTE_COMPOSED | NOTE_KIND => (key.as_str(), None),
+                _ => (if matches!(v, Val::Num(_)) { NOTE_NUM } else { NOTE_TEXT }, Some(key)),
+            };
+            if let Some(id) = id {
+                w.string("LocalNoteIdentifier", id);
+            }
+            w.string("NoteClassification", class);
+            // Full precision: SI values can be small.
+            w.text("NoteText", &match v { Val::Num(x) => x.to_string(), Val::Text(t) => t.clone() });
             w.close();
         }
         w.end_comps();
@@ -974,6 +1151,55 @@ fn si(v: f64, unit: &str) -> Option<f64> {
     })
 }
 
+/// Values in the model's attributes `holder` carries, read into our keys (the first found for a key).
+fn read_attrs(o: &El, holder: H, out: &mut Vec<(String, Val)>) {
+    for (key, h, prop, how, _) in ATTRS {
+        if *h != holder || out.iter().any(|d| d.0 == *key) {
+            continue;
+        }
+        let v = match how {
+            A::Q(..) => o.quantity(prop).map(|(v, u)| si(v, &u).map_or(Val::Text(format!("{v} {u}")), Val::Num)),
+            _ => o.val(prop).filter(|s| !s.trim().is_empty()).map(|s| Val::Text(crate::clip(&s, 1000))),
+        };
+        if let Some(v) = v {
+            out.push((key.to_string(), v));
+        }
+    }
+}
+
+/// Our notes, by id: (classification, key, text).
+type NoteMap = HashMap<String, (String, String, String)>;
+
+/// The attributes an object's notes hold, and the text of its note of a special classification.
+fn read_notes(o: &El, notes: &NoteMap, special: &str) -> (Vec<(String, Val)>, Option<String>) {
+    let (mut out, mut sp) = (vec![], None);
+    for r in o.refs("ReferencedNotes") {
+        let Some((class, key, text)) = notes.get(&r) else { continue };
+        match class.as_str() {
+            NOTE_TEXT if !key.is_empty() => out.push((crate::clip(key, 100), Val::Text(crate::clip(text, 4000)))),
+            NOTE_NUM if !key.is_empty() => out.push((crate::clip(key, 100), text.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map_or(Val::Text(crate::clip(text, 4000)), Val::Num))),
+            c if c == special => sp = Some(text.clone()),
+            _ => {}
+        }
+    }
+    (out, sp)
+}
+
+/// Puts values into an object's data.
+fn put(p: &mut Project, obj: u32, data: Vec<(String, Val)>) {
+    if let Some(ob) = p.obj_mut(obj) {
+        ob.data.extend(data);
+    }
+}
+
+/// The distance from a point to a segment.
+fn seg_dist(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 { (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    (a[0] + t * dx - q[0]).hypot(a[1] + t * dy - q[1])
+}
+
 /// Where the drawing shows an object: its point, quarter turns, mirror, scale, and our symbol if
 /// the shape is ours.
 type Placed = ([f64; 2], u8, bool, f64, Option<String>);
@@ -989,6 +1215,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     let mut warn: Vec<String> = vec![];
     let mut p = Project::new();
     let sheet_id = p.sheets[0].id;
+    let notes: NoteMap = pm.comps("Notes").filter_map(|n| Some((n.a("id")?.to_string(), (n.val("NoteClassification").unwrap_or_default(), n.val("LocalNoteIdentifier").unwrap_or_default(), n.val("NoteText").unwrap_or_default())))).collect();
     // The drawing: where each object is, its turn and mirror, our symbol if the shape is ours,
     // and each pipe's route.
     let diagram = em.comps("Diagram").next();
@@ -1080,29 +1307,11 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         let obj = p.items.last().map(|i| i.obj).unwrap_or(0);
         let mut data: Vec<(String, Val)> = vec![];
         if let Some(ch) = o.comps("Chambers").next() {
-            if let Some((v, u)) = ch.quantity("UpperLimitDesignPressure") {
-                data.push(("design_p".into(), si(v, &u).map_or(Val::Text(format!("{v} {u}")), Val::Num)));
-            }
-            if let Some((v, u)) = ch.quantity("UpperLimitDesignTemperature") {
-                data.push(("design_t".into(), si(v, &u).map_or(Val::Text(format!("{v} {u}")), Val::Num)));
-            }
+            read_attrs(ch, H::Chamber, &mut data);
         }
-        for (key, prop, _, _, _) in CARRIED {
-            if let Some((v, u)) = o.quantity(prop) {
-                if !data.iter().any(|d| d.0 == *key) {
-                    data.push((key.to_string(), si(v, &u).map_or(Val::Text(format!("{v} {u}")), Val::Num)));
-                }
-            }
-        }
-        if let Some(s) = o.val("EquipmentDescription").filter(|s| !s.trim().is_empty()) {
-            data.push(("service".into(), Val::Text(crate::clip(&s, 1000))));
-        }
-        if let Some(s) = o.val("TemaStandardType").filter(|s| !s.trim().is_empty()) {
-            data.push(("tema".into(), Val::Text(crate::clip(&s, 20))));
-        }
-        if let Some(ob) = p.obj_mut(obj) {
-            ob.data.extend(data);
-        }
+        read_attrs(o, H::Equipment, &mut data);
+        data.extend(read_notes(o, &notes, "").0);
+        put(&mut p, obj, data);
         for (k, nz) in o.comps("Nozzles").enumerate() {
             if let Some(i) = nz.a("id") {
                 node_at.insert(i.to_string(), (id, k));
@@ -1125,6 +1334,11 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         if let Some(i) = o.a("id") {
             items.insert(i.to_string(), id);
         }
+        let mut data = vec![];
+        read_attrs(o, H::Function, &mut data);
+        data.extend(read_notes(o, &notes, "").0);
+        let obj = p.items.last().map_or(0, |i| i.obj);
+        put(&mut p, obj, data);
     }
     // Piping components (a tee is where lines branch, not a symbol).
     let mut tees: HashSet<String> = HashSet::new();
@@ -1159,6 +1373,23 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                         node_at.insert(i.to_string(), (id, k));
                     }
                 }
+                let mut data = vec![];
+                if let Some(s) = c.comps("Nodes").find_map(|n| n.val("NominalDiameterRepresentation")).filter(|s| !s.trim().is_empty()) {
+                    data.push(("size".to_string(), Val::Text(crate::clip(&s, 100))));
+                }
+                read_attrs(c, H::Component, &mut data);
+                // A connector's partner, where it says no more.
+                if !data.iter().any(|d| d.0 == "to_text") {
+                    if let Some(r) = c.comps("ConnectorReference").next() {
+                        let t: Vec<String> = ["ReferencedConnectorNumber", "ReferencedDrawingNumber"].iter().filter_map(|k| r.val(k)).filter(|s| !s.trim().is_empty()).collect();
+                        if !t.is_empty() {
+                            data.push(("to_text".into(), Val::Text(crate::clip(&t.join(" / "), 200))));
+                        }
+                    }
+                }
+                data.extend(read_notes(c, &notes, "").0);
+                let obj = p.items.last().map_or(0, |i| i.obj);
+                put(&mut p, obj, data);
             }
         }
     }
@@ -1199,20 +1430,22 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     let mut tee_host: HashMap<String, u32> = HashMap::new();
     let mut tee_lines: Vec<(u32, bool, String)> = vec![];
     let mut seg_line: HashMap<String, u32> = HashMap::new();
+    // Each line's drawn route, so a signal line's free end on another line joins it.
+    let mut drawn: Vec<(u32, Vec<[f64; 2]>)> = vec![];
     for sys in &systems {
         let obj = p.new_obj(crate::model::LINE_CLASS, "");
         let mut d: Vec<(String, Val)> = vec![];
-        for (k, prop) in [("fluid", "FluidCode"), ("class", "PipingClassCode")] {
-            if let Some(v) = sys.val(prop).filter(|v| !v.trim().is_empty()) {
-                d.push((k.into(), Val::Text(crate::clip(&v, 200))));
-            }
+        read_attrs(sys, H::System, &mut d);
+        if let Some(seg) = sys.comps("Segments").next() {
+            read_attrs(seg, H::Segment, &mut d);
         }
-        if let Some(n) = sys.val("LineNumber").filter(|v| !v.trim().is_empty()) {
+        let (more, composed) = read_notes(sys, &notes, NOTE_COMPOSED);
+        // A number made from its parts comes back as its parts.
+        if let Some(n) = sys.val("LineNumber").filter(|v| !v.trim().is_empty() && composed.is_none()) {
             d.push(("number".into(), Val::Text(crate::clip(&n, 200))));
         }
-        if let Some(ob) = p.obj_mut(obj) {
-            ob.data.extend(d);
-        }
+        d.extend(more);
+        put(&mut p, obj, d);
         for seg in sys.comps("Segments") {
             let kind = match seg.val("SegmentNumber").and_then(|s| s.chars().next()) { Some('m') => Kind::Minor, Some('u') => Kind::Utility, _ => Kind::Major };
             let flip = seg.val("FlowDirection").is_some_and(|f| f.contains("Against"));
@@ -1250,6 +1483,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 let a = end(pipe.refs("SourceItem").pop(), pipe.refs("SourceNode").pop(), qa, true, &mut tee_lines, &mut tee_host);
                 let b = end(pipe.refs("TargetItem").pop(), pipe.refs("TargetNode").pop(), qb, false, &mut tee_lines, &mut tee_host);
                 p.lines.push(Line { id, sheet: sheet_id, kind, a, b, pts: vec![], flip, obj });
+                drawn.push((id, route.iter().map(|q| [q[0] * fit, q[1] * fit]).collect()));
                 if let Some(s) = seg.a("id") {
                     seg_line.entry(s.to_string()).or_insert(id);
                 }
@@ -1279,73 +1513,73 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
             }
         }
     }
-    // Signal and measuring lines.
-    let mut flows = 0usize;
+    // Signal and measuring lines. The functions their ends name, from every instrumentation function.
+    let funcs = |prop: &str, refp: &str| -> HashMap<String, Vec<String>> { pifs.iter().flat_map(|o| o.comps(prop).filter_map(|g| Some((g.a("id")?.to_string(), g.refs(refp))))).collect() };
+    let psgf = funcs("ProcessSignalGeneratingFunctions", "SensingLocation");
+    let afs = funcs("ActuatingFunctions", "Systems");
+    let aefs = funcs("ActuatingElectricalFunctions", "ActuatingElectricalLocation");
+    let mut signal_lines: Vec<u32> = vec![];
     for o in &pifs {
         let Some(&me) = o.a("id").and_then(|i| items.get(i)) else { continue };
-        let psgf: HashMap<&str, Vec<String>> = o.comps("ProcessSignalGeneratingFunctions").filter_map(|g| Some((g.a("id")?, g.refs("SensingLocation")))).collect();
-        let afs: HashMap<&str, Vec<String>> = o.comps("ActuatingFunctions").filter_map(|g| Some((g.a("id")?, g.refs("Systems")))).collect();
-        let aefs: Vec<&str> = o.comps("ActuatingElectricalFunctions").filter_map(|g| g.a("id")).collect();
         for f in o.comps("SignalConveyingFunctions") {
             let measuring = f.class() == "MeasuringLineFunction";
+            // An end at a location: on the item (the connection nearest `toward`) or on the line.
+            let at_loc = |loc: &str, toward: [f64; 2], exact: bool| -> Option<End> {
+                if let Some(&(it, k)) = node_at.get(loc) {
+                    return if exact { near_port(it, toward, None) } else { process_port(it, k) }.map(|port| End::Port { item: it, port });
+                }
+                if let Some(&it) = items.get(loc) {
+                    return near_port(it, toward, if exact { None } else { Some(false) }).map(|port| End::Port { item: it, port });
+                }
+                seg_line.get(loc).map(|&line| End::Line { line, x: toward[0], y: toward[1] })
+            };
+            // An end with no location, at a drawn point: a connection there, else for an
+            // actuating electrical function the equipment nearest it, else a free end.
+            let by_pos = |at: [f64; 2], electrical: bool| -> End {
+                let ports = |cats: bool| snapshot.values().filter(move |i| !cats || symbols::get(&i.sym).is_some_and(|s| matches!(s.cat, symbols::Cat::Vessel | symbols::Cat::Rotating | symbols::Cat::Heat))).filter_map(|i| near_port(i.id, at, None).map(|port| End::Port { item: i.id, port })).map(|e| (end_off(&e, at), e)).min_by(|a, b| a.0.total_cmp(&b.0));
+                match (ports(false), electrical) {
+                    (Some((d, e)), _) if d < 0.5 => e,
+                    (_, true) => ports(true).filter(|x| x.0 < 10.0).map_or(End::Free { x: at[0], y: at[1] }, |x| x.1),
+                    _ => End::Free { x: at[0], y: at[1] },
+                }
+            };
             let resolve = |r: &str, toward: [f64; 2]| -> Option<End> {
                 if let Some(&it) = items.get(r) {
                     // A measuring line on a process connection, a signal on a signal one, else any.
                     return near_port(it, toward, Some(!measuring)).or_else(|| near_port(it, toward, None)).map(|port| End::Port { item: it, port });
                 }
-                if let Some(loc) = psgf.get(r).and_then(|v| v.first()) {
-                    if let Some(&(it, k)) = node_at.get(loc.as_str()) {
-                        return process_port(it, k).map(|port| End::Port { item: it, port });
-                    }
-                    if let Some(&it) = items.get(loc.as_str()) {
-                        return near_port(it, toward, Some(false)).map(|port| End::Port { item: it, port });
-                    }
-                    if let Some(&line) = seg_line.get(loc.as_str()) {
-                        return Some(End::Line { line, x: toward[0], y: toward[1] });
-                    }
-                    return None;
+                if let Some(v) = psgf.get(r).or_else(|| aefs.get(r)) {
+                    return at_loc(v.first()?, toward, false);
                 }
-                if let Some(sys) = afs.get(r).and_then(|v| v.first()) {
-                    let v = *valve_of_af.get(sys.as_str())?;
-                    return near_port(v, toward, Some(true)).map(|port| End::Port { item: v, port });
-                }
-                None
+                let v = *valve_of_af.get(afs.get(r)?.first()?.as_str())?;
+                near_port(v, toward, Some(true)).map(|port| End::Port { item: v, port })
             };
-            // An end at a drawn point: the connection nearest it, of whatever kind.
+            // An end at a drawn point: the connection nearest it.
             let resolve_at = |r: &str, at: [f64; 2]| -> Option<End> {
-                if aefs.contains(&r) {
-                    // The equipment whose connection is nearest the route's end.
-                    return snapshot.values().filter(|i| i.id != me && symbols::get(&i.sym).is_some_and(|s| matches!(s.cat, symbols::Cat::Vessel | symbols::Cat::Rotating | symbols::Cat::Heat))).filter_map(|i| near_port(i.id, at, None).map(|port| End::Port { item: i.id, port })).min_by(|a, b| end_off(a, at).total_cmp(&end_off(b, at)));
-                }
                 if let Some(&it) = items.get(r) {
                     return near_port(it, at, None).map(|port| End::Port { item: it, port });
                 }
-                if let Some(loc) = psgf.get(r).and_then(|v| v.first()) {
-                    if let Some(&(it, _)) = node_at.get(loc.as_str()) {
-                        return near_port(it, at, None).map(|port| End::Port { item: it, port });
+                for (fs, electrical) in [(&psgf, false), (&aefs, true)] {
+                    if let Some(v) = fs.get(r) {
+                        return Some(v.first().and_then(|l| at_loc(l, at, true)).unwrap_or_else(|| by_pos(at, electrical)));
                     }
-                    if let Some(&it) = items.get(loc.as_str()) {
-                        return near_port(it, at, None).map(|port| End::Port { item: it, port });
-                    }
-                    if let Some(&line) = seg_line.get(loc.as_str()) {
-                        return Some(End::Line { line, x: at[0], y: at[1] });
-                    }
-                    return None;
                 }
-                resolve(r, at)
+                let v = *valve_of_af.get(afs.get(r)?.first()?.as_str())?;
+                near_port(v, at, None).map(|port| End::Port { item: v, port })
             };
             // Where each end is, so the other takes its connection nearest it.
             let pos = |r: &str| -> [f64; 2] {
-                let it = items.get(r).copied().or_else(|| psgf.get(r).and_then(|v| v.first()).and_then(|l| node_at.get(l.as_str()).map(|x| x.0).or_else(|| items.get(l.as_str()).copied()))).or_else(|| afs.get(r).and_then(|v| v.first()).and_then(|s| valve_of_af.get(s.as_str()).copied()));
+                let loc = psgf.get(r).or_else(|| aefs.get(r)).and_then(|v| v.first());
+                let it = items.get(r).copied().or_else(|| loc.and_then(|l| node_at.get(l.as_str()).map(|x| x.0).or_else(|| items.get(l.as_str()).copied()))).or_else(|| afs.get(r).and_then(|v| v.first()).and_then(|s| valve_of_af.get(s.as_str()).copied()));
                 it.and_then(|i| snapshot.get(&i)).map_or_else(|| snapshot.get(&me).map_or([0.0, 0.0], |i| [i.x, i.y]), |i| [i.x, i.y])
             };
             let (Some(s), Some(t)) = (f.refs("Source").pop(), f.refs("Target").pop()) else { continue };
             // With its route drawn: each end on the connection nearest its end of the route, and
             // the line starting where the route does.
-            let route = f.a("id").and_then(|i| route_of.get(i)).filter(|r| r.len() >= 2).map(|r| (r[0], r[r.len() - 1]));
-            let (a, b) = match route {
-                Some((r0, r1)) => {
-                    let (r0, r1) = ([r0[0] * fit, r0[1] * fit], [r1[0] * fit, r1[1] * fit]);
+            let full = f.a("id").and_then(|i| route_of.get(i)).filter(|r| r.len() >= 2).map(|r| r.iter().map(|q| [q[0] * fit, q[1] * fit]).collect::<Vec<_>>());
+            let (a, b) = match &full {
+                Some(r) => {
+                    let (r0, r1) = (r[0], r[r.len() - 1]);
                     // Whichever way round puts both ends nearer their route ends.
                     let fwd = resolve_at(&s, r0).zip(resolve_at(&t, r1));
                     let back = resolve_at(&t, r0).zip(resolve_at(&s, r1));
@@ -1361,18 +1595,36 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 }
             };
             let id = p.id();
+            let (data, kind_note) = read_notes(f, &notes, NOTE_KIND);
             let kind = match (measuring, f.val("SignalConveyingType").as_deref()) {
+                _ if kind_note.is_some() => Kind::ALL.into_iter().find(|k| Some(format!("{k:?}")) == kind_note).unwrap_or(Kind::Electric),
                 (true, _) => Kind::Minor,
                 (false, Some("PneumaticSignalConveying")) => Kind::Pneumatic,
                 (false, Some("CapillarySignalConveying")) => Kind::Capillary,
                 _ => Kind::Electric,
             };
             let obj = if kind.process() { p.new_obj(crate::model::LINE_CLASS, "") } else { 0 };
+            put(&mut p, obj, data);
             p.lines.push(Line { id, sheet: sheet_id, kind, a, b, pts: vec![], flip: false, obj });
-            flows += 1;
+            signal_lines.push(id);
+            if let Some(r) = full {
+                drawn.push((id, r));
+            }
         }
     }
-    let _ = flows;
+    // A signal line's free end on another line's route: it ends on that line.
+    for id in signal_lines {
+        let Some(k) = p.lines.iter().position(|l| l.id == id) else { continue };
+        for first in [true, false] {
+            let e = if first { &p.lines[k].a } else { &p.lines[k].b };
+            let End::Free { x, y } = *e else { continue };
+            let on = drawn.iter().filter(|(o, r)| *o != id && r.len() >= 2).filter_map(|(o, r)| r.windows(2).map(|w| seg_dist([x, y], w[0], w[1])).min_by(f64::total_cmp).map(|d| (*o, d))).filter(|x| x.1 < 0.5).min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((line, _)) = on {
+                let e2 = End::Line { line, x, y };
+                if first { p.lines[k].a = e2 } else { p.lines[k].b = e2 }
+            }
+        }
+    }
     unknown.sort();
     unknown.dedup();
     if !unknown.is_empty() {
@@ -1418,9 +1670,8 @@ mod tests {
                 assert_eq!(drawn(&q, q.sheets[0].id), drawn(&p, s.id), "{name} {}", s.number);
                 let joined = |p: &Project, sheet: u32| p.lines.iter().filter(|l| l.sheet == sheet && l.kind.process() && !instrument_connection(p, l)).filter(|l| matches!(l.a, End::Port { .. }) && matches!(l.b, End::Port { .. })).count();
                 assert_eq!(joined(&q, q.sheets[0].id), joined(&p, s.id), "{name} {}: pipes joined at both ends", s.number);
-                // Signal and measuring lines keep both ends (the drive of a machine, a data link
-                // between pieces of equipment, has no place in DEXPI 2.0).
-                let signals = |p: &Project, sheet: u32| { let mut v: Vec<String> = p.lines.iter().filter(|l| l.sheet == sheet && l.kind != Kind::Data && (!l.kind.process() || instrument_connection(p, l))).map(|l| { let e = |e: &End| match e { End::Port { item, port } => p.item(*item).map_or(String::new(), |i| format!("{}:{port}", p.tag_of(i))), End::Line { .. } => "line".into(), End::Free { .. } => "free".into() }; format!("{:?} {} > {}", l.kind, e(&l.a), e(&l.b)) }).collect(); v.sort(); v };
+                // Signal, data and measuring lines keep both ends.
+                let signals = |p: &Project, sheet: u32| { let mut v: Vec<String> = p.lines.iter().filter(|l| l.sheet == sheet && (!l.kind.process() || instrument_connection(p, l))).map(|l| { let e = |e: &End| match e { End::Port { item, port } => p.item(*item).map_or(String::new(), |i| format!("{}:{port}", p.tag_of(i))), End::Line { .. } => "line".into(), End::Free { .. } => "free".into() }; format!("{:?} {} > {}", l.kind, e(&l.a), e(&l.b)) }).collect(); v.sort(); v };
                 assert_eq!(signals(&q, q.sheets[0].id), signals(&p, s.id), "{name} {}: signal lines", s.number);
                 if let Ok(dir) = std::env::var("DEXPI_OUT") {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1548,5 +1799,185 @@ mod tests {
         assert_eq!(q.lines.iter().filter(|l| l.kind == Kind::Electric).count(), p.lines.iter().filter(|l| l.kind == Kind::Electric).count(), "signal lines to the valves");
         // Text with markup characters comes back as text.
         assert!(q.objects.iter().any(|o| q.data_of(o.id).get("service").is_some_and(|v| v.text() == "Feed & <return>")));
+    }
+}
+#[cfg(test)]
+mod converted {
+    use super::*;
+    use crate::doc::{Doc, Op};
+
+    /// A sheet as a converted block drawing leaves it: equipment with nozzles and data, a pipe
+    /// through two valves worked by shared-display controllers to a labelled off-page connector,
+    /// branches at tees (one ending free), an impulse line, a signal to a motor, signal lines
+    /// that end free or on another line, and list data on everything.
+    pub(crate) fn converted() -> Project {
+        let mut d = Doc::new(Project::new());
+        d.p.sheets[0].size = "A1".into();
+        let sh = d.p.sheets[0].id;
+        let add = |d: &mut Doc, sym: &str, x: f64, y: f64, tag: &str| -> u32 { d.apply(Op::AddItem { item: Item { sheet: sh, sym: sym.into(), x, y, ..Item::default() }, on: None, tag: tag.into(), obj: None }).unwrap()[0] };
+        let on = |d: &mut Doc, sym: &str, x: f64, y: f64, line: u32| -> u32 { d.apply(Op::AddItem { item: Item { sheet: sh, sym: sym.into(), x, y, ..Item::default() }, on: Some(line), tag: String::new(), obj: None }).unwrap()[0] };
+        let join = |d: &mut Doc, kind: Kind, a: End, b: End| -> u32 { d.apply(Op::AddLine { line: Line { id: 0, sheet: sh, kind, a, b, pts: vec![], flip: false, obj: 0 } }).unwrap()[0] };
+        let port = |item: u32, port: u8| End::Port { item, port };
+        let set = |d: &mut Doc, id: u32, kv: &[(&str, Val)]| {
+            for (k, v) in kv {
+                d.apply(Op::SetData { ids: vec![id], key: (*k).into(), val: Some(v.clone()) }).unwrap();
+            }
+        };
+        let t = |s: &str| Val::Text(s.into());
+        let v101 = add(&mut d, "vvessel", 100.0, 200.0, "V-101");
+        let p101 = add(&mut d, "pump_cent", 200.0, 262.0, "P-101");
+        let m101 = add(&mut d, "motor", 200.0, 330.0, "M-101");
+        let opc = add(&mut d, "offpage", 560.0, 256.0, "TP-01");
+        let suction = join(&mut d, Kind::Major, port(v101, 5), port(p101, 0));
+        let discharge = join(&mut d, Kind::Major, port(p101, 1), port(opc, 0));
+        set(&mut d, suction, &[("seq", t("1001")), ("size", t("4")), ("fluid", t("P")), ("class", t("A1")), ("ins_thk", Val::Num(0.05)), ("ins_type", t("H")), ("design_p", Val::Num(1.0e6)), ("design_t", Val::Num(400.0)), ("oper_p", Val::Num(5.0e5)), ("oper_t", Val::Num(350.0)), ("service", t("Feed to pump"))]);
+        set(&mut d, discharge, &[("seq", t("1002")), ("size", t("3")), ("fluid", t("P")), ("class", t("A1")), ("number", t("3\"-P-1002-A1-H")), ("tracing", t("ET")), ("test_p", Val::Num(1.5e6))]);
+        let globe = on(&mut d, "globe-diaph", 300.0, 256.0, discharge);
+        let cv = on(&mut d, "cv_pneu", 420.0, 256.0, discharge);
+        // Branches: one to a safety valve, one ending free.
+        let near = |p: &Project, x: f64| p.lines.iter().find(|l| l.kind == Kind::Major && l.obj == p.line(discharge).unwrap().obj && { let (a, b) = (crate::graph::end_pt(p, &l.a), crate::graph::end_pt(p, &l.b)); a[0].min(b[0]) < x && x < a[0].max(b[0]) }).map(|l| l.id).unwrap();
+        let psv = add(&mut d, "psv", 250.0, 300.0, "PSV-101");
+        let h = near(&d.p, 250.0);
+        join(&mut d, Kind::Major, End::Line { line: h, x: 250.0, y: 256.0 }, port(psv, 0));
+        let h = near(&d.p, 360.0);
+        join(&mut d, Kind::Minor, End::Line { line: h, x: 360.0, y: 256.0 }, End::Free { x: 360.0, y: 210.0 });
+        // Instruments: two shared-display controllers working the valves, a transmitter, a level
+        // loop on the vessel, a temperature point whose signal line touches the pipe.
+        let fic = add(&mut d, "inst_dcs", 420.0, 180.0, "FIC-101");
+        let pic = add(&mut d, "inst_dcs", 300.0, 180.0, "PIC-102");
+        let ft = add(&mut d, "inst_field", 480.0, 140.0, "FT-0101");
+        let lt = add(&mut d, "inst_field", 150.0, 150.0, "LT-104");
+        let lic = add(&mut d, "inst_dcs", 150.0, 100.0, "LIC-104");
+        let ti = add(&mut d, "inst_field", 230.0, 220.0, "TI-103");
+        join(&mut d, Kind::Electric, port(fic, 0), port(cv, 2));
+        join(&mut d, Kind::Pneumatic, port(pic, 0), port(globe, 2));
+        join(&mut d, Kind::Electric, port(ft, 2), port(fic, 1));
+        let free = join(&mut d, Kind::Electric, port(fic, 3), End::Free { x: 470.0, y: 180.0 });
+        join(&mut d, Kind::Electric, port(pic, 3), End::Line { line: free, x: 450.0, y: 180.0 });
+        join(&mut d, Kind::Electric, port(fic, 2), port(m101, 0));
+        let h = near(&d.p, 230.0);
+        join(&mut d, Kind::Electric, port(ti, 0), End::Line { line: h, x: 230.0, y: 256.0 });
+        join(&mut d, Kind::Minor, port(v101, 4), port(lt, 2));
+        join(&mut d, Kind::Electric, port(lt, 1), port(lic, 0));
+        join(&mut d, Kind::Data, port(lic, 2), port(v101, 0));
+        join(&mut d, Kind::Electric, End::Free { x: 600.0, y: 100.0 }, End::Free { x: 650.0, y: 100.0 });
+        // List data.
+        let obj = |d: &Doc, i: u32| d.p.item(i).unwrap().obj;
+        let eq = [("service", t("Feed drum")), ("design_p", Val::Num(1.2e6)), ("design_t", Val::Num(423.15)), ("oper_p", Val::Num(6.0e5)), ("oper_t", Val::Num(353.15)), ("material", t("CS")), ("manufacturer", t("Acme")), ("model", t("D-9")), ("type", t("Vertical")), ("volume", Val::Num(12.5)), ("diameter", Val::Num(1.6)), ("length_tt", Val::Num(4.2)), ("remarks", t("Hold: nozzle loads"))];
+        let o = obj(&d, v101);
+        set(&mut d, o, &eq);
+        let o = obj(&d, p101);
+        set(&mut d, o, &[("service", t("Feed pump")), ("flow", Val::Num(0.02)), ("head", Val::Num(55.0)), ("power", Val::Num(30_000.0)), ("design_p", Val::Num(1.6e6)), ("design_t", Val::Num(400.0)), ("driver", t("Motor")), ("manufacturer", t("Pumpco")), ("model", t("CP-80"))]);
+        let o = obj(&d, m101);
+        set(&mut d, o, &[("power", Val::Num(30_000.0)), ("voltage", t("400 V"))]);
+        let o = obj(&d, fic);
+        set(&mut d, o, &[("function", t("Feed flow control")), ("range", t("0-80 m3/h")), ("setpoints", t("SP 40 m3/h")), ("location", t("CCR")), ("manufacturer", t("Instco")), ("loop", t("101"))]);
+        let o = obj(&d, ft);
+        set(&mut d, o, &[("function", t("Feed flow")), ("range", t("0-80 m3/h"))]);
+        let o = obj(&d, cv);
+        set(&mut d, o, &[("service", t("Feed control")), ("fail", t("FC")), ("body_material", t("CF8M")), ("pipe_class", t("A1"))]);
+        let o = obj(&d, psv);
+        set(&mut d, o, &[("set_p", Val::Num(1.1e6)), ("size", t("1x2")), ("service", t("Pump discharge relief"))]);
+        let o = obj(&d, opc);
+        set(&mut d, o, &[("to_text", t("To D-201 / PID-200"))]);
+        d.p
+    }
+
+    /// The pipes of a sheet by the connections they join, sorted.
+    pub(crate) fn pipes(p: &Project, sheet: u32) -> Vec<String> {
+        let mut v: Vec<String> = p.lines.iter().filter(|l| l.sheet == sheet && l.kind.process() && !instrument_connection(p, l)).map(|l| format!("{:?} {} > {}", l.kind, end(p, &l.a), end(p, &l.b))).collect();
+        v.sort();
+        v
+    }
+
+    /// The signal and measuring lines of a sheet by their kind and ends, sorted.
+    pub(crate) fn signals(p: &Project, sheet: u32) -> Vec<String> {
+        let mut v: Vec<String> = p.lines.iter().filter(|l| l.sheet == sheet && !(l.kind.process() && !instrument_connection(p, l))).map(|l| format!("{:?} {} > {}", l.kind, end(p, &l.a), end(p, &l.b))).collect();
+        v.sort();
+        v
+    }
+
+    /// An end in words: a tag (or symbol) and connection, the line it ends on, or a free point.
+    fn end(p: &Project, e: &End) -> String {
+        match e {
+            End::Port { item, port } => p.item(*item).map_or("?".into(), |i| format!("{}:{port}", if p.tag_of(i).is_empty() { i.sym.clone() } else { p.tag_of(i).to_string() })),
+            End::Line { line, x, y } => format!("line {} at {x:.1},{y:.1}", p.line(*line).map_or(String::new(), |l| format!("{:?}", l.kind))),
+            End::Free { x, y } => format!("free {x:.1},{y:.1}"),
+        }
+    }
+
+    /// Every object's data (not hidden) on a sheet comes back equal: items by tag, line objects
+    /// by the pipes that show them. Returns what differs.
+    pub(crate) fn data_differs(p: &Project, sheet: u32, q: &Project) -> Vec<String> {
+        let same = |a: &Val, b: &Val| match (a, b) { (Val::Num(x), Val::Num(y)) => (x - y).abs() <= 1e-9 * x.abs().max(1.0), _ => a == b };
+        let mut bad = vec![];
+        let cmp = |bad: &mut Vec<String>, what: String, a: u32, b: u32| {
+            let (da, db) = (p.data_of(a), q.data_of(b));
+            for (k, v) in da.iter().filter(|(k, _)| !crate::propagate::hidden(k)) {
+                if !db.get(k).is_some_and(|w| same(v, w)) {
+                    bad.push(format!("{what} {k}: {v:?} came back as {:?}", db.get(k)));
+                }
+            }
+        };
+        // Items by tag (a tag drawn twice, as a planted fault, is left out).
+        let drawn: Vec<&Item> = p.items.iter().filter(|i| i.sheet == sheet && !i.virt && role(p, i) != Role::Skip && !p.tag_of(i).is_empty()).collect();
+        for it in drawn.iter().filter(|i| drawn.iter().filter(|j| p.tag_of(j) == p.tag_of(i)).count() == 1) {
+            match q.items.iter().find(|j| q.tag_of(j) == p.tag_of(it)) {
+                Some(j) => cmp(&mut bad, p.tag_of(it).to_string(), it.obj, j.obj),
+                None => bad.push(format!("{} not read", p.tag_of(it))),
+            }
+        }
+        for l in p.lines.iter().filter(|l| l.sheet == sheet && l.obj != 0) {
+            let key = format!("{:?} {} > {}", l.kind, end(p, &l.a), end(p, &l.b));
+            if let Some(m) = q.lines.iter().find(|m| format!("{:?} {} > {}", m.kind, end(q, &m.a), end(q, &m.b)) == key) {
+                cmp(&mut bad, key, l.obj, m.obj);
+            }
+        }
+        bad
+    }
+
+    /// A converted sheet out as DEXPI 2.0 and back: the same pipes, the same signal lines (to the
+    /// valves' actuators, to a motor, onto a pipe and another signal line, ending free), the same
+    /// data on every object, and the data in the model's own attributes where it has them.
+    #[test]
+    fn a_converted_sheet_comes_back_whole() {
+        let p = converted();
+        let sh = p.sheets[0].id;
+        let x = write(&p, &p.sheets[0]);
+        if let Some(dir) = std::env::var_os("DEXPI_OUT") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("example-converted.xml"), &x).unwrap();
+        }
+        let (q, _) = read(&x).unwrap();
+        let qs = q.sheets[0].id;
+        assert_eq!(pipes(&q, qs), pipes(&p, sh));
+        assert_eq!(signals(&p, sh).len(), 11);
+        assert_eq!(signals(&q, qs), signals(&p, sh));
+        assert_eq!(data_differs(&p, sh, &q), Vec::<String>::new());
+        // In the model's attributes, not only in notes.
+        for want in ["<Data property=\"EquipmentDescription\">", "UpperLimitDesignPressure", "MaterialOfConstructionCode", "InsideDiameter", "DesignVolumeFlowRate", "NominalPower", "VendorCompanyName", "SetPressureHigh", "PipeConnectorDescription", "NominalDiameterRepresentation", "InsulationThickness", "HeatTracingTypeRepresentation", "OperatingTemperature", "ReferencedNotes", "ActuatingElectricalFunction"] {
+            assert!(x.contains(want), "{want}");
+        }
+        // A file that says nothing of our notes still reads (a typed line number kept as typed).
+        let bare: String = x.lines().filter(|l| !l.contains("ReferencedNotes")).collect::<Vec<_>>().join("\n");
+        let (r, _) = read(&bare).unwrap();
+        assert_eq!(pipes(&r, r.sheets[0].id).len(), pipes(&p, sh).len());
+        assert!(r.objects.iter().any(|o| r.data_of(o.id).get("number").is_some_and(|v| v.text() == "3\"-P-1002-A1-H")));
+    }
+
+    /// Every example's data comes back from DEXPI 2.0.
+    #[test]
+    fn example_data_comes_back() {
+        for name in crate::examples::list().iter().map(|e| e.id).collect::<Vec<_>>() {
+            let Some(p) = crate::examples::get(name) else { continue };
+            for s in p.sheets.iter().filter(|s| !s.pfd) {
+                let (q, _) = read(&write(&p, s)).unwrap();
+                assert_eq!(data_differs(&p, s.id, &q), Vec::<String>::new(), "{name} {}", s.number);
+                assert_eq!(pipes(&q, q.sheets[0].id).len(), pipes(&p, s.id).len(), "{name} {}", s.number);
+            }
+        }
+        let p = super::tests::everything();
+        let (q, _) = read(&write(&p, &p.sheets[0])).unwrap();
+        assert_eq!(data_differs(&p, p.sheets[0].id, &q), Vec::<String>::new());
     }
 }
