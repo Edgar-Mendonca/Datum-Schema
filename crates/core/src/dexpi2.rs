@@ -1392,6 +1392,18 @@ mod tests {
 
     /// Every example out as DEXPI 2.0 and back: the same symbols, tags, turns and places, its lines
     /// joined as they were, its data in SI units.
+    /// Equipment of a class the library does not know still goes out, by its symbol.
+    #[test]
+    fn equipment_of_an_unknown_class_is_not_left_out() {
+        let mut p = crate::examples::get("pump").unwrap();
+        let pump = p.items.iter().find(|i| i.sym == "pump_cent").unwrap().obj;
+        p.obj_mut(pump).unwrap().class = "Blower".into();
+        let tag = p.obj(pump).unwrap().tag.clone();
+        let s = p.sheets[0].clone();
+        assert!(crate::dexpi::write(&p, &s).contains(&format!("TagName\" Value=\"{tag}")) || crate::dexpi::write(&p, &s).contains(&tag), "DEXPI 1.3");
+        assert!(write(&p, &s).contains(&tag), "DEXPI 2.0");
+    }
+
     /// An instrument number keeps its leading zeros and suffix both ways, in both versions.
     #[test]
     fn instrument_numbers_keep_their_zeros() {

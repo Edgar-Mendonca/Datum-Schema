@@ -95,6 +95,12 @@ pub(crate) fn role(p: &Project, it: &Item) -> Role {
         Role::Instrument
     } else if s.terminal && !s.ports.is_empty() {
         Role::Component
+    } else if matches!(s.cat, symbols::Cat::Vessel | symbols::Cat::Rotating | symbols::Cat::Heat) {
+        // Equipment whose class the class library does not know ("Blower"): equipment still, by
+        // its symbol, not left out.
+        Role::Equipment
+    } else if s.cat.instrument() {
+        Role::Instrument
     } else {
         Role::Skip
     }

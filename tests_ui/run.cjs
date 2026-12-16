@@ -569,6 +569,14 @@ const shots = process.env.SHOTS;
   await p.keyboard.press("Control+z"); await p.waitForTimeout(300);
   check("undo takes the whole read back", !(await project()).objects.some(o => o.tag === "ZT-9999"));
 
+  // 35c. The package workbook and its new lists (0.11.23).
+  await openEx("Compressor package");
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Trips')"); await p.waitForTimeout(400);
+  check("the trip and interlock summary lists the interlock's causes and effects", (await p.$$eval(".lists tbody tr.f td", els => els.map(e => e.textContent))).includes("UY-202"));
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Excel')"); await p.click(".menu button:has-text('Package workbook')").catch(() => {}); await p.waitForTimeout(500);
+  { const x = (await inv("exports")).filter(e => e.kind === "package").pop();
+    check("the package workbook is written", !!x && parseInt(x.text) > 5000, x?.text); }
+
   // 36. Issue a sheet at revision B, change it, compare and cloud the changes.
   await openEx("Pump transfer");
   await insp(); await p.click(".insp h4 button:has-text('Issue')"); await p.waitForSelector(".dlg");

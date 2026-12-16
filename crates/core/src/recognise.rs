@@ -838,14 +838,59 @@ pub fn recognise(d: &mut Dxf) -> usize {
         let tag = lines.iter().flat_map(|t| t.2.split_whitespace()).find(|x| x.contains('-') && x.len() >= 4 && x.chars().any(|c| c.is_ascii_digit() || c == 'X') && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/')).map(|x| x.to_string());
         let desc = lines.first().map(|t| t.2.clone()).unwrap_or_default();
         let def = symbols::get(sym).map_or((10.0, 10.0), |s| (s.w, s.h));
-        let k = (0.8 * w / def.0).min(0.8 * h / def.1).clamp(0.5, 6.0);
+        let k = (w / def.0).min(h / def.1).clamp(0.5, 6.0);
         gone[*ri] = true;
-        let mut attribs = vec![Attrib { tag: "DESC".into(), value: desc, p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false }];
+        let mut attribs = vec![
+            Attrib { tag: "DESC".into(), value: desc, p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false },
+            Attrib { tag: "BOX".into(), value: format!("{} {} {} {}", r[0] / mm, r[1] / mm, r[2] / mm, r[3] / mm), p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false },
+        ];
         if let Some(t) = tag {
             attribs.push(Attrib { tag: "TAG".into(), value: t, p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false });
         }
         // The tag and words stay on the drawing; the box is the symbol now.
         found.push(Ent::Insert { name: format!("{SHAPE}{sym}"), p: [(r[0] + r[2]) / 2.0 / mm, (r[1] + r[3]) / 2.0 / mm], sx: k, sy: k, rot: 0.0, attribs });
+    }
+
+    // Orifice plates: two short parallel bars close together across a line (the plate between
+    // its flanges), the line passing through their middle.
+    {
+        let len = |k: usize| dist(segs[k].1, segs[k].2);
+        let short: Vec<usize> = (0..segs.len()).filter(|&k| (2.5..=9.0).contains(&len(k))).collect();
+        let mut taken: Vec<usize> = vec![];
+        for &a in &short {
+            if taken.contains(&a) || gone[segs[a].0] {
+                continue;
+            }
+            let (_, a0, a1) = segs[a];
+            let ua = unit(sub(a1, a0));
+            let ma = [(a0[0] + a1[0]) / 2.0, (a0[1] + a1[1]) / 2.0];
+            let mate = grid.near(ma, 4.0).into_iter().find(|&b| {
+                if b == a || taken.contains(&b) || gone[segs[b].0] || !short.contains(&b) {
+                    return false;
+                }
+                let (_, b0, b1) = segs[b];
+                let ub = unit(sub(b1, b0));
+                let mb = [(b0[0] + b1[0]) / 2.0, (b0[1] + b1[1]) / 2.0];
+                let d = sub(mb, ma);
+                let across = (d[0] * ua[1] - d[1] * ua[0]).abs();
+                let along = (d[0] * ua[0] + d[1] * ua[1]).abs();
+                (ua[0] * ub[1] - ua[1] * ub[0]).abs() < 0.05 && (len(a) - len(b)).abs() < 0.2 * len(a) && (0.6..=3.0).contains(&across) && along < 0.3
+            });
+            let Some(b) = mate else { continue };
+            let (_, b0, b1) = segs[b];
+            let c = [(ma[0] + (b0[0] + b1[0]) / 2.0) / 2.0, (ma[1] + (b0[1] + b1[1]) / 2.0) / 2.0];
+            // A line through the middle, across the bars.
+            let through = opens.iter().any(|(i, pts)| *i != segs[a].0 && *i != segs[b].0 && !gone[*i] && pts.windows(2).any(|w| { let v = unit(sub(w[1], w[0])); (v[0] * ua[0] + v[1] * ua[1]).abs() < 0.1 && to_seg(c, w[0], w[1]) < 0.4 }));
+            if !through {
+                continue;
+            }
+            taken.extend([a, b]);
+            gone[segs[a].0] = true;
+            gone[segs[b].0] = true;
+            // The symbol along the line: bars across x (vertical) mean a line along x.
+            let rot = if ua[1].abs() > ua[0].abs() { 0.0 } else { 90.0 };
+            found.push(ins("orifice", c, rot, None));
+        }
     }
 
     // Pumps: a plain circle with a pump's tag beside it.

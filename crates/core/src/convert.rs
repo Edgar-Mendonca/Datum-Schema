@@ -61,6 +61,9 @@ pub struct Report {
     pub open_ends: usize,
     pub split: usize,
     pub line_numbers: usize,
+    /// Nozzles made where pipes meet equipment drawn as boxes (0.11.23).
+    #[serde(default)]
+    pub nozzles: usize,
     pub notes: Vec<String>,
 }
 
@@ -501,6 +504,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                     all.split += r.split;
                     all.line_numbers += r.line_numbers;
                     all.outlines += r.outlines;
+                    all.nozzles += r.nozzles;
                     all.drawn += r.drawn;
                     for (b, c) in r.left_out {
                         match all.left_out.iter_mut().find(|x| x.0 == b) {
@@ -700,6 +704,8 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let mut placed: Vec<u32> = vec![];
     // The blocks placed as symbols (name, where): not drawn again on the drawing layer.
     let mut became: Vec<(String, [f64; 2])> = vec![];
+    // Equipment drawn as a box: its symbol and the box (sheet millimetres), for nozzles where pipes meet it.
+    let mut boxes: Vec<(u32, [f64; 4])> = vec![];
     let mut clashed: Vec<String> = vec![];
     let mut again = 0;
     for e in &d.ents {
@@ -756,6 +762,12 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: same }, &mut o).is_ok() {
             rep.symbols += 1;
             became.push((block.clone(), *at));
+            if let Some(b) = attribs.iter().find(|a| a.tag == "BOX").map(|a| a.value.split_whitespace().filter_map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 4) {
+                let (a, c) = (to([b[0], b[1]]), to([b[2], b[3]]));
+                if let Some(id) = o.first() {
+                    boxes.push((*id, [a[0].min(c[0]), a[1].min(c[1]), a[0].max(c[0]), a[1].max(c[1])]));
+                }
+            }
             // What the drawing calls it (a box's words): its service, when it has none yet.
             if let Some(desc) = attribs.iter().find(|a| a.tag == "DESC").map(|a| a.value.trim().to_string()).filter(|d| !d.is_empty()) {
                 if let Some(obj) = o.first().and_then(|id| p.item(*id)).map(|it| it.obj) {
@@ -842,7 +854,9 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         let numbers: Vec<[f64; 2]> = texts.iter().filter(|t| number_like(&t.1)).map(|t| t.0).collect();
         let near_seg = |c: &[[f64; 2]], q: [f64; 2], tol: f64| c.windows(2).any(|w| to_seg(q, w[0], w[1]).0 < tol);
         let ends = |c: &[[f64; 2]]| [c[0], c[c.len() - 1]];
-        let mut ok: Vec<bool> = chains.iter().map(|c| ends(&c.0).iter().any(|e| ports.iter().any(|(q, m)| on_axis(*e, *q, *m))) || numbers.iter().any(|q| near_seg(&c.0, *q, 6.0))).collect();
+        // An end on the edge of equipment drawn as a box is a pipe to it too.
+        let on_box = |e: [f64; 2]| boxes.iter().any(|(_, b)| { let m = 1.5; e[0] > b[0] - m && e[0] < b[2] + m && e[1] > b[1] - m && e[1] < b[3] + m && (e[0] - b[0]).abs().min((e[0] - b[2]).abs()).min((e[1] - b[1]).abs()).min((e[1] - b[3]).abs()) < m });
+        let mut ok: Vec<bool> = chains.iter().map(|c| ends(&c.0).iter().any(|e| ports.iter().any(|(q, m)| on_axis(*e, *q, *m)) || on_box(*e)) || numbers.iter().any(|q| near_seg(&c.0, *q, 6.0))).collect();
         // Spread from the accepted ones: an end on an accepted pipe's side or end.
         let cell = |q: [f64; 2]| ((q[0] / 8.0).floor() as i64, (q[1] / 8.0).floor() as i64);
         let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
@@ -928,6 +942,14 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             if let Some((_, id, k)) = best {
                 used.insert((id, k));
                 pair[n] = End::Port { item: id, port: k };
+            } else if let Some((id, _)) = boxes.iter().find(|(_, b)| { let m = 1.5; let inside = e[0] > b[0] - m && e[0] < b[2] + m && e[1] > b[1] - m && e[1] < b[3] + m; let edge = (e[0] - b[0]).abs().min((e[0] - b[2]).abs()).min((e[1] - b[1]).abs()).min((e[1] - b[3]).abs()) < m; inside && edge }) {
+                // A pipe meeting an equipment box: a nozzle there (on the symbol's side nearest it).
+                let before = symbols::get(&p.item(*id).map(|i| i.sym.clone()).unwrap_or_default()).map_or(0, |s| s.ports.len());
+                if exec_op(p, Op::AddNozzle { item: *id, x: e[0], y: e[1], name: String::new() }, &mut vec![]).is_ok() {
+                    rep.nozzles += 1;
+                    pair[n] = End::Port { item: *id, port: before as u8 };
+                    used.insert((*id, before as u8));
+                }
             }
         }
         ends.push(pair);
@@ -1473,6 +1495,12 @@ pub(crate) mod tests {
         poly("EQ", 7, &[[143.5, 98.2], [143.5, 101.8], [140.0, 100.0]], true);
         poly("EQ", 7, &[[140.0, 100.0], [140.0, 101.5], [138.8, 102.2], [141.2, 103.0], [138.8, 103.8], [141.2, 104.6], [140.0, 105.2]], false);
         t("PSV-1202", 140.0, 108.0, 1.8);
+        // An orifice plate: two short bars across the line, close together.
+        poly("EQ", 7, &[[99.3, 97.8], [99.3, 102.2]], false);
+        poly("EQ", 7, &[[100.7, 97.8], [100.7, 102.2]], false);
+        // A pipe from the cooler's box (below): a nozzle where it meets the box.
+        poly("PROC", 1, &[[140.0, 45.0], [180.0, 45.0]], false);
+        poly("PROC", 1, &[[34.0, 80.0], [34.0, 92.0]], false);
         // Where the line leaves: an arrow box with its words, and a tie-in box with its number.
         poly("TIE", 1, &[[160.0, 96.0], [196.0, 96.0], [200.0, 100.0], [196.0, 104.0], [160.0, 104.0]], true);
         t("TO FLARE HEADER", 178.0, 99.0, 1.4);
@@ -1490,13 +1518,17 @@ pub(crate) mod tests {
         let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{e}{solid}{text}{leg}0\nENDSEC\n0\nEOF\n");
         let mut p = Project::new();
         let r = convert_as(&mut p, &dxf, "block.dxf", &suggested(&scan(&dxf).unwrap()), None, Look::Drawing, &mut vec![]).unwrap();
-        let syms: Vec<(String, String)> = p.items.iter().filter(|i| i.sheet == r.sheet).map(|i| (i.sym.clone(), p.tag_of(i).to_string())).collect();
+        let syms: Vec<(String, String)> = p.items.iter().filter(|i| i.sheet == r.sheet).map(|i| (i.base_key(), p.tag_of(i).to_string())).collect();
         let has = |k: &str, tag: &str| syms.iter().any(|(s, t)| s == k && (tag.is_empty() || t == tag));
         assert!(has("cv_pneu", "TCV-1201"), "a crossed bow tie with a dome is a control valve: {syms:?}");
         assert!(has("check", "") && has("psv", "PSV-1202") && has("offpage", "") && has("tiein", "TP-0101"), "{syms:?}");
         assert!(has("hx_fixed", "EX-XXXX-XX"), "a labelled box is the equipment its words name, its tag kept to be numbered: {syms:?}");
-        let cooler = p.items.iter().find(|i| i.sym == "hx_fixed").unwrap();
+        let cooler = p.items.iter().find(|i| i.base_key() == "hx_fixed").unwrap();
         assert!(cooler.scale > 1.5, "sized to its box: {}", cooler.scale);
+        assert!(has("orifice", ""), "two bars across a line are an orifice plate: {syms:?}");
+        assert_eq!(r.nozzles, 1, "a nozzle only where no connection of the symbol is near the pipe's end");
+        assert_eq!(p.lines.iter().filter(|l| [&l.a, &l.b].iter().any(|e| e.item().is_some_and(|x| x.0 == cooler.id))).count(), 2);
+        assert!(p.lines.iter().any(|l| [&l.a, &l.b].iter().any(|e| e.item().is_some_and(|x| x.0 == cooler.id))), "the pipe ends on the cooler");
         assert_eq!(p.obj(cooler.obj).unwrap().data.get("service"), Some(&Val::Text("LUBE OIL COOLER".into())));
         // The lines: their service from the legend.
         let services: Vec<String> = p.lines.iter().filter_map(|l| p.obj(l.obj)).filter_map(|o| match o.data.get("service") { Some(Val::Text(t)) => Some(t.clone()), _ => None }).collect();

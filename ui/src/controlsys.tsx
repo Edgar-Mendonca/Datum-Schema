@@ -41,4 +41,10 @@ export const exportControlSystem = async () => {
   if (f) toast(`Saved ${f}: the I/O list, instrument tag list, alarms and trips, and I/O summary for the control-system team.`, true);
 };
 
+/** Saves the package workbook: every list a package is handed over with, each with its header block. */
+export const exportPackage = async () => {
+  const f = await call<string | null>("export", { kind: "package", what: "", sheet: 0 });
+  if (f) toast(`Saved ${f}: the instrument index, equipment list, line list, tie-in schedule, trip and interlock summary and utility summary, open items highlighted.`, true);
+};
+
 export const showList = (k: string) => { setPanel(k); setPanelOpen(true); };
