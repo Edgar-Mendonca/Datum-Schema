@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.11.22 — 2026-12-16
+
+Old drawings drawn without blocks come in live, and the project's own lists come into the plant.
+
+**Drawings without blocks.** Many P&IDs, block P&IDs above all, draw their symbols as loose lines and outlines. Converting them now finds:
+- valves drawn as one crossed outline, with a dome or a stem making them control or on/off valves;
+- check valves drawn as a small box with a filled triangle, relief valves as two triangles at a right angle with a spring;
+- tie-in and off-page arrows with the words in them, and tie-in boxes with their number;
+- equipment drawn as a labelled box: the symbol its words name (an oil cooler, a reservoir, a motor, a filter), sized to the box, with its tag and description.
+
+Tags still to be numbered (PCV-XXXX) are kept as written, and a text that begins with a tag ("PCV-101 (SET 3 barg)") gives its tag.
+
+**What each line carries.** A drawing's own legend (a sample line in each colour and line type with its name) gives each line its service; without one, the layer's name does (lube oil, seal gas, flare, steam, nitrogen…).
+
+**The project's lists from Excel.** File › Import › The project's lists reads an instrument index, equipment list, line list or tie-in schedule made elsewhere. The header row is found under any title rows, each column's meaning is proposed (and can be changed), and every row is matched to the plant by tag, line number or tie-in point. Values come in with their units; a placeholder (HOLD, TBA, XXXX) never replaces a value; rows with nothing drawn are listed and can become objects to place later. Undo takes the whole read back.
+
+**Fixed:** DEXPI kept an instrument's number without its leading zeros (FT-0084 came back as FT-84).
+
 ## 0.11.21 — 2026-12-15
 
 DXF and DWG drawings that look right.

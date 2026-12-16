@@ -195,12 +195,11 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
                     ws.write_string(2, c as u16, *h).map_err(|e| e.to_string())?;
                 }
                 let tags: Vec<String> = s.doc.p.items.iter().filter(|i| datum_core::symbols::get(&i.sym).is_some_and(|x| x.cat.instrument())).map(|i| s.doc.p.tag_of(i).to_string()).filter(|t| !t.is_empty()).collect();
-                let mut r = 3u32;
                 for (k, t) in tags.iter().chain(std::iter::once(&"ZT-9999".to_string())).enumerate() {
+                    let r = 3 + k as u32;
                     ws.write_string(r, 0, (k + 1).to_string()).map_err(|e| e.to_string())?;
                     ws.write_string(r, 1, t.as_str()).map_err(|e| e.to_string())?;
                     ws.write_string(r, 2, if k == 0 { "HOLD".to_string() } else { format!("Demo service {}", k + 1) }).map_err(|e| e.to_string())?;
-                    r += 1;
                 }
                 wb.save_to_buffer().map_err(|e| e.to_string())?
             } else {
