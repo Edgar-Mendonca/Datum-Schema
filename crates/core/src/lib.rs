@@ -49,6 +49,7 @@ pub mod cleanup;
 pub mod clientlist;
 pub mod drawing;
 pub mod drafting;
+pub mod package;
 pub mod pdfin;
 pub mod pfd;
 pub mod pipes;

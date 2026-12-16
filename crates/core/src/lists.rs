@@ -39,7 +39,7 @@ pub struct List {
     pub heads: Vec<usize>,
 }
 
-pub const KINDS: [(&str, &str); 22] = [("io_list", "I/O list"), ("alarms", "Alarms and trips"), ("accepted", "Accepted problems"), ("testpacks", "Test packs"), ("hazop", "HAZOP worksheet"), ("hazop_recs", "HAZOP recommendations"), ("register", "Tag register"), ("safety", "Safety analysis"), ("loads", "Electrical load list"), ("completeness", "Data completeness"), ("lines", "Line list"), ("streams", "Stream list"), ("io", "I/O summary"), ("takeoff", "Valve and fitting take-off"), ("comments", "Review comments"), ("jbs", "Junction boxes"), ("cables", "Cable schedule"), ("ioalloc", "I/O allocation"), ("equipment", "Equipment list"), ("instruments", "Instrument index"), ("valves", "Valve list"), ("datasheets", "Datasheet index")];
+pub const KINDS: [(&str, &str); 25] = [("tieins", "Tie-in schedule"), ("trips", "Trip & interlock summary"), ("utilities", "Utility summary"), ("io_list", "I/O list"), ("alarms", "Alarms and trips"), ("accepted", "Accepted problems"), ("testpacks", "Test packs"), ("hazop", "HAZOP worksheet"), ("hazop_recs", "HAZOP recommendations"), ("register", "Tag register"), ("safety", "Safety analysis"), ("loads", "Electrical load list"), ("completeness", "Data completeness"), ("lines", "Line list"), ("streams", "Stream list"), ("io", "I/O summary"), ("takeoff", "Valve and fitting take-off"), ("comments", "Review comments"), ("jbs", "Junction boxes"), ("cables", "Cable schedule"), ("ioalloc", "I/O allocation"), ("equipment", "Equipment list"), ("instruments", "Instrument index"), ("valves", "Valve list"), ("datasheets", "Datasheet index")];
 
 /// (key, label, quantity, editable)
 type Spec = (&'static str, &'static str, &'static str, bool);
@@ -79,6 +79,9 @@ pub fn build(p: &Project, kind: &str) -> Result<List, String> {
         "accepted" => return Ok(crate::checks::accepted_list(p)),
         "io_list" => return Ok(crate::controlsys::io_list(p)),
         "alarms" => return Ok(crate::controlsys::alarms(p)),
+        "tieins" => return Ok(crate::package::tieins(p)),
+        "trips" => return Ok(crate::package::trips(p)),
+        "utilities" => return Ok(crate::package::utilities(p)),
         k if k.starts_with("find:") => return crate::query::list(p, &k[5..]),
         k if k == "testpacks" || k.starts_with("testpack:") => return crate::testpack::list(p, k),
         _ => {}
@@ -107,7 +110,6 @@ pub fn build(p: &Project, kind: &str) -> Result<List, String> {
                 ("flow", "Flow", "flow", true), ("v", "Velocity", "velocity", false), ("dp100", "ΔP", "dp100", false), ("dp", "ΔP total", "dp", false), ("status", "Hydraulics", "", false),
                 ("design_p", "Design P", "press", true), ("design_t", "Design T", "temp", true), ("oper_p", "Oper P", "press", true), ("oper_t", "Oper T", "temp", true),
                 ("density", "Density", "density", true), ("viscosity", "Viscosity", "visc", true), ("length", "Length", "length", true),
-                ("ins_type", "Insulation", "", true), ("ins_thk", "Ins. thickness", "thk", true), ("tracing", "Tracing", "", true),
                 ("ins_type", "Insulation", "", true), ("ins_thk", "Ins. thk", "thk", true), ("tracing", "Tracing", "", true), ("test_p", "Test P", "press", true), ("area", "Area", "", false), ("sheet", "Sheet", "", false),
             ];
             let hyd: Vec<Option<Hyd>> = hydraulics::all(p, &net);
