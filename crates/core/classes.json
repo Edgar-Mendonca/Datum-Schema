@@ -1946,6 +1946,16 @@
    "attributes": []
   },
   {
+   "name": "Gearbox",
+   "label": "Gearbox",
+   "parent": "Equipment",
+   "symbols": [
+    "gearbox"
+   ],
+   "prefix": "GB",
+   "attributes": []
+  },
+  {
    "name": "ElectricMotor",
    "label": "Electric motor",
    "parent": "Driver",

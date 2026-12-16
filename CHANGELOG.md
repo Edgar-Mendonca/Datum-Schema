@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.24 — 2026-12-16
+
+A whole set of old drawings converted at once.
+
+**A set of drawings at once.** Convert Old P&ID now takes several DXF, DWG or PDF files chosen together. Their blocks are reviewed once for the whole set, and each drawing becomes a sheet of its own, numbered from its title block. The dialog lists the drawings and says which one it is on. A drawing that cannot be read is named and the rest are converted. Off-page connectors are paired across the set by the drawing each names, and the same drawing number on two sheets is pointed out. Undo takes the whole set back.
+
+**Converting old drawings:**
+- An orifice plate with its flow element's bubble beside it takes the bubble's FE tag; the bubble becomes the FT of the same number.
+- Equipment drawn as a box labelled "GEAR BOX" becomes a gearbox, a new symbol.
+- With no label in the title block, the drawing number is the text shaped like one, not a tie-in's or a tag's larger label.
+
 ## 0.11.23 — 2026-12-16
 
 The lists a package is handed over with, and DEXPI 2.0 that carries the plant's data.

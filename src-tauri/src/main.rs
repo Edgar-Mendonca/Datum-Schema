@@ -448,11 +448,45 @@ async fn legend_scan(app: AppHandle, path: Option<String>) -> R<Option<LibView>>
 /// The old drawing waiting to be converted (its file name and text), between the scan and the
 /// conversion.
 static PENDING: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+/// Several drawings read to convert together (0.11.24): (name, text).
+static PENDING_MANY: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Reads an old P&ID (DXF or PDF) for the review: its blocks and shapes with the symbols suggested.
 #[tauri::command]
 async fn convert_scan(app: AppHandle, path: Option<String>) -> R<Option<(String, datum_core::convert::Scan)>> {
-    let Some(path) = path.map(PathBuf::from).or_else(|| pick(&app, "Old P&ID (DXF, DWG, or a PDF drawn by a CAD program)", &["dxf", "dwg", "pdf"])) else { return Ok(None) };
+    PENDING_MANY.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let paths: Vec<PathBuf> = match path {
+        Some(p) => vec![PathBuf::from(p)],
+        None => app.dialog().file().add_filter("Old P&IDs (DXF, DWG, or PDFs drawn by a CAD program): choose one or several", &["dxf", "dwg", "pdf"]).blocking_pick_files().unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).collect(),
+    };
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    // Several: read them all, review their blocks together, convert them as one set.
+    if paths.len() > 1 {
+        let n = paths.len();
+        doing(&app, Some(&format!("reading {n} drawings to convert")));
+        let job = tauri::async_runtime::spawn_blocking(move || {
+            deep(move || {
+                let mut files = vec![];
+                for path in &paths {
+                    let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let bytes = std::fs::read(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+                    files.push((name.clone(), datum_core::dxfin::source_checked(&bytes).map_err(|e| format!("{name}: {e}"))?));
+                }
+                let scan = datum_core::convert::scan_many(&files)?;
+                Ok((files, scan))
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        doing(&app, None);
+        let (files, scan) = job?;
+        *PENDING_MANY.lock().unwrap_or_else(|e| e.into_inner()) = files;
+        return Ok(Some((format!("{n} drawings"), scan)));
+    }
+    let path = paths.into_iter().next().unwrap_or_default();
     let text = datum_core::dxfin::source_checked(&std::fs::read(&path).map_err(|e| format!("Could not open {}: {e}", path.display()))?)?;
     let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     doing(&app, Some(&format!("reading {name} ({} KB) to convert", text.len() / 1024)));
@@ -471,7 +505,8 @@ async fn convert_scan(app: AppHandle, path: Option<String>) -> R<Option<(String,
 async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections::BTreeMap<String, String>, pages: Option<Vec<usize>>, look: Option<datum_core::convert::Look>) -> R<(Out, datum_core::convert::Report)> {
     use tauri::Emitter;
     let look = look.unwrap_or_default();
-    let (name, text) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("Read a drawing first.")?;
+    let many: Vec<(String, String)> = PENDING_MANY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (name, text) = if many.is_empty() { PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("Read a drawing first.")? } else { (format!("{} drawings", many.len()), String::new()) };
     datum_core::convert::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     let tell = app.clone();
     datum_core::convert::on_progress(Some(Box::new(move |done, of| { let _ = tell.emit("convert-progress", (done, of)); })));
@@ -480,7 +515,8 @@ async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections:
     doing(&app, Some(&format!("converting {name}, pages {}, as {look:?}", pages.as_ref().map(|v| v.iter().map(|n| (n + 1).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_else(|| "all".into()))));
     let job = tauri::async_runtime::spawn_blocking(move || {
         deep(move || {
-            let (q, created) = datum_core::doc::Doc::run(&base, Op::ConvertDxf { text, name, map, pages, look })?;
+            let op = if many.is_empty() { Op::ConvertDxf { text, name, map, pages, look } } else { Op::ConvertMany { files: many, map, look } };
+            let (q, created) = datum_core::doc::Doc::run(&base, op)?;
             Ok((base, q, created, datum_core::convert::last_report().unwrap_or_default()))
         })
     })

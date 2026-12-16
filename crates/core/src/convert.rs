@@ -36,6 +36,8 @@ pub struct Scan {
     pub warnings: Vec<String>,
     /// A PDF's pages, to choose from (empty for a DXF or DWG).
     pub pages: Vec<crate::pdfin::PageInfo>,
+    /// The drawings of a set read together (0.11.24; empty for one drawing).
+    pub files: Vec<String>,
 }
 
 /// What a conversion did.
@@ -64,7 +66,180 @@ pub struct Report {
     /// Nozzles made where pipes meet equipment drawn as boxes (0.11.23).
     #[serde(default)]
     pub nozzles: usize,
+    /// Each drawing of a set converted together (0.11.24).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileReport>,
+    /// The drawing number its title block gives (before a free one is chosen for the sheet).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub number_read: String,
     pub notes: Vec<String>,
+}
+
+/// Several drawings read for one review (0.11.24): their blocks counted together, their lines and
+/// texts added up, each drawing's warnings named.
+pub fn scan_many(files: &[(String, String)]) -> Result<Scan, String> {
+    let mut all = Scan::default();
+    for (name, text) in files {
+        let s = scan(text).map_err(|e| format!("{name}: {e}"))?;
+        for b in s.blocks {
+            match all.blocks.iter_mut().find(|x| x.block == b.block) {
+                Some(x) => x.count += b.count,
+                None => all.blocks.push(b),
+            }
+        }
+        all.lines += s.lines;
+        all.texts += s.texts;
+        all.warnings.extend(s.warnings.into_iter().map(|w| format!("{name}: {w}")));
+        all.files.push(name.clone());
+    }
+    all.blocks.sort_by_key(|b| std::cmp::Reverse(b.count));
+    Ok(all)
+}
+
+/// An orifice plate drawn with a flow element's bubble beside it (0.11.24): the plate is the
+/// element, so it takes the bubble's FE tag, and the bubble, the transmitter it feeds, becomes FT
+/// of the same number. Left as drawn when that FT is already another symbol's.
+fn pair_orifices(p: &mut Project, placed: &[u32], untagged: &[u32], taken: &mut HashSet<String>, notes: &mut Vec<String>) {
+    let at = |p: &Project, id: u32| p.item(id).map(|i| ([i.x, i.y], i.sym.clone(), i.obj));
+    let plates: Vec<u32> = placed.iter().copied().filter(|id| at(p, *id).is_some_and(|(_, s, o)| s == "orifice" && untagged.contains(id) && p.objects.iter().any(|x| x.id == o))).collect();
+    let mut paired = 0;
+    let mut used: HashSet<u32> = HashSet::new();
+    for plate in plates {
+        let Some((c, _, pobj)) = at(p, plate) else { continue };
+        let fe = |t: &str| { let u = t.to_uppercase(); u.strip_prefix("FE").filter(|r| r.starts_with(['-', ' ', '_']) || r.starts_with(|ch: char| ch.is_ascii_digit())).map(|r| r.trim_start_matches(['-', ' ', '_']).to_string()) };
+        let bubble = placed.iter().copied().filter(|id| !used.contains(id)).filter_map(|id| {
+            let (q, sym, obj) = at(p, id)?;
+            let is_inst = symbols::get(&sym).is_some_and(|s| s.cat == crate::symbols::Cat::Instrument);
+            let tag = p.objects.iter().find(|x| x.id == obj)?.tag.clone();
+            let n = fe(&tag)?;
+            (is_inst && dist(q, c) < 30.0 && !n.is_empty()).then_some((id, obj, tag, n, dist(q, c)))
+        }).min_by(|a, b| a.4.total_cmp(&b.4));
+        let Some((id, bobj, fetag, n, _)) = bubble else { continue };
+        let ft = format!("FT-{n}");
+        if taken.contains(&ft) && !ft.contains("XX") {
+            continue;
+        }
+        used.insert(id);
+        taken.insert(ft.clone());
+        if let Some(o) = p.objects.iter_mut().find(|x| x.id == bobj) {
+            o.tag = ft;
+        }
+        if let Some(o) = p.objects.iter_mut().find(|x| x.id == pobj) {
+            o.tag = fetag;
+        }
+        paired += 1;
+    }
+    if paired > 0 {
+        notes.push(format!("{paired} orifice plates took the FE tag of the bubble beside them; the bubble became the FT of the same number."));
+    }
+}
+
+/// What each drawing of a set came to (0.11.24).
+#[derive(Clone, Debug, Serialize, PartialEq, Default)]
+pub struct FileReport {
+    pub name: String,
+    pub sheets: Vec<u32>,
+    pub symbols: usize,
+    pub tagged: usize,
+    pub lines: usize,
+    pub line_numbers: usize,
+    pub open_ends: usize,
+    pub drawn: usize,
+    /// The drawing number its title block gives.
+    pub number: String,
+    /// Why it could not be converted (the others still are).
+    pub error: String,
+}
+
+/// Converts several drawings (DXF, DWG as DXF text, PDF: every page) into new sheets in one go:
+/// each drawing on its own sheet or sheets, one after another, the progress told per drawing;
+/// a drawing that cannot be read is reported and the rest converted. Off-page connectors are then
+/// paired across the whole set by the drawing each one names.
+pub fn convert_many(p: &mut Project, files: &[(String, String)], map: &BTreeMap<String, String>, look: Look, created: &mut Vec<u32>) -> Result<Report, String> {
+    if files.is_empty() {
+        return Err("Choose at least one drawing to convert.".into());
+    }
+    let blank = (p.sheets.len() == 1 && p.items.is_empty() && p.lines.is_empty() && p.notes.is_empty() && p.objects.is_empty()).then(|| p.sheets[0].id).filter(|_| p.sheets[0].underlay.is_none() && p.sheets[0].drawing.is_empty());
+    let mut all = Report::default();
+    let mut per: Vec<FileReport> = vec![];
+    let n = files.len();
+    for (k, (name, text)) in files.iter().enumerate() {
+        progress(k, n);
+        if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Stopped: nothing was converted.".into());
+        }
+        // A PDF: every page.
+        let pages: Option<Vec<usize>> = dxfin::pdf_bytes(text).and_then(|b| crate::pdfin::page_count(&b).ok()).map(|c| (0..c.min(200)).collect());
+        let before = (p.clone(), created.len());
+        let r = {
+            // Each drawing's own progress (its pages) is not told: the set's is.
+            let hold = PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let r = convert_as(p, text, name, map, pages.as_deref(), look, created);
+            *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = hold;
+            r
+        };
+        match r {
+            Ok(r) => {
+                per.push(FileReport { name: name.clone(), sheets: r.sheets.clone(), symbols: r.symbols, tagged: r.tagged, lines: r.lines, line_numbers: r.line_numbers, open_ends: r.open_ends, drawn: r.drawn, number: r.number_read.clone(), error: String::new() });
+                if all.sheets.is_empty() {
+                    all.sheet = r.sheet;
+                }
+                all.sheets.extend(r.sheets.iter().copied());
+                all.symbols += r.symbols;
+                all.tagged += r.tagged;
+                all.lines += r.lines;
+                all.joined_ends += r.joined_ends;
+                all.open_ends += r.open_ends;
+                all.split += r.split;
+                all.line_numbers += r.line_numbers;
+                all.outlines += r.outlines;
+                all.drawn += r.drawn;
+                all.nozzles += r.nozzles;
+                all.offpage.extend(r.offpage);
+                for (b, c) in r.left_out {
+                    match all.left_out.iter_mut().find(|x| x.0 == b) {
+                        Some(x) => x.1 += c,
+                        None => all.left_out.push((b, c)),
+                    }
+                }
+            }
+            Err(e) => {
+                // Nothing of a drawing that failed half way stays.
+                *p = before.0;
+                created.truncate(before.1);
+                per.push(FileReport { name: name.clone(), error: e, ..FileReport::default() });
+            }
+        }
+    }
+    progress(n, n);
+    if all.sheets.is_empty() {
+        return Err(format!("None of the drawings could be converted: {}", per.iter().map(|f| format!("{}: {}", f.name, f.error)).collect::<Vec<_>>().join("; ")));
+    }
+    // The blank sheet a new project starts with goes when the set has sheets of its own.
+    if let Some(id) = blank {
+        p.sheets.retain(|s| s.id != id);
+    }
+    let paired = pair_offpage(p, &all.offpage);
+    // Two drawings with the same number (a train drawn twice, a sheet in two files): said, so one can go.
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for f in per.iter().filter(|f| !f.number.is_empty()) {
+        *seen.entry(f.number.to_uppercase()).or_default() += 1;
+    }
+    let twice: Vec<&String> = seen.iter().filter(|x| *x.1 > 1).map(|x| x.0).collect();
+    all.notes.push(format!("{} of {} drawings converted into {} sheets: {} symbols, {} lines, {} line numbers.", per.iter().filter(|f| f.error.is_empty()).count(), n, all.sheets.len(), all.symbols, all.lines, all.line_numbers));
+    for f in &per {
+        all.notes.push(if f.error.is_empty() { format!("{}: {} sheet{}, {} symbols ({} tagged), {} lines, {} line numbers, {} ends open.", f.name, f.sheets.len(), if f.sheets.len() == 1 { "" } else { "s" }, f.symbols, f.tagged, f.lines, f.line_numbers, f.open_ends) } else { format!("{}: not converted: {}", f.name, f.error) });
+    }
+    if paired > 0 {
+        all.notes.push(format!("{paired} pairs of off-page connectors joined across the drawings, by the drawing each one names."));
+    }
+    if !twice.is_empty() {
+        all.notes.push(format!("The same drawing number on more than one sheet: {} (a sheet in two files, or one train drawn as another: delete the one not wanted).", twice.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    all.left_out.sort_by_key(|x| std::cmp::Reverse(x.1));
+    all.files = per;
+    LAST.with(|l| *l.borrow_mut() = Some(all.clone()));
+    Ok(all)
 }
 
 /// The symbol a block stands for: a library symbol of that block name, else a suggestion from the
@@ -258,7 +433,7 @@ pub fn scan(text: &str) -> Result<Scan, String> {
     if !skipped.is_empty() {
         warnings.push(format!("Not read: {}.", skipped.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", ")));
     }
-    Ok(Scan { blocks, lines, texts, warnings, pages })
+    Ok(Scan { blocks, lines, texts, warnings, pages, files: vec![] })
 }
 
 fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -693,7 +868,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     exec_op(p, Op::AddSheet { sheet }, &mut out)?;
     let sid = out[0];
     created.extend(out);
-    let mut rep = Report { sheet: sid, sheets: vec![sid], ..Report::default() };
+    let mut rep = Report { sheet: sid, sheets: vec![sid], number_read: tb.number.clone(), ..Report::default() };
 
     // Texts (for tags and line numbers), in sheet millimetres.
     let mut texts: Vec<([f64; 2], String, bool)> = d.ents.iter().filter_map(|e| match e { Ent::Text { p, s, .. } => Some((to(*p), s.trim().to_string(), false)), _ => None }).collect();
@@ -707,6 +882,8 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     // Equipment drawn as a box: its symbol and the box (sheet millimetres), for nozzles where pipes meet it.
     let mut boxes: Vec<(u32, [f64; 4])> = vec![];
     let mut clashed: Vec<String> = vec![];
+    // Symbols the drawing gave no tag (an orifice plate beside its FE bubble, 0.11.24).
+    let mut untagged: Vec<u32> = vec![];
     let mut again = 0;
     for e in &d.ents {
         let Ent::Insert { name: block, p: at, sx, sy, rot, attribs } = e else { continue };
@@ -759,8 +936,12 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             rep.tagged += 1;
             again += 1;
         }
+        let drawn_tag = tag.is_some() || same.is_some();
         if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: same }, &mut o).is_ok() {
             rep.symbols += 1;
+            if !drawn_tag {
+                untagged.extend(o.first().copied());
+            }
             became.push((block.clone(), *at));
             if let Some(b) = attribs.iter().find(|a| a.tag == "BOX").map(|a| a.value.split_whitespace().filter_map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 4) {
                 let (a, c) = (to([b[0], b[1]]), to([b[2], b[3]]));
@@ -785,6 +966,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             created.extend(o);
         }
     }
+    pair_orifices(p, &placed, &untagged, &mut taken, &mut notes);
     rep.left_out = left.into_iter().collect();
     rep.left_out.sort_by_key(|x| std::cmp::Reverse(x.1));
 
@@ -1467,6 +1649,38 @@ pub(crate) mod tests {
     use super::*;
     use crate::doc::Doc;
 
+    /// A set of drawings converted together (0.11.24): each on its own sheet, a broken one reported
+    /// and the rest converted, the same drawing twice said, all undone as one.
+    #[test]
+    fn a_set_of_drawings_converts_together() {
+        let pump = crate::examples::get("pump").unwrap();
+        let comp = crate::examples::get("compressor").unwrap();
+        let files = vec![
+            ("PID-100.dxf".to_string(), crate::dxf::write(&pump, &pump.sheets[0])),
+            ("PID-200.dxf".to_string(), crate::dxf::write(&comp, &comp.sheets[0])),
+            ("broken.dxf".to_string(), "not a drawing".to_string()),
+            ("PID-100 copy.dxf".to_string(), crate::dxf::write(&pump, &pump.sheets[0])),
+        ];
+        let s = scan_many(&files[..2]).unwrap();
+        assert!(s.blocks.iter().any(|b| b.block == "SYM_PUMP_CENT") && s.blocks.iter().any(|b| b.block == "SYM_COMP_CENT"), "{:?}", s.blocks);
+        let mut d = Doc::new(Project::new());
+        d.apply(Op::ConvertMany { files: files.clone(), map: suggested(&s), look: Look::Drawing }).unwrap();
+        let r = last_report().unwrap();
+        assert_eq!(r.files.len(), 4);
+        assert_eq!(r.files.iter().filter(|f| f.error.is_empty()).count(), 3);
+        assert!(!r.files[2].error.is_empty());
+        assert_eq!(d.p.sheets.len(), 3, "one sheet a drawing converted, the new project's blank sheet gone");
+        assert!(r.files[0].symbols >= 15 && r.files[1].symbols >= 15);
+        assert!(r.notes.iter().any(|n| n.contains("same drawing number")), "{:?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.starts_with("broken.dxf: not converted")));
+        d.undo();
+        assert_eq!(d.p.sheets.len(), 1, "undone as one");
+        // Nothing readable: an error, nothing changed.
+        let mut q = Project::new();
+        assert!(convert_many(&mut q, &files[2..3], &BTreeMap::new(), Look::Drawing, &mut vec![]).is_err());
+        assert!(convert_many(&mut q, &[], &BTreeMap::new(), Look::Drawing, &mut vec![]).is_err());
+    }
+
     /// A block P&ID drawn without blocks (0.11.22): loose outlines read as valves, a check valve, a
     /// relief valve, tie-ins and equipment, the lines' services from the drawing's own legend.
     #[test]
@@ -1498,6 +1712,10 @@ pub(crate) mod tests {
         // An orifice plate: two short bars across the line, close together.
         poly("EQ", 7, &[[99.3, 97.8], [99.3, 102.2]], false);
         poly("EQ", 7, &[[100.7, 97.8], [100.7, 102.2]], false);
+        // Its flow element's bubble above it (letters over number): the plate takes FE, the bubble FT.
+        let circle = "0\nCIRCLE\n8\nINST\n62\n7\n10\n100.0\n20\n114.0\n40\n5.0\n";
+        t("FE", 100.0, 115.2, 2.0);
+        t("1203", 100.0, 112.0, 2.0);
         // A pipe from the cooler's box (below): a nozzle where it meets the box.
         poly("PROC", 1, &[[140.0, 45.0], [180.0, 45.0]], false);
         poly("PROC", 1, &[[34.0, 80.0], [34.0, 92.0]], false);
@@ -1515,7 +1733,7 @@ pub(crate) mod tests {
         poly("LEG", 1, &[[220.0, 140.0], [235.0, 140.0]], false);
         let mut leg = String::new();
         leg += "0\nTEXT\n8\nTEXT\n62\n7\n10\n240\n20\n139.5\n40\n1.5\n1\nPROCESS GAS (TEST)\n";
-        let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{e}{solid}{text}{leg}0\nENDSEC\n0\nEOF\n");
+        let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{e}{solid}{circle}{text}{leg}0\nENDSEC\n0\nEOF\n");
         let mut p = Project::new();
         let r = convert_as(&mut p, &dxf, "block.dxf", &suggested(&scan(&dxf).unwrap()), None, Look::Drawing, &mut vec![]).unwrap();
         let syms: Vec<(String, String)> = p.items.iter().filter(|i| i.sheet == r.sheet).map(|i| (i.base_key(), p.tag_of(i).to_string())).collect();
@@ -1525,7 +1743,9 @@ pub(crate) mod tests {
         assert!(has("hx_fixed", "EX-XXXX-XX"), "a labelled box is the equipment its words name, its tag kept to be numbered: {syms:?}");
         let cooler = p.items.iter().find(|i| i.base_key() == "hx_fixed").unwrap();
         assert!(cooler.scale > 1.5, "sized to its box: {}", cooler.scale);
-        assert!(has("orifice", ""), "two bars across a line are an orifice plate: {syms:?}");
+        assert!(has("orifice", "FE-1203"), "two bars across a line are an orifice plate, the FE bubble's tag its own: {syms:?}");
+        assert!(syms.iter().any(|(s, t)| s != "orifice" && t == "FT-1203"), "the bubble is the transmitter: {syms:?}");
+        assert!(r.notes.iter().any(|n| n.contains("orifice plates took")), "{:?}", r.notes);
         assert_eq!(r.nozzles, 1, "a nozzle only where no connection of the symbol is near the pipe's end");
         assert_eq!(p.lines.iter().filter(|l| [&l.a, &l.b].iter().any(|e| e.item().is_some_and(|x| x.0 == cooler.id))).count(), 2);
         assert!(p.lines.iter().any(|l| [&l.a, &l.b].iter().any(|e| e.item().is_some_and(|x| x.0 == cooler.id))), "the pipe ends on the cooler");
@@ -1539,6 +1759,8 @@ pub(crate) mod tests {
         assert_eq!(layer_service("PROCESS"), None);
         assert_eq!(crate::recognise::equipment_by_words("OIL AIR COOLER E-1"), Some("air_cooler"));
         assert_eq!(crate::recognise::equipment_by_words("DRY GAS SEALS"), None);
+        assert_eq!(crate::recognise::equipment_by_words("MAIN GEAR BOX"), Some("gearbox"));
+        assert_eq!(crate::recognise::equipment_by_words("GEAR COUPLING"), None);
         assert!(tag_like("PCV-XXXX") && tag_like("TX-XXXX-XX") && !tag_like("XXXX") && !tag_like("NOTE-XX X"));
     }
 

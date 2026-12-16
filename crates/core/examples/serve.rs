@@ -18,6 +18,8 @@ struct St {
     pending_name: String,
     /// The file the next "pick a file" stands for: pdf, png, or (none) the pump example's DXF.
     pick: Option<String>,
+    /// Several drawings read to convert together.
+    many: Vec<(String, String)>,
 }
 
 fn out(s: &St, created: Vec<u32>, warnings: Vec<String>) -> Value {
@@ -50,6 +52,16 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
         "convert_scan" => {
             // The test cannot pick a file: it converts the pump example's sheet, as DXF, or a
             // four-page PDF set when the test said so.
+            // Several drawings at once (the test says "many"): the pump and compressor sheets.
+            if s.pick.as_deref() == Some("many") {
+                s.pick = None;
+                let (pump, comp) = (examples::get("pump").ok_or("no example")?, examples::get("compressor").ok_or("no example")?);
+                let files = vec![("PID-100.dxf".to_string(), datum_core::dxf::write(&pump, &pump.sheets[0])), ("PID-200.dxf".to_string(), datum_core::dxf::write(&comp, &comp.sheets[0]))];
+                let scan = datum_core::convert::scan_many(&files)?;
+                s.many = files;
+                return Ok(json!(["2 drawings", scan]));
+            }
+            s.many.clear();
             let (name, text) = match s.pick.take().as_deref() {
                 Some("pdf") => ("old-set.pdf".to_string(), datum_core::dxfin::source(&datum_core::pdfin::sample_pages(4))),
                 // A file of one's own, to look at a drawing in the window: DATUM_PICK=path.
@@ -69,6 +81,14 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             json!([name, scan])
         }
         "convert_apply" => {
+            if !s.many.is_empty() {
+                let map: std::collections::BTreeMap<String, String> = serde_json::from_value(a["map"].clone()).map_err(|e| e.to_string())?;
+                let look: datum_core::convert::Look = serde_json::from_value(a["look"].clone()).unwrap_or_default();
+                let files = std::mem::take(&mut s.many);
+                let created = s.doc.apply(datum_core::doc::Op::ConvertMany { files, map, look })?;
+                let rep = datum_core::convert::last_report().unwrap_or_default();
+                return Ok(json!([out(s, created, vec![]), rep]));
+            }
             let text = s.pending.clone().ok_or("Read a drawing first.")?;
             let map: std::collections::BTreeMap<String, String> = serde_json::from_value(a["map"].clone()).map_err(|e| e.to_string())?;
             let pages: Option<Vec<usize>> = serde_json::from_value(a["pages"].clone()).unwrap_or(None);
@@ -426,7 +446,7 @@ fn main() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist");
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("port in use");
     let opts = json!({ "autosave": 0, "beta": false, "theme": "light", "openLast": false, "units": "SI", "grid": true, "paper": "sheet", "company": "", "defaults": null });
-    let mut st = St { doc: Doc::new(Project::new()), opts, exports: vec![], pending: None, pending_name: String::new(), pick: None };
+    let mut st = St { doc: Doc::new(Project::new()), opts, exports: vec![], pending: None, pending_name: String::new(), pick: None, many: vec![] };
     println!("ready on {port}");
     for stream in listener.incoming().flatten() {
         let mut r = BufReader::new(&stream);

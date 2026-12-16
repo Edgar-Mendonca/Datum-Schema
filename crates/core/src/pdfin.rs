@@ -564,6 +564,14 @@ fn number_like(s: &str) -> bool {
     digits >= 3 && seps >= 1 && (6..=60).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
 }
 
+/// How much a text looks like a drawing number rather than a tag: 2 for three parts or more
+/// ("A-100-PID-001"), 0 for a tag's shape (letters, a dash, a number: "TP-0101", "PCV-1201").
+fn drawing_number_like(s: &str) -> u8 {
+    let parts = s.split(['-', '_', '.', '/']).filter(|p| !p.is_empty()).count();
+    let tag = parts == 2 && s.split_once(['-', '_']).is_some_and(|(a, b)| (1..=5).contains(&a.len()) && a.chars().all(|c| c.is_ascii_alphabetic()) && b.chars().next().is_some_and(|c| c.is_ascii_digit()));
+    if parts >= 3 { 2 } else if tag { 0 } else { 1 }
+}
+
 fn rev_like(s: &str) -> bool {
     (1..=3).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
@@ -623,7 +631,9 @@ pub fn title_block(d: &Dxf, w: f64, h: f64) -> TitleBlock {
         .or_else(|| best(&fields, &number_like))
         .or_else(|| best(&ours, &number_like))
         .or_else(|| best(&num_labels, &number_like))
-        .or_else(|| texts.iter().filter(|t| number_like(&t.2)).max_by(|a, b| a.1.total_cmp(&b.1).then(a.2.len().cmp(&b.2.len()))).map(|t| t.2.clone()))
+        // No label: the text most like a drawing number (several parts, not a tag or tie-in such as
+        // "TP-0101"), then the largest.
+        .or_else(|| texts.iter().filter(|t| number_like(&t.2)).max_by(|a, b| drawing_number_like(&a.2).cmp(&drawing_number_like(&b.2)).then(a.1.total_cmp(&b.1)).then(a.2.len().cmp(&b.2.len()))).map(|t| t.2.clone()))
         .unwrap_or_default();
     let rev_labels: Vec<&T> = texts.iter().filter(|t| { let u = up(&t.2); (u.starts_with("REV") && u.len() <= 9) || u.starts_with("REVISION:") }).collect();
     // A revision written in another field's text ("DWG NO: X-1   REV: A (DRAFT)").
@@ -870,5 +880,17 @@ pub(crate) mod tests {
             let _ = read(bad, 0);
             let _ = pages(bad, true);
         }
+    }
+
+    /// No label in the title block: the drawing number is the text shaped like one, not a tie-in's
+    /// or a tag's larger label beside it (0.11.24).
+    #[test]
+    fn an_unlabelled_number_is_the_one_shaped_like_a_drawing_number() {
+        let t = |x: f64, y: f64, h: f64, s: &str| Ent::Text { p: [x, y], h, s: s.into(), rot: 0.0, anchor: 0 };
+        let mut d = Dxf { ents: vec![t(700.0, 60.0, 9.0, "TP-0101"), t(720.0, 40.0, 7.0, "PCV-1201"), t(700.0, 20.0, 4.0, "AB-100-PID-0007")], layers: vec![String::new(); 3], ..Dxf::default() };
+        assert_eq!(title_block(&d, 842.0, 595.0).number, "AB-100-PID-0007");
+        d.ents.truncate(2);
+        assert_eq!(title_block(&d, 842.0, 595.0).number, "TP-0101", "with nothing better, the largest");
+        assert_eq!((drawing_number_like("X-1-2"), drawing_number_like("TP-0101"), drawing_number_like("100.200")), (2, 0, 1));
     }
 }

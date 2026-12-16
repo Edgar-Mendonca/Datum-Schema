@@ -1101,6 +1101,16 @@ const shots = process.env.SHOTS;
     await p.waitForSelector(".dsvg .dw [data-sid]", { timeout: 5000 }).catch(() => {});
     check("a DXF comes in as it looks: its drawing on its own layers and frame", !!s.drawing_rev && s.own_frame && (await p.$$(".dsvg .dw [data-sid]")).length > 50, JSON.stringify({ rev: !!s.drawing_rev, own: s.own_frame, n: (await p.$$(".dsvg .dw [data-sid]")).length })); }
 
+  // 77b. A set of drawings converted together (0.11.24): one review for all, a sheet each.
+  await openEx("Pump transfer");
+  await inv("test_pick", { kind: "many" });
+  await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvtbl");
+  check("a set lists its drawings and reviews their blocks together", (await p.$$(".cvfiles li")).length === 2 && ((await p.textContent(".cvtbl")) ?? "").includes("SYM_PUMP_CENT") && ((await p.textContent(".cvtbl")) ?? "").includes("SYM_COMP_CENT") && ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("2 drawings"));
+  { const n0 = (await project()).sheets.length;
+    await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(2500);
+    const q = await project();
+    check("each drawing of the set is a sheet of its own", q.sheets.length === n0 + 2 && q.sheets.slice(-2).every(s => q.items.filter(i => i.sheet === s.id).length >= 10), `${q.sheets.length - n0} sheets`); }
+
   // 78. A PDF behind a sheet, its tags placed; a scan behind a sheet.
   await openEx("Pump transfer");
   await inv("test_pick", { kind: "pdf" });

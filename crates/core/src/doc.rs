@@ -134,6 +134,8 @@ pub enum Op {
     MakeTestPacks,
     /// Turn an old DXF or PDF P&ID into a new live sheet: blocks become the symbols `map` names (block →
     /// symbol key; empty or missing: left out), lines are traced and joined.
+    /// Several drawings converted together (0.11.24): (name, text as `dxfin::source` gives it).
+    ConvertMany { files: Vec<(String, String)>, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default)] look: crate::convert::Look },
     ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default, skip_serializing_if = "Option::is_none")] pages: Option<Vec<usize>>, #[serde(default)] look: crate::convert::Look },
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
@@ -819,6 +821,9 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
             if p.settings.accepted.len() == n {
                 return Err("That problem was not accepted.".into());
             }
+        }
+        Op::ConvertMany { files, map, look } => {
+            crate::convert::convert_many(p, &files, &map, look, created)?;
         }
         Op::ConvertDxf { text, name, map, pages, look } => {
             crate::convert::convert_as(p, &text, &name, &map, pages.as_deref(), look, created)?;

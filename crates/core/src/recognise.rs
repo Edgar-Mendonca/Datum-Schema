@@ -126,6 +126,9 @@ pub(crate) fn arc_fit(pts: &[[f64; 2]]) -> Option<([f64; 2], f64, f64)> {
 pub(crate) fn equipment_by_words(words: &str) -> Option<&'static str> {
     let u = format!(" {} ", words.to_uppercase().replace(['/', ',', '(', ')', '.'], " "));
     let has = |w: &str| u.contains(&format!(" {w} "));
+    if has("GEARBOX") || has("GEAR BOX") {
+        return Some("gearbox");
+    }
     const NOT: [&str; 10] = ["CONSOLE", "SKID", "PANEL", "SEALS", "SEAL", "GEAR", "GEARBOX", "COUPLING", "CONTROLLER", "BASEPLATE"];
     if NOT.iter().any(|w| has(w)) {
         return None;
