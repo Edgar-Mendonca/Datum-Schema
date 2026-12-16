@@ -183,6 +183,34 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             s.exports.push(json!({ "kind": kind, "what": what, "text": text }));
             json!(format!("export.{kind}"))
         }
+        "import_client_list" => {
+            // The window picks no file here: a client's instrument index made from the project's
+            // own instruments, a title row above its header, one tag not drawn and one placeholder.
+            let bytes = if str_("path").is_empty() || str_("path") == "demo-lists.xlsx" {
+                let mut wb = rust_xlsxwriter::Workbook::new();
+                let ws = wb.add_worksheet();
+                ws.set_name("Instrument Index").map_err(|e| e.to_string())?;
+                ws.write_string(0, 0, "DEMO PROJECT - INSTRUMENT INDEX").map_err(|e| e.to_string())?;
+                for (c, h) in ["Item", "Tag No.", "Instrument Description", "Remarks"].iter().enumerate() {
+                    ws.write_string(2, c as u16, *h).map_err(|e| e.to_string())?;
+                }
+                let tags: Vec<String> = s.doc.p.items.iter().filter(|i| datum_core::symbols::get(&i.sym).is_some_and(|x| x.cat.instrument())).map(|i| s.doc.p.tag_of(i).to_string()).filter(|t| !t.is_empty()).collect();
+                let mut r = 3u32;
+                for (k, t) in tags.iter().chain(std::iter::once(&"ZT-9999".to_string())).enumerate() {
+                    ws.write_string(r, 0, (k + 1).to_string()).map_err(|e| e.to_string())?;
+                    ws.write_string(r, 1, t.as_str()).map_err(|e| e.to_string())?;
+                    ws.write_string(r, 2, if k == 0 { "HOLD".to_string() } else { format!("Demo service {}", k + 1) }).map_err(|e| e.to_string())?;
+                    r += 1;
+                }
+                wb.save_to_buffer().map_err(|e| e.to_string())?
+            } else {
+                std::fs::read(str_("path")).map_err(|e| e.to_string())?
+            };
+            let maps: Vec<datum_core::clientlist::SheetMap> = serde_json::from_value(a["maps"].clone()).unwrap_or_default();
+            let plan = datum_core::clientlist::plan(&s.doc.p, &bytes, &maps, a["create"].as_bool().unwrap_or(false))?;
+            json!(["demo-lists.xlsx", plan])
+        }
+        "client_list_fields" => serde_json::to_value(datum_core::clientlist::fields(&s.doc.p, &str_("kind"))).unwrap(),
         "import_list" => {
             // The window picks no file here: the last list exported, with one cell changed by the test.
             let bytes = std::fs::read(import_file().with_extension("list.xlsx")).map_err(|_| "Export a list to Excel first.".to_string())?;

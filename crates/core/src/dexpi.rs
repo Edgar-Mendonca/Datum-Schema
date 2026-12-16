@@ -361,7 +361,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     // Instrumentation functions: letters and loop number from the tag.
     for it in items.iter().filter(|i| roles[&i.id] == Role::Instrument) {
         let Some(o) = p.obj(it.obj) else { continue };
-        let (letters, n) = crate::tags::loop_of(&o.tag);
+        let (letters, n) = instrument_parts(&o.tag);
         let _ = writeln!(x.s, "  <ProcessInstrumentationFunction ID=\"{}\" TagName=\"{}\" ComponentClass=\"ProcessInstrumentationFunction\">", pif_id(it), esc(&o.tag));
         x.pos("    ", it.x, it.y, it.rot, it.flip);
         let cat: String = letters.chars().take(1).collect();
@@ -506,6 +506,15 @@ pub(crate) fn symbol_for(class: &str, own: Option<&str>, fallback: &str) -> (Str
         return (s.to_string(), true);
     }
     (fallback.to_string(), false)
+}
+
+/// An instrument tag's letters and its number as written (leading zeros and a suffix kept:
+/// "FT-0084A" is FT and 0084A), for DEXPI's function category, functions and number.
+pub(crate) fn instrument_parts(tag: &str) -> (String, String) {
+    let t = tag.trim();
+    let letters: String = t.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_uppercase();
+    let rest = t[letters.len()..].trim_start_matches(['-', ' ', '_', '.']).to_string();
+    (letters, rest)
 }
 
 /// Reads a DEXPI file of either version: DEXPI 2.0 (DEXPI XML) or DEXPI 1.x (Proteus XML).

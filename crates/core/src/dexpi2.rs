@@ -480,7 +480,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         w.comps("ProcessInstrumentationFunctions");
         for it in &inst {
             let tag = p.obj(it.obj).map(|o| o.tag.clone()).unwrap_or_default();
-            let (letters, n) = crate::tags::loop_of(&tag);
+            let (letters, n) = crate::dexpi::instrument_parts(&tag);
             w.open(Some(&format!("PIF{}", it.id)), "Plant/Instrumentation.ProcessInstrumentationFunction");
             // What its lines do, from its side: they leave it (the other end is not an instrument
             // that holds them already).
@@ -1392,6 +1392,20 @@ mod tests {
 
     /// Every example out as DEXPI 2.0 and back: the same symbols, tags, turns and places, its lines
     /// joined as they were, its data in SI units.
+    /// An instrument number keeps its leading zeros and suffix both ways, in both versions.
+    #[test]
+    fn instrument_numbers_keep_their_zeros() {
+        let mut p = crate::examples::get("compressor").unwrap();
+        let inst = p.items.iter().find(|i| crate::symbols::get(&i.sym).is_some_and(|s| s.cat.instrument()) && !i.virt).unwrap().obj;
+        p.obj_mut(inst).unwrap().tag = "FT-0084A".into();
+        let s = p.sheets[0].clone();
+        let (q, _) = read(&write(&p, &s)).unwrap();
+        assert!(q.objects.iter().any(|o| o.tag == "FT-0084A"), "DEXPI 2.0");
+        let (q, _) = crate::dexpi::read_any(&crate::dexpi::write(&p, &s)).unwrap();
+        assert!(q.objects.iter().any(|o| o.tag == "FT-0084A"), "DEXPI 1.3");
+        assert_eq!(crate::dexpi::instrument_parts("PDT-0130 A"), ("PDT".into(), "0130 A".into()));
+    }
+
     #[test]
     fn examples_go_out_as_dexpi_2_and_come_back() {
         for name in crate::examples::list().iter().map(|e| e.id).collect::<Vec<_>>() {

@@ -218,6 +218,12 @@ async fn import_client_list(app: AppHandle, st: State<'_, St>, path: Option<Stri
     Ok(Some((path.display().to_string(), plan)))
 }
 
+/// The fields a client list's columns can fill, for the mapping editor: (key, label, quantity).
+#[tauri::command]
+fn client_list_fields(st: State<St>, kind: String) -> Vec<(String, String, String)> {
+    datum_core::clientlist::fields(&st.lock().doc.p, &kind)
+}
+
 /// The cause-and-effect matrix of the project's interlocks.
 #[tauri::command]
 fn cause_effect(st: State<St>) -> R<datum_core::cause::Matrix> {
@@ -1165,7 +1171,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, import_client_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, import_client_list, client_list_fields, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())

@@ -552,6 +552,23 @@ const shots = process.env.SHOTS;
   await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button[title='This sheet in the DEXPI P&ID exchange format (XML)']"); await p.waitForTimeout(300);
   check("DEXPI says it is for P&ID sheets", ((await p.textContent("#toast").catch(() => "")) || "").includes("P&ID exchange"));
 
+  // 35b. The project's own lists from Excel (0.11.22): an instrument index made elsewhere, read
+  // into the plant by tag; a placeholder never written; a row with nothing drawn made an object.
+  await openEx("Pump transfer");
+  await p.click(".tabs .file"); await p.click(".bs aside button:has-text('Import')"); await p.waitForTimeout(300);
+  await p.click(".bs .tile:has-text(\"The project's lists\")"); await p.waitForSelector(".dlg .imsum");
+  { const sum = (await p.textContent(".dlg .imsum")) ?? "";
+    check("a client's instrument index is read and matched by tag", /\d+ matched/.test(sum) && /1 with nothing drawn/.test(sum) && (await p.$$(".dlg .imtbl tbody tr")).length >= 1, sum);
+    check("its worksheet and columns are shown as read", ((await p.textContent(".dlg .clmap summary")) ?? "").includes("Instrument Index") && (await p.$$(".dlg .clmap select")).length >= 3);
+    await p.click(".dlg label:has-text('Make the instruments')"); await p.waitForTimeout(500);
+    const before = (await project()).objects.length;
+    await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500);
+    const q = await project();
+    check("the values are written, and the row with nothing drawn becomes an object", q.objects.some(o => Object.values(o.data ?? {}).some(v => JSON.stringify(v).includes("Demo service"))) && q.objects.length === before + 1 && q.objects.some(o => o.tag === "ZT-9999"), JSON.stringify(q.objects.length - before));
+    check("a placeholder is not written", !q.objects.some(o => Object.values(o.data ?? {}).some(v => JSON.stringify(v).includes("HOLD")))); }
+  await p.keyboard.press("Control+z"); await p.waitForTimeout(300);
+  check("undo takes the whole read back", !(await project()).objects.some(o => o.tag === "ZT-9999"));
+
   // 36. Issue a sheet at revision B, change it, compare and cloud the changes.
   await openEx("Pump transfer");
   await insp(); await p.click(".insp h4 button:has-text('Issue')"); await p.waitForSelector(".dlg");

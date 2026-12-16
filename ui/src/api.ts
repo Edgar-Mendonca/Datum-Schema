@@ -131,6 +131,11 @@ export interface Datasheet { obj: number; item: number; sheet: number; tag: stri
 /** One value of a datasheet import: set (will be written), same, conflict (lives on the line, vessel or drawing), bad. */
 export interface ImportChange { obj: number; tag: string; key: string; label: string; old: string; new: string; val: Val | null; kind: "set" | "same" | "conflict" | "bad"; note: string; sheet: string }
 export interface ImportPlan { changes: ImportChange[]; unmatched: string[]; unknown: string[]; sheets: number; used: number }
+/** A client's own list read into the plant (0.11.22, engine: clientlist.rs). */
+export interface ColMap { col: number; header: string; key: string; unit: string; known: boolean }
+export interface SheetMap { sheet: string; kind: string; header: number | null; cols: ColMap[] }
+export interface ListHit { sheet: string; row: number; kind: string; id: string; obj: number; by: string; note: string }
+export interface ClientPlan { maps: SheetMap[]; changes: ImportChange[]; matched: ListHit[]; no_object: ListHit[]; no_row: { kind: string; obj: number; tag: string }[]; new_objects: { sheet: string; row: number; class: string; tag: string; data: Record<string, Val> }[]; open: number; same: number; rows: number }
 export interface LoopInfo { key: string; tags: string[] }
 /** A loop member and its wiring, in the order of LOOP_WIRING. */
 export interface LoopMember { obj: number; item: number; sheet: number; tag: string; place: "field" | "system"; what: string; wiring: string[] }
