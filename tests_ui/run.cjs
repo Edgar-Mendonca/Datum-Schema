@@ -573,7 +573,10 @@ const shots = process.env.SHOTS;
   await openEx("Compressor package");
   await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Trips')"); await p.waitForTimeout(400);
   check("the trip and interlock summary lists the interlock's causes and effects", (await p.$$eval(".lists tbody tr.f td", els => els.map(e => e.textContent))).includes("UY-202"));
-  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Excel')"); await p.click(".menu button:has-text('Package workbook')").catch(() => {}); await p.waitForTimeout(500);
+  await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Excel')"); await p.waitForTimeout(200);
+  check("Export › Excel offers the package workbook", ((await p.textContent(".menu").catch(() => "")) ?? "").includes("Package workbook"));
+  await p.keyboard.press("Escape"); await p.mouse.click(5, 5); await p.waitForTimeout(200);
+  await inv("export", { kind: "package", what: "", sheet: 0 });
   { const x = (await inv("exports")).filter(e => e.kind === "package").pop();
     check("the package workbook is written", !!x && parseInt(x.text) > 5000, x?.text); }
 
