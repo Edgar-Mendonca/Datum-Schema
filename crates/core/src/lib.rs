@@ -46,6 +46,7 @@ pub mod query;
 pub mod recognise;
 pub mod tidy;
 pub mod cleanup;
+pub mod clientlist;
 pub mod drawing;
 pub mod drafting;
 pub mod pdfin;

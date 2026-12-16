@@ -203,6 +203,21 @@ async fn import_list(app: AppHandle, st: State<'_, St>) -> R<Option<datum_core::
     guard(|| datum_core::listin::plan(&st.lock().doc.p, &bytes)).map(Some)
 }
 
+/// What reading a client's own lists (instrument index, equipment list, line list, tie-in
+/// schedule) would change: the workbook's path and the plan, nothing written. Called again with
+/// the path and the mapping the window edited; `create` makes objects for rows with no object.
+#[tauri::command]
+async fn import_client_list(app: AppHandle, st: State<'_, St>, path: Option<String>, maps: Option<Vec<datum_core::clientlist::SheetMap>>, create: Option<bool>) -> R<Option<(String, datum_core::clientlist::Plan)>> {
+    let Some(path) = path.map(PathBuf::from).or_else(|| pick(&app, "Instrument, equipment, line or tie-in list (Excel)", &["xlsx"])) else { return Ok(None) };
+    let len = std::fs::metadata(&path).map_err(|e| format!("Could not open {}: {e}", path.display()))?.len();
+    if len > doc::MAX_FILE {
+        return Err(format!("{} is too large to read.", path.display()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    let plan = guard(|| datum_core::clientlist::plan(&st.lock().doc.p, &bytes, maps.as_deref().unwrap_or(&[]), create.unwrap_or(false)))?;
+    Ok(Some((path.display().to_string(), plan)))
+}
+
 /// The cause-and-effect matrix of the project's interlocks.
 #[tauri::command]
 fn cause_effect(st: State<St>) -> R<datum_core::cause::Matrix> {
@@ -1150,7 +1165,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, import_client_list, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())
