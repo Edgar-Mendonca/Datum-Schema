@@ -1728,6 +1728,9 @@ pub(crate) mod tests {
         poly("EQ", 7, &[[30.0, 10.0], [140.0, 10.0], [140.0, 80.0], [30.0, 80.0]], true);
         t("LUBE OIL COOLER", 85.0, 58.0, 2.2);
         t("EX-XXXX-XX", 85.0, 53.0, 2.0);
+        // A compressor's seals drawn as a labelled box (0.11.25).
+        poly("EQ", 7, &[[160.0, 10.0], [200.0, 10.0], [200.0, 30.0], [160.0, 30.0]], true);
+        t("DRY GAS SEALS", 180.0, 22.0, 2.0);
         // The legend: red is process gas.
         t("LEGEND", 220.0, 150.0, 2.5);
         poly("LEG", 1, &[[220.0, 140.0], [235.0, 140.0]], false);
@@ -1741,6 +1744,7 @@ pub(crate) mod tests {
         assert!(has("cv_pneu", "TCV-1201"), "a crossed bow tie with a dome is a control valve: {syms:?}");
         assert!(has("check", "") && has("psv", "PSV-1202") && has("offpage", "") && has("tiein", "TP-0101"), "{syms:?}");
         assert!(has("hx_fixed", "EX-XXXX-XX"), "a labelled box is the equipment its words name, its tag kept to be numbered: {syms:?}");
+        assert!(has("machine_aux", ""), "a box of seals is the machine's seal system: {syms:?}");
         let cooler = p.items.iter().find(|i| i.base_key() == "hx_fixed").unwrap();
         assert!(cooler.scale > 1.5, "sized to its box: {}", cooler.scale);
         assert!(has("orifice", "FE-1203"), "two bars across a line are an orifice plate, the FE bubble's tag its own: {syms:?}");
@@ -1758,7 +1762,9 @@ pub(crate) mod tests {
         assert_eq!(layer_service("N2-IA").as_deref(), Some("Nitrogen / instrument air"));
         assert_eq!(layer_service("PROCESS"), None);
         assert_eq!(crate::recognise::equipment_by_words("OIL AIR COOLER E-1"), Some("air_cooler"));
-        assert_eq!(crate::recognise::equipment_by_words("DRY GAS SEALS"), None);
+        assert_eq!(crate::recognise::equipment_by_words("DRY GAS SEALS"), Some("machine_aux"));
+        assert_eq!(crate::recognise::equipment_by_words("NDE BEARING"), Some("machine_aux"));
+        assert_eq!(crate::recognise::equipment_by_words("SEAL GAS PANEL"), None);
         assert_eq!(crate::recognise::equipment_by_words("MAIN GEAR BOX"), Some("gearbox"));
         assert_eq!(crate::recognise::equipment_by_words("GEAR COUPLING"), None);
         assert!(tag_like("PCV-XXXX") && tag_like("TX-XXXX-XX") && !tag_like("XXXX") && !tag_like("NOTE-XX X"));

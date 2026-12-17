@@ -16,6 +16,55 @@ pub fn key(nozzle: &str, field: &str) -> String {
     format!("nz.{}.{field}", nozzle.trim())
 }
 
+/// The nozzle names an object's data holds ("nz.<name>.<field>"), each once, in key order.
+pub fn names(d: &crate::model::Data) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for k in d.keys() {
+        let Some((n, f)) = k.strip_prefix("nz.").and_then(|r| r.rsplit_once('.')) else { continue };
+        if FIELDS.iter().any(|x| x.0 == f) && !n.trim().is_empty() && !out.iter().any(|o| o == n) {
+            out.push(n.to_string());
+        }
+    }
+    out
+}
+
+/// One nozzle's data: (field, value) for each field it has.
+pub fn fields(d: &crate::model::Data, name: &str) -> Vec<(&'static str, Val)> {
+    FIELDS.iter().filter_map(|(f, _)| d.get(&format!("nz.{name}.{f}")).map(|v| (*f, v.clone()))).collect()
+}
+
+/// Which of the data's nozzle names belongs to each of a symbol's process nozzles, given as
+/// (port index, port name) in order. A name goes to one nozzle only: its own name first, then the
+/// name a DEXPI file gives it ("N2 inlet", by port or by process connection), then its place
+/// ("N2", when no nozzle is called that).
+pub fn matched(d: &crate::model::Data, ports: &[(usize, &str)]) -> Vec<Option<String>> {
+    let all = names(d);
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let mut out: Vec<Option<String>> = vec![None; ports.len()];
+    let mut taken: Vec<&String> = vec![];
+    for pass in 0..2 {
+        for (k, (pi, q)) in ports.iter().enumerate() {
+            if out[k].is_some() {
+                continue;
+            }
+            let wanted: Vec<String> = if pass == 0 {
+                vec![q.to_string()]
+            } else {
+                let mut w = vec![format!("N{} {q}", pi + 1), format!("N{} {q}", k + 1)];
+                if !ports.iter().any(|(_, o)| same(o, &format!("N{}", k + 1))) {
+                    w.push(format!("N{}", k + 1));
+                }
+                w
+            };
+            if let Some(n) = all.iter().find(|n| !taken.contains(n) && wanted.iter().any(|w| same(n, w))) {
+                taken.push(n);
+                out[k] = Some(n.clone());
+            }
+        }
+    }
+    out
+}
+
 /// The project symbol an item would carry with its added nozzles.
 fn derived(p: &Project, it: &Item) -> Result<CustomSym, String> {
     // A symbol that already has added nozzles takes more on itself.
@@ -194,6 +243,21 @@ mod tests {
         // A second nozzle goes on the item's own symbol.
         a.apply(Op::AddNozzle { item: v.id, x: v.x - 30.0, y: v.y - 6.0, name: String::new() }).unwrap();
         assert_eq!(a.p.item(v.id).unwrap().sym, sa);
+    }
+
+    /// Data names go to nozzles once each: by the nozzle's name, by the name a DEXPI file gives
+    /// it, then by place; a name no nozzle has is left.
+    #[test]
+    fn data_names_are_matched_to_nozzles() {
+        let mut d = crate::model::Data::new();
+        for n in ["inlet", "N2 outlet", "N3", "N9", "n1"] {
+            d.insert(key(n, "size"), Val::Text("2".into()));
+        }
+        d.insert("nz.x.colour".into(), Val::Text("red".into()));
+        assert_eq!(names(&d), ["N2 outlet", "N3", "N9", "inlet", "n1"]);
+        let m = matched(&d, &[(0, "inlet"), (1, "outlet"), (3, "drain"), (4, "N1")]);
+        assert_eq!(m, [Some("inlet".into()), Some("N2 outlet".into()), Some("N3".into()), Some("n1".into())]);
+        assert_eq!(fields(&d, "N9"), [("size", Val::Text("2".into()))]);
     }
 
     #[test]

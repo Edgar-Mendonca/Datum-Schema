@@ -26,7 +26,7 @@
     }
   ],
   "highlights": [
-    "203 symbols of our own, following ISO 10628-2 and ISA-5.1, and any valve with any of eight actuators",
+    "204 symbols of our own, following ISO 10628-2 and ISA-5.1, and any valve with any of eight actuators",
     "A Selection tab and a quick bar with everything for what you pick; nothing opens or moves unless you ask",
     "Process flow diagrams: streams in diamonds, a stream table on the sheet, heat and mass balance checks",
     "A client's legend (DXF, DWG or PDF) becomes a symbol library, kept in one project or for all; draw a project to their standard and back, or draw the symbols that are missing",
@@ -181,7 +181,7 @@
         "0.11.22: old drawings without blocks converted (valves, check and relief valves, tie-ins, equipment boxes, line services from the legend), and the project's own lists from Excel read into the plant (done)",
         "0.11.23: the package workbook (instrument index, equipment list, line list, tie-in schedule, trips and interlocks, utilities) and DEXPI 2.0 carrying the plant's data (done)",
         "0.11.24: big projects: a set of drawings converted at once, each to its own sheet, off-page connectors paired across them (done)",
-        "0.11.25: more of what block P&IDs draw recognised; nozzle data on the nozzle; list rows not drawn yet carried into DEXPI",
+        "0.11.25: objects not yet drawn and nozzle data carried in DEXPI; bearing and seal boxes recognised (done)",
         "0.11.26: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]
     },

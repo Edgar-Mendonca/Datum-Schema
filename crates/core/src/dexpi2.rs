@@ -5,8 +5,11 @@
 //! measuring lines and the actuating systems of the valves they work. Objects' data goes into the
 //! model's own attributes where it has them (`ATTRS`); the rest, which DEXPI 2.0.1 has no
 //! attribute for, travels as notes (Core/Note, referred to by the object), so nothing is lost on
-//! the way back. Every line that is not a pipe is a signal conveying function, wherever its ends
-//! are: on an instrument, a valve's actuator, equipment, a pipe, another line or nothing. The
+//! the way back. A nozzle's size (on its node), rating and service are the nozzle's. Objects drawn
+//! on no sheet go with the sheet as `dexpi::undrawn` says, with no shape and their class in a
+//! note, and come back drawn nowhere. Every line that is not a pipe is a signal conveying
+//! function, wherever its ends are: on an instrument, a valve's actuator, equipment, a pipe,
+//! another line or nothing. The
 //! drawing: a shape for every symbol used, made from the symbol's own drawing, placed, turned and
 //! mirrored as on the sheet, and each line's route. Lengths are millimetres with y down, as on the sheet.
 //!
@@ -15,9 +18,9 @@
 //! number). The output is checked against the DEXPI XML Schema and the DEXPI model in CI
 //! (scripts/dexpi2_check.py); the DEXPI reference P&ID is read in the same tests.
 
-use crate::dexpi::{class_out, esc, location_of, num, role, Role};
+use crate::dexpi::{class_out, esc, ghost, location_of, num, role, Role};
 use crate::graph::{instrument_connection, obj_number};
-use crate::model::{End, Item, Kind, Line, Project, Sheet, Val};
+use crate::model::{End, Item, Kind, Line, Obj, Project, Sheet, Val};
 use crate::symbols::{self, Place, Prim};
 use std::collections::{HashMap, HashSet};
 
@@ -323,6 +326,12 @@ const NOTE_NUM: &str = "Datum Schema attribute (SI)";
 const NOTE_COMPOSED: &str = "Datum Schema composed line number";
 /// A signal or measuring line's kind where its class and conveying type do not say it.
 const NOTE_KIND: &str = "Datum Schema line kind";
+/// On a nozzle: the name its data is under.
+const NOTE_NOZZLE: &str = "Datum Schema nozzle";
+/// On an object drawn on no sheet: its class.
+const NOTE_UNDRAWN: &str = "Datum Schema object not drawn";
+/// The system holding the piping components drawn on no sheet.
+const NOT_DRAWN_SYSTEM: &str = "PNS_NOTDRAWN";
 
 /// Writes the values of `data` that `holder` carries in the model's attributes for `class`;
 /// returns the keys written.
@@ -380,7 +389,6 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     let by_id: HashMap<u32, &Item> = items.iter().map(|i| (i.id, *i)).collect();
     let roles: HashMap<u32, Role> = items.iter().map(|i| (i.id, role(p, i))).collect();
     let classes: HashMap<u32, String> = items.iter().map(|i| (i.id, class2(p, i, roles[&i.id]))).collect();
-    let short = |id: u32| classes[&id].rsplit('.').next().unwrap_or("").to_string();
     let routes = crate::view::routes(p, sheet.id, None);
     // Process ports of a symbol, in order: nozzle k and node k are the k-th.
     let process = |it: &Item| -> Vec<usize> { symbols::get(&it.sym).map(|s| s.ports.iter().enumerate().filter(|(_, q)| !q.signal).map(|(k, _)| k).collect()).unwrap_or_default() };
@@ -398,36 +406,68 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     w.string("OriginatingSystemVersion", env!("CARGO_PKG_VERSION"));
     w.comps("ConceptualModel");
     w.open(Some("PlantModel"), "Plant/PlantModel");
-    // Equipment.
-    let eq: Vec<&&Item> = items.iter().filter(|i| roles[&i.id] == Role::Equipment).collect();
+    // Equipment, and equipment drawn on no sheet (no shape; its class in a note).
+    let undrawn = crate::dexpi::undrawn(p, sheet);
+    let of_role = |r: Role| -> Vec<&Obj> { undrawn.iter().filter(|x| x.1 == r).map(|x| x.0).collect() };
+    let mut eq: Vec<(String, &Obj, Option<&Item>, String)> = items.iter().filter(|i| roles[&i.id] == Role::Equipment).filter_map(|i| Some((i.id.to_string(), p.obj(i.obj)?, Some(*i), classes[&i.id].clone()))).collect();
+    eq.extend(of_role(Role::Equipment).into_iter().map(|o| (format!("O{}", o.id), o, None, class2(p, &ghost(o), Role::Equipment))));
     if !eq.is_empty() {
         w.comps("TaggedPlantItems");
-        for it in &eq {
-            let Some(o) = p.obj(it.obj) else { continue };
-            let class = short(it.id);
-            w.open(Some(&format!("E{}", it.id)), &classes[&it.id]);
-            let d = data_of(it.obj);
+        for (id, o, it, cls) in &eq {
+            let class = cls.rsplit('.').next().unwrap_or("").to_string();
+            w.open(Some(&format!("E{id}")), cls);
+            let d = data_of(o.id);
             let mut done = vec![];
             if ATTRS.iter().any(|a| a.1 == H::Chamber && d.contains_key(a.0)) {
                 w.comps("Chambers");
-                w.open(Some(&format!("E{}_CH", it.id)), "Plant/ProcessEquipment.Chamber");
+                w.open(Some(&format!("E{id}_CH")), "Plant/ProcessEquipment.Chamber");
                 done = model_attrs(&mut w, H::Chamber, &class, d);
                 w.close();
                 w.end_comps();
             }
             done.extend(model_attrs(&mut w, H::Equipment, &class, d));
-            let ports = process(it);
-            if !ports.is_empty() {
+            // Nozzles: (sub tag, the name its data is under). A drawn item's are its symbol's
+            // process connections; an undrawn one's those its data names.
+            let nz: Vec<(String, Option<String>)> = match it {
+                Some(it) => {
+                    let sym = symbols::get(&it.sym);
+                    let ports: Vec<(usize, &str)> = process(it).into_iter().map(|k| (k, sym.and_then(|s| s.ports.get(k)).map_or("", |q| q.name))).collect();
+                    let names = crate::nozzles::matched(d, &ports);
+                    ports.iter().zip(names).enumerate().map(|(k, ((_, n), m))| (format!("N{} {n}", k + 1), m)).collect()
+                }
+                None => crate::nozzles::names(d).into_iter().map(|n| (n.clone(), Some(n))).collect(),
+            };
+            let mut on_nozzles: Vec<String> = vec![];
+            if !nz.is_empty() {
                 w.comps("Nozzles");
-                let sym = symbols::get(&it.sym);
-                for (k, port) in ports.iter().enumerate() {
-                    w.open(Some(&format!("N{}_{k}", it.id)), "Plant/ProcessEquipment.ProcessNozzle");
+                for (k, (sub, name)) in nz.iter().enumerate() {
+                    let f = name.as_ref().map(|n| crate::nozzles::fields(d, n)).unwrap_or_default();
+                    // Size and rating in the model's own attributes (as text), the rest as notes.
+                    let text = |x: &str| f.iter().find(|y| y.0 == x).and_then(|y| match &y.1 { Val::Text(t) if !t.trim().is_empty() => Some(t.clone()), _ => None });
+                    let (size, rating) = (text("size"), text("rating"));
+                    w.open(Some(&format!("N{id}_{k}")), "Plant/ProcessEquipment.ProcessNozzle");
                     w.comps("Nodes");
-                    w.open(Some(&format!("ND{}_{k}", it.id)), "Plant/Piping.PipingNode");
+                    w.open(Some(&format!("ND{id}_{k}")), "Plant/Piping.PipingNode");
+                    if let Some(s) = &size {
+                        w.string("NominalDiameterRepresentation", s);
+                    }
                     w.close();
                     w.end_comps();
-                    let name = sym.and_then(|s| s.ports.get(*port)).map_or(String::new(), |q| q.name.to_string());
-                    w.string("SubTagName", &format!("N{} {name}", k + 1));
+                    if let Some(r) = &rating {
+                        w.string("NominalPressureRepresentation", r);
+                    }
+                    w.string("SubTagName", sub);
+                    if let Some(n) = name.as_ref().filter(|_| !f.is_empty()) {
+                        let mut more = vec![(NOTE_NOZZLE.to_string(), Val::Text(n.clone()))];
+                        for (fl, v) in &f {
+                            let key = format!("nz.{n}.{fl}");
+                            on_nozzles.push(key.clone());
+                            if !(*fl == "size" && size.is_some() || *fl == "rating" && rating.is_some()) {
+                                more.push((key, v.clone()));
+                            }
+                        }
+                        w.note_refs(more);
+                    }
                     w.close();
                 }
                 w.end_comps();
@@ -435,7 +475,11 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             if !o.tag.is_empty() {
                 w.string("TagName", &o.tag);
             }
-            w.note_refs(rest(d, &done));
+            let mut more: Vec<(String, Val)> = rest(d, &done).into_iter().filter(|(k, _)| !on_nozzles.contains(k)).collect();
+            if it.is_none() {
+                more.push((NOTE_UNDRAWN.into(), Val::Text(o.class.clone())));
+            }
+            w.note_refs(more);
             w.close();
         }
         w.end_comps();
@@ -451,27 +495,29 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             systems.push(l.obj);
         }
     }
-    let write_comp = |w: &mut W, it: &Item| {
-        w.open(Some(&format!("C{}", it.id)), &classes[&it.id]);
+    // A component: `id` follows C in its ID; drawn on no sheet, its class goes in a note.
+    let write_comp = |w: &mut W, it: &Item, id: &str, cls: &str, undrawn: bool| {
+        w.open(Some(&format!("C{id}")), cls);
         let d = data_of(it.obj);
         let size = d.get("size").map(Val::text).filter(|s| !s.trim().is_empty());
         let n = process(it).len().max(1);
         w.comps("Nodes");
         for k in 0..n {
-            w.open(Some(&format!("CN{}_{k}", it.id)), "Plant/Piping.PipingNode");
+            w.open(Some(&format!("CN{id}_{k}")), "Plant/Piping.PipingNode");
             if let Some(s) = &size {
                 w.string("NominalDiameterRepresentation", s);
             }
             w.close();
         }
         w.end_comps();
-        let class = short(it.id);
-        let mut done = model_attrs(w, H::Component, &class, d);
+        let class = cls.rsplit('.').next().unwrap_or("");
+        let offpage = class.contains("OffPageConnector");
+        let mut done = model_attrs(w, H::Component, class, d);
         if size.is_some() {
             done.push("size");
         }
         // An off-page connector's partner: its drawing and number.
-        if let Some(other) = Some(it.link).filter(|l| *l != 0 && roles[&it.id] == Role::OffPage).and_then(|l| p.item(l)) {
+        if let Some(other) = Some(it.link).filter(|l| *l != 0 && offpage).and_then(|l| p.item(l)) {
             w.comps("ConnectorReference");
             w.open(None, "Plant/Piping.PipeOffPageConnectorReferenceByNumber");
             w.string("ReferencedConnectorNumber", p.tag_of(other));
@@ -484,13 +530,17 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         let tag = p.obj(it.obj).map(|o| o.tag.clone()).unwrap_or_default();
         if !tag.is_empty() {
             // Safety devices are numbered by position; connectors by their own number.
-            let c = classes[&it.id].as_str();
-            let prop = if roles[&it.id] == Role::OffPage { "PipeConnectorNumber" } else if ["Safety", "Breather", "RuptureDisc", "FlameArrestor"].iter().any(|x| c.contains(x)) { "PositionNumber" } else { "PipingComponentNumber" };
+            let prop = if offpage { "PipeConnectorNumber" } else if ["Safety", "Breather", "RuptureDisc", "FlameArrestor"].iter().any(|x| class.contains(x)) { "PositionNumber" } else { "PipingComponentNumber" };
             w.string(prop, &tag);
         }
-        w.note_refs(rest(d, &done));
+        let mut more = rest(d, &done);
+        if undrawn {
+            more.push((NOTE_UNDRAWN.into(), Val::Text(p.obj(it.obj).map(|o| o.class.clone()).unwrap_or_default())));
+        }
+        w.note_refs(more);
         w.close();
     };
+    let un_comps = of_role(Role::Component);
     // The source or target an end of a pipe names: (item, node).
     let end_ref = |e: &End, l: &Line| -> Option<(String, String)> {
         match e {
@@ -508,7 +558,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         }
     };
     let mut tees: Vec<(String, [f64; 2])> = vec![];
-    if !lines.is_empty() || items.iter().any(|i| comp_role(i.id)) {
+    if !lines.is_empty() || items.iter().any(|i| comp_role(i.id)) || !un_comps.is_empty() {
         w.comps("PipingNetworkSystems");
         for so in &systems {
             let number = obj_number(p, *so);
@@ -544,7 +594,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
                 if !its.is_empty() || !branch.is_empty() {
                     w.comps("Items");
                     for it in its {
-                        write_comp(&mut w, it);
+                        write_comp(&mut w, it, &it.id.to_string(), &classes[&it.id], false);
                     }
                     for (k, at) in &branch {
                         let id = format!("T{}_{k}", l.id);
@@ -591,7 +641,21 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             w.open(Some("SEG_LOOSE"), "Plant/Piping.PipingNetworkSegment");
             w.comps("Items");
             for it in loose {
-                write_comp(&mut w, it);
+                write_comp(&mut w, it, &it.id.to_string(), &classes[&it.id], false);
+            }
+            w.end_comps();
+            w.close();
+            w.end_comps();
+            w.close();
+        }
+        if !un_comps.is_empty() {
+            w.open(Some(NOT_DRAWN_SYSTEM), "Plant/Piping.PipingNetworkSystem");
+            w.comps("Segments");
+            w.open(Some("SEG_NOTDRAWN"), "Plant/Piping.PipingNetworkSegment");
+            w.comps("Items");
+            for o in &un_comps {
+                let g = ghost(o);
+                write_comp(&mut w, &g, &format!("O{}", o.id), &class2(p, &g, Role::Component), true);
             }
             w.end_comps();
             w.close();
@@ -669,7 +733,8 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         e.3.push((l.id, s, t));
         signals.push(l.id);
     }
-    if !inst.is_empty() {
+    let un_inst = of_role(Role::Instrument);
+    if !inst.is_empty() || !un_inst.is_empty() {
         w.comps("ProcessInstrumentationFunctions");
         for id in &inst {
             let it = by_id[id];
@@ -698,17 +763,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
                 w.end_comps();
             }
             w.enumv("Location", &format!("Plant/Enumerations.LocationClassification.{}", location_of(it)));
-            let cat: String = letters.chars().take(1).collect();
-            let funcs: String = letters.chars().skip(1).collect();
-            if !cat.is_empty() {
-                w.string("ProcessInstrumentationFunctionCategory", &cat);
-            }
-            if !n.is_empty() {
-                w.string("ProcessInstrumentationFunctionNumber", &n);
-            }
-            if !funcs.is_empty() {
-                w.string("ProcessInstrumentationFunctions", &funcs);
-            }
+            pif_tag(&mut w, &letters, &n);
             if !psgf.is_empty() {
                 w.comps("ProcessSignalGeneratingFunctions");
                 for (g, loc) in &psgf {
@@ -747,6 +802,18 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
             w.note_refs(rest(d, &done));
             w.close();
         }
+        for o in &un_inst {
+            let (letters, n) = crate::dexpi::instrument_parts(&o.tag);
+            w.open(Some(&format!("PIFO{}", o.id)), "Plant/Instrumentation.ProcessInstrumentationFunction");
+            w.enumv("Location", &format!("Plant/Enumerations.LocationClassification.{}", location_of(&ghost(o))));
+            pif_tag(&mut w, &letters, &n);
+            let d = data_of(o.id);
+            let done = model_attrs(&mut w, H::Function, "", d);
+            let mut more = rest(d, &done);
+            more.push((NOTE_UNDRAWN.into(), Val::Text(o.class.clone())));
+            w.note_refs(more);
+            w.close();
+        }
         w.end_comps();
     }
     actuated.sort_unstable();
@@ -775,7 +842,7 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         for (k, (key, v)) in notes.iter().enumerate() {
             w.open(Some(&format!("NT{k}")), "Core/Note");
             let (class, id) = match key.as_str() {
-                NOTE_COMPOSED | NOTE_KIND => (key.as_str(), None),
+                NOTE_COMPOSED | NOTE_KIND | NOTE_NOZZLE | NOTE_UNDRAWN => (key.as_str(), None),
                 _ => (if matches!(v, Val::Num(_)) { NOTE_NUM } else { NOTE_TEXT }, Some(key)),
             };
             if let Some(id) = id {
@@ -819,7 +886,10 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     w.comps("Diagram");
     w.open(Some("Drawing"), "Core/Diagram.Diagram");
     w.line("<Data property=\"BackgroundColor\"><AggregatedDataValue type=\"Core/Diagram.Color\"><Data property=\"B\"><Integer>255</Integer></Data><Data property=\"G\"><Integer>255</Integer></Data><Data property=\"R\"><Integer>255</Integer></Data></AggregatedDataValue></Data>");
+    // (An empty sheet has no groups: the schema wants at least one.)
+    let groups_at = w.s.len();
     w.comps("Groups");
+    let first_group = w.s.len();
     let shape_at = |w: &mut W, represents: &str, sym: &str, at: [f64; 2], rot: f64, mirrored: bool, scale: f64| {
         w.open(None, "Core/Diagram.RepresentationGroup");
         w.comps("Groups");
@@ -872,7 +942,12 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         w.refs("Represents", std::slice::from_ref(rep));
         w.close();
     }
-    w.end_comps();
+    if w.s.len() == first_group {
+        w.s.truncate(groups_at);
+        w.d -= 1;
+    } else {
+        w.end_comps();
+    }
     w.double("MaxX", w_mm);
     w.double("MaxY", h_mm);
     w.double("MinX", 0.0);
@@ -885,6 +960,21 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
     w.d -= 1;
     w.line("</Model>");
     w.s
+}
+
+/// An instrumentation function's category, number and functions from its tag's letters and number.
+fn pif_tag(w: &mut W, letters: &str, n: &str) {
+    let cat: String = letters.chars().take(1).collect();
+    let funcs: String = letters.chars().skip(1).collect();
+    if !cat.is_empty() {
+        w.string("ProcessInstrumentationFunctionCategory", &cat);
+    }
+    if !n.is_empty() {
+        w.string("ProcessInstrumentationFunctionNumber", n);
+    }
+    if !funcs.is_empty() {
+        w.string("ProcessInstrumentationFunctions", &funcs);
+    }
 }
 
 /// A letter for the kind of line in its segment number, so a round trip keeps it.
@@ -1185,6 +1275,26 @@ fn read_notes(o: &El, notes: &NoteMap, special: &str) -> (Vec<(String, Val)>, Op
     (out, sp)
 }
 
+/// The text of the note of this classification an object refers to.
+fn note_of(o: &El, notes: &NoteMap, class: &str) -> Option<String> {
+    o.refs("ReferencedNotes").iter().find_map(|r| notes.get(r).filter(|n| n.0 == class).map(|n| n.2.clone()))
+}
+
+/// A nozzle's data as its equipment's keys ("nz.<name>.<field>"): size on its node and rating
+/// from the model's attributes, the rest from its notes; under the name in its note, else its
+/// sub tag, else "N" and its place.
+fn nozzle_data(nz: &El, k: usize, notes: &NoteMap) -> Vec<(String, Val)> {
+    let (more, name) = read_notes(nz, notes, NOTE_NOZZLE);
+    let given = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    let size = given(nz.comps("Nodes").find_map(|n| n.val("NominalDiameterRepresentation")));
+    let f: Vec<(&str, String)> = [("size", size), ("rating", given(nz.val("NominalPressureRepresentation")))].into_iter().filter_map(|(f, v)| Some((f, v?))).collect();
+    if f.is_empty() && more.is_empty() {
+        return vec![];
+    }
+    let name = crate::clip(&given(name).or_else(|| given(nz.val("SubTagName"))).unwrap_or_else(|| format!("N{}", k + 1)), 100);
+    f.into_iter().map(|(x, v)| (format!("nz.{name}.{x}"), Val::Text(crate::clip(&v, 1000)))).chain(more).collect()
+}
+
 /// Puts values into an object's data.
 fn put(p: &mut Project, obj: u32, data: Vec<(String, Val)>) {
     if let Some(ob) = p.obj_mut(obj) {
@@ -1293,26 +1403,59 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         (fallback.to_string(), Some(c.to_string()))
     };
     let class_of = |sym: &str, dexpi: &str| -> String { if crate::classes::get(dexpi).is_some() { dexpi.to_string() } else { crate::classes::class_name_for(sym) } };
+    // A plant object drawn on no sheet: one written so (its class in the note), or, in a file with
+    // a drawing, one with no shape that nothing reaches. A file without a drawing is laid out.
+    let reached: HashSet<&str> = all
+        .iter()
+        .flat_map(|o| o.kids.iter().filter(|k| k.name == "References" && !matches!(k.a("property"), Some("ReferencedNotes" | "Represents" | "Shape" | "Chamber"))))
+        .flat_map(|k| k.a("objects").unwrap_or("").split_whitespace().filter_map(|r| r.strip_prefix('#')))
+        .collect();
+    let drawing = !place_of.is_empty();
+    let not_drawn = |o: &El| -> Option<String> {
+        if let Some(c) = note_of(o, &notes, NOTE_UNDRAWN) {
+            return Some(c);
+        }
+        let mut inner: Vec<&El> = vec![o];
+        o.walk(&mut inner);
+        let free = !inner.iter().filter_map(|e| e.a("id")).any(|i| reached.contains(i) || place_of.contains_key(i));
+        (drawing && free && o.comps("SignalConveyingFunctions").next().is_none()).then(String::new)
+    };
+    let class_for = |mark: &str, read: String| if mark.trim().is_empty() { read } else { crate::clip(mark, 60) };
+    // An undrawn object: its class, tag and a stand-in's class kept.
+    let loose_obj = |p: &mut Project, mark: &str, class: String, tag: &str, unk: Option<String>| -> u32 {
+        let obj = p.new_obj(&class_for(mark, class), tag);
+        if let Some(c) = unk.filter(|_| mark.trim().is_empty()) {
+            put(p, obj, vec![("dexpi_class".into(), Val::Text(c))]);
+        }
+        obj
+    };
     // Equipment.
     for o in pm.comps("TaggedPlantItems") {
         let (sym, unk) = pick(o, "vvessel");
-        if let Some(c) = &unk {
-            unknown.push(c.clone());
-        }
         let tag = o.val("TagName").unwrap_or_default();
-        let id = add(&mut p, o, sym.clone(), &class_of(&sym, o.class()), &tag, unk.as_deref());
-        if let Some(i) = o.a("id") {
-            items.insert(i.to_string(), id);
-        }
-        let obj = p.items.last().map(|i| i.obj).unwrap_or(0);
+        let mark = not_drawn(o);
+        let (obj, id) = match &mark {
+            Some(m) => (loose_obj(&mut p, m, class_of(&sym, o.class()), &tag, unk), None),
+            None => {
+                if let Some(c) = &unk {
+                    unknown.push(c.clone());
+                }
+                let id = add(&mut p, o, sym.clone(), &class_of(&sym, o.class()), &tag, unk.as_deref());
+                if let Some(i) = o.a("id") {
+                    items.insert(i.to_string(), id);
+                }
+                (p.items.last().map(|i| i.obj).unwrap_or(0), Some(id))
+            }
+        };
         let mut data: Vec<(String, Val)> = vec![];
         if let Some(ch) = o.comps("Chambers").next() {
             read_attrs(ch, H::Chamber, &mut data);
         }
         read_attrs(o, H::Equipment, &mut data);
         data.extend(read_notes(o, &notes, "").0);
-        put(&mut p, obj, data);
         for (k, nz) in o.comps("Nozzles").enumerate() {
+            data.extend(nozzle_data(nz, k, &notes));
+            let Some(id) = id else { continue };
             if let Some(i) = nz.a("id") {
                 node_at.insert(i.to_string(), (id, k));
             }
@@ -1322,6 +1465,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 }
             }
         }
+        put(&mut p, obj, data);
     }
     // Instrumentation functions.
     let pifs: Vec<&El> = pm.comps("ProcessInstrumentationFunctions").collect();
@@ -1330,14 +1474,19 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         let tag = if c.is_empty() && n.is_empty() { String::new() } else { format!("{c}{f}-{n}").trim_end_matches('-').to_string() };
         let fallback = match o.val("Location").as_deref() { Some("CentralLocation") => "inst_panel", Some("ControlPanel") => "inst_aux", _ => "inst_field" };
         let sym = ours(o).unwrap_or_else(|| fallback.to_string());
-        let id = add(&mut p, o, sym.clone(), &crate::classes::class_name_for(&sym), &tag, None);
-        if let Some(i) = o.a("id") {
-            items.insert(i.to_string(), id);
-        }
+        let obj = match not_drawn(o) {
+            Some(m) => loose_obj(&mut p, &m, crate::classes::class_name_for(&sym), &tag, None),
+            None => {
+                let id = add(&mut p, o, sym.clone(), &crate::classes::class_name_for(&sym), &tag, None);
+                if let Some(i) = o.a("id") {
+                    items.insert(i.to_string(), id);
+                }
+                p.items.last().map_or(0, |i| i.obj)
+            }
+        };
         let mut data = vec![];
         read_attrs(o, H::Function, &mut data);
         data.extend(read_notes(o, &notes, "").0);
-        let obj = p.items.last().map_or(0, |i| i.obj);
         put(&mut p, obj, data);
     }
     // Piping components (a tee is where lines branch, not a symbol).
@@ -1362,17 +1511,23 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 }
                 let fallback = if c.class().contains("OffPageConnector") { "offpage" } else if c.class().contains("Valve") { "gate" } else { "unknown" };
                 let (sym, unk) = pick(c, fallback);
-                if let Some(u) = &unk {
-                    unknown.push(u.clone());
-                }
                 let tag = c.val("PipingComponentNumber").or_else(|| c.val("PipeConnectorNumber")).or_else(|| c.val("PositionNumber")).unwrap_or_default();
-                let id = add(&mut p, c, sym.clone(), &class_of(&sym, c.class()), &tag, unk.as_deref());
-                items.insert(cid.to_string(), id);
-                for (k, nd) in c.comps("Nodes").enumerate() {
-                    if let Some(i) = nd.a("id") {
-                        node_at.insert(i.to_string(), (id, k));
+                let obj = match not_drawn(c) {
+                    Some(m) => loose_obj(&mut p, &m, class_of(&sym, c.class()), &tag, unk),
+                    None => {
+                        if let Some(u) = &unk {
+                            unknown.push(u.clone());
+                        }
+                        let id = add(&mut p, c, sym.clone(), &class_of(&sym, c.class()), &tag, unk.as_deref());
+                        items.insert(cid.to_string(), id);
+                        for (k, nd) in c.comps("Nodes").enumerate() {
+                            if let Some(i) = nd.a("id") {
+                                node_at.insert(i.to_string(), (id, k));
+                            }
+                        }
+                        p.items.last().map_or(0, |i| i.obj)
                     }
-                }
+                };
                 let mut data = vec![];
                 if let Some(s) = c.comps("Nodes").find_map(|n| n.val("NominalDiameterRepresentation")).filter(|s| !s.trim().is_empty()) {
                     data.push(("size".to_string(), Val::Text(crate::clip(&s, 100))));
@@ -1388,7 +1543,6 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                     }
                 }
                 data.extend(read_notes(c, &notes, "").0);
-                let obj = p.items.last().map_or(0, |i| i.obj);
                 put(&mut p, obj, data);
             }
         }
@@ -1432,7 +1586,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     let mut seg_line: HashMap<String, u32> = HashMap::new();
     // Each line's drawn route, so a signal line's free end on another line joins it.
     let mut drawn: Vec<(u32, Vec<[f64; 2]>)> = vec![];
-    for sys in &systems {
+    for sys in systems.iter().filter(|s| s.a("id") != Some(NOT_DRAWN_SYSTEM)) {
         let obj = p.new_obj(crate::model::LINE_CLASS, "");
         let mut d: Vec<(String, Val)> = vec![];
         read_attrs(sys, H::System, &mut d);
@@ -1654,6 +1808,61 @@ mod tests {
         let s = p.sheets[0].clone();
         assert!(crate::dexpi::write(&p, &s).contains(&format!("TagName\" Value=\"{tag}")) || crate::dexpi::write(&p, &s).contains(&tag), "DEXPI 1.3");
         assert!(write(&p, &s).contains(&tag), "DEXPI 2.0");
+    }
+
+    /// Objects drawn on no sheet: out with their sheet (none with the process flow diagram), as
+    /// plant objects with no shape, back drawn nowhere with their class, tag and data.
+    #[test]
+    fn objects_not_drawn_go_out_with_their_sheet_in_dexpi_2() {
+        crate::dexpi::tests::objects_not_drawn_round_trip(write, read, "notdrawn");
+        let p = crate::dexpi::tests::not_drawn();
+        let x = write(&p, p.sheets.last().unwrap());
+        assert!(x.contains("Plant/ProcessEquipment.Vessel") && !x.contains("Core/Diagram.ShapeUsage"), "no shape");
+    }
+
+    /// A nozzle's size on its node, its rating in its own attribute, its service in a note it
+    /// refers to: back on the equipment exactly, not written twice.
+    #[test]
+    fn nozzle_data_travels_on_the_nozzle_in_dexpi_2() {
+        let (p, before) = crate::dexpi::tests::nozzle_project();
+        let x = write(&p, &p.sheets[0]);
+        if let Some(dir) = std::env::var_os("DEXPI_OUT") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("example-nozzles.xml"), &x).unwrap();
+        }
+        assert!(x.contains("<Data property=\"NominalDiameterRepresentation\"><String>3</String></Data>"));
+        assert!(x.contains("<Data property=\"NominalPressureRepresentation\"><String>150#</String></Data>"));
+        assert_eq!(x.matches("<String>nz.").count(), 2, "notes only for the service and the unmatched name");
+        let (q, _) = read(&x).unwrap();
+        let pump = q.objects.iter().find(|o| o.tag == "P-101A").unwrap();
+        let nz: Vec<(&String, &Val)> = pump.data.iter().filter(|(k, _)| k.starts_with("nz.")).collect();
+        assert_eq!(nz, before.iter().map(|(k, v)| (k, v)).collect::<Vec<_>>());
+    }
+
+    /// Another program's file with a drawing: an object with no shape that nothing reaches is drawn
+    /// nowhere; the rest stay drawn.
+    #[test]
+    fn a_plant_item_without_a_shape_is_not_drawn() {
+        let mut p = Project::new();
+        let sh = p.sheets[0].id;
+        let mut ids = vec![];
+        for (tag, x) in [("V-1", 60.0), ("V-2", 160.0)] {
+            let obj = p.new_obj("Vessel", tag);
+            let id = p.id();
+            p.items.push(Item { id, sheet: sh, sym: "vvessel".into(), x, y: 100.0, obj, ..Item::default() });
+            ids.push(id);
+        }
+        let x = write(&p, &p.sheets[0]);
+        // Take V-2's shape out of the drawing.
+        let r = x.find(&format!("<References objects=\"#E{}\" property=\"Represents\"/>", ids[1])).unwrap();
+        let a = x[..r].rfind("<Object type=\"Core/Diagram.RepresentationGroup\">").unwrap();
+        let b = r + x[r..].find("</Object>").unwrap() + "</Object>".len();
+        let x = format!("{}{}", &x[..a], &x[b..]);
+        let (q, _) = read(&x).unwrap();
+        let drawn = |t: &str| { let o = q.objects.iter().find(|o| o.tag == t).unwrap_or_else(|| panic!("{t} lost")); q.items.iter().any(|i| i.obj == o.id) };
+        assert!(drawn("V-1"));
+        assert!(!drawn("V-2"));
+        assert_eq!(q.objects.iter().find(|o| o.tag == "V-2").unwrap().class, "Vessel");
     }
 
     /// An instrument number keeps its leading zeros and suffix both ways, in both versions.

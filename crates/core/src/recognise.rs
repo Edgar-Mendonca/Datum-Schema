@@ -122,12 +122,16 @@ pub(crate) fn arc_fit(pts: &[[f64; 2]]) -> Option<([f64; 2], f64, f64)> {
 
 /// The symbol a box's words name (a block P&ID's equipment: "OIL COOLER", "AIR BLOWER"),
 /// by the common words for equipment, the most particular first; none for a box that is not one
-/// piece of equipment (a console, a skid, a panel, seals, a gear box).
+/// piece of equipment (a console, a skid, a panel, a coupling).
 pub(crate) fn equipment_by_words(words: &str) -> Option<&'static str> {
     let u = format!(" {} ", words.to_uppercase().replace(['/', ',', '(', ')', '.'], " "));
     let has = |w: &str| u.contains(&format!(" {w} "));
     if has("GEARBOX") || has("GEAR BOX") {
         return Some("gearbox");
+    }
+    // A machine's bearings or seals (dry gas seals, a seal gas system, a thrust bearing).
+    if ["BEARING", "BEARINGS", "SEAL", "SEALS"].iter().any(|w| has(w)) && !has("CONSOLE") && !has("PANEL") {
+        return Some("machine_aux");
     }
     const NOT: [&str; 10] = ["CONSOLE", "SKID", "PANEL", "SEALS", "SEAL", "GEAR", "GEARBOX", "COUPLING", "CONTROLLER", "BASEPLATE"];
     if NOT.iter().any(|w| has(w)) {

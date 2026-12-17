@@ -111,7 +111,9 @@ pub struct Plan {
 /// (op, des, press, temp, no, ins, thk, desc, seq, sch…).
 type Rule = (&'static [&'static str], &'static str);
 
-const IGNORE_COMMON: &[&str] = &["item", "sr no", "s no", "no", "p id", "pid", "drawing", "dwg", "sheet", "rev", "status"];
+const IGNORE_COMMON: &[&str] = &["item", "sr no", "s no", "no", "sheet", "rev", "status"];
+/// The drawing a row is on (0.11.25): where an object not yet drawn goes in a DEXPI export.
+const PID: &[&str] = &["p id", "pid", "drawing", "dwg", "document no"];
 const PT: &[Rule] = &[(&["des press"], "design_p"), (&["des temp"], "design_t"), (&["op press"], "oper_p"), (&["op temp"], "oper_t")];
 
 fn rules(kind: &str) -> Vec<Rule> {
@@ -176,6 +178,7 @@ fn rules(kind: &str) -> Vec<Rule> {
         v.extend_from_slice(PT);
     }
     if !v.is_empty() {
+        v.push((PID, "pid"));
         v.push((IGNORE_COMMON, ""));
     }
     v
@@ -699,6 +702,7 @@ mod tests {
         assert_eq!(key(&maps[0], "Instrument Description"), "function");
         assert_eq!(key(&maps[0], "Function Code"), "");
         assert_eq!(key(&maps[0], "Remarks"), "ds_notes");
+        assert_eq!((key(&maps[0], "P&ID No."), key(&maps[1], "P&ID Ref.")), ("pid".into(), "pid".into()), "the drawing a row is on");
         assert_eq!(key(&maps[1], "Description"), "service");
         assert_eq!(key(&maps[1], "Driver / Associated"), "driver");
         assert_eq!((key(&maps[1], "Des. Press. (barg)"), unit(&maps[1], "Des. Press. (barg)")), ("design_p".into(), "barg".into()));
@@ -799,6 +803,7 @@ mod tests {
         d.apply(op(&pl).unwrap()).unwrap();
         let ft = d.p.objects.iter().find(|o| o.tag == "FT-201").unwrap();
         assert_eq!(ft.data.get("function"), Some(&Val::Text("Feed flow transmitter".into())));
+        assert_eq!(ft.data.get("pid"), Some(&Val::Text("PID-200".into())), "the drawing it is to go on");
         assert!(!d.p.items.iter().any(|i| i.obj == ft.id), "not drawn");
         assert_eq!(crate::register::status(&d.p, ft, true), "Not drawn");
         let p201 = d.p.objects.iter().find(|o| o.tag == "P-201").unwrap();

@@ -178,6 +178,8 @@ fn defs() -> Vec<(Def, Vec<Port>)> {
         (Def("motor", "Electric motor", Rotating, 12.0, 12.0, "c 0 0 6; t 0 0 5 M", "M", 0), vec![s(0.0, 6.0, 1, "power")]),
         // 0.11.24: a gearbox between a driver and its machine (two meshing wheels in a casing).
         (Def("gearbox", "Gearbox", Rotating, 16.0, 12.0, "r -6 -5 12 10; l -8 -1.5 -6 -1.5; l 6 1.5 8 1.5; c -1.6 -1.5 2.2; c 2 1.5 2.2", "GB", 0), vec![]),
+        // 0.11.25: a machine's bearing housing or seal system drawn as a box beside it (block P&IDs).
+        (Def("machine_aux", "Bearing or seal system", Rotating, 20.0, 12.0, "r -8 -5 16 10; l -10 0 -8 0; l 8 0 10 0; l -4 -5 -4 5; l 4 -5 4 5", "", 0), vec![]),
         (Def("agitator", "Agitator", Rotating, 14.0, 28.0, "c 0 -10 4; t 0 -10 4 M; l 0 -6 0 12; l -6 10 -2 14; l -2 10 -6 14; l 6 10 2 14; l 2 10 6 14", "AG", 0), vec![]),
         // 0.11.19: more pumps, compressors and drivers (ISO 10628-2).
         (Def("pump_gear", "Gear pump", Rotating, 14.0, 16.0, "c 0 0 6; c -1.6 0 2.3; c 1.6 0 2.3; l -4.5 4 -6 8 6 8 4.5 4", "P", 0), lr(6.0)),

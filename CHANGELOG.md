@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.25 — 2026-12-17
+
+The whole plant in DEXPI, drawn or not yet drawn.
+
+**Objects not yet drawn go into DEXPI.** Equipment, valves and instruments that are in the project but not on a sheet yet (rows of an instrument index or equipment list read from Excel) now go out in the DEXPI 1.3 and 2.0 files, with their class and all their data, and come back as objects not yet drawn. Each goes with the sheet its P&ID field names, else with the first P&ID sheet; never with a PFD or a legend. Wiring, cables and other items that are not part of a P&ID are left out. A DEXPI file from another program with a plant item that has no graphics reads it as an object not yet drawn.
+
+**The P&ID an object is on.** Every plant item has a P&ID field, and reading a list from Excel fills it from the list's P&ID or drawing column.
+
+**Nozzle data on the nozzle.** A nozzle's size, rating and service go out on the nozzle itself in both DEXPI versions (nominal diameter and pressure in DEXPI's own attributes), not on the equipment, and come back on the nozzle.
+
+**Converting old drawings:** a box labelled bearings or seals (a compressor's dry gas seals, a bearing housing) becomes a bearing or seal system, a new symbol; pipes ending on it get nozzles.
+
+**Fixed:** a DEXPI 2.0 file of a sheet with nothing drawn on it had an empty group, which the DEXPI schema does not allow.
+
 ## 0.11.24 — 2026-12-16
 
 A whole set of old drawings converted at once.

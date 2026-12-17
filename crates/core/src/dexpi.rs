@@ -3,13 +3,16 @@
 //! segments, centre lines, piping components and connections, instrumentation functions, and the
 //! signal and measuring lines between them as information flows. Attributes go out as generic
 //! attributes: those with a DEXPI name in the class library in the "DexpiAttributes" set, in SI
-//! units; the rest in a "DatumSchemaAttributes" set. Coordinates are millimetres with y up, as the
-//! format expects. This is a first, partial mapping: it is checked here for well-formed XML and
-//! consistent references, not yet against other tools.
+//! units; the rest in a "DatumSchemaAttributes" set. A nozzle's size, rating and service go on the
+//! nozzle. Objects drawn on no sheet (list rows not drawn yet) go with the sheet their "pid" names,
+//! else the first P&ID sheet, with no position and their class in "DatumSchemaNotDrawn"; read back
+//! they are drawn nowhere again. Coordinates are millimetres with y up, as the format expects.
+//! This is a first, partial mapping: it is checked here for well-formed XML and consistent
+//! references, not yet against other tools.
 
 use crate::classes;
 use crate::graph::{instrument_connection, obj_number};
-use crate::model::{End, Item, Kind, Project, Sheet, Val};
+use crate::model::{Data, End, Item, Kind, Obj, Project, Sheet, Val};
 use crate::symbols::{self, Place};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -106,6 +109,60 @@ pub(crate) fn role(p: &Project, it: &Item) -> Role {
     }
 }
 
+/// An object's stand-in item, for what its class would draw: its class's first symbol.
+pub(crate) fn ghost(o: &Obj) -> Item {
+    Item { obj: o.id, sym: classes::get(&o.class).and_then(|c| c.symbols.first()).cloned().unwrap_or_default(), ..Item::default() }
+}
+
+/// What an object that is drawn nowhere is in the exchange model, by its class: equipment, a
+/// piping component or an instrument; wiring, marks, connectors, lines and streams are not carried.
+pub(crate) fn obj_role(p: &Project, o: &Obj) -> Role {
+    let chain: Vec<&str> = classes::chain(&o.class).iter().map(|c| c.name.as_str()).collect();
+    let foreign = p.data_of(o.id).contains_key("dexpi_class");
+    if ["WiringItem", "LineMark", "Connector", "PipingNetworkSystem", "Stream"].iter().any(|c| chain.contains(c)) || (chain.contains(&"Annotation") && !foreign) {
+        return Role::Skip;
+    }
+    let g = ghost(o);
+    if symbols::get(&g.sym).is_some() {
+        return match role(p, &g) {
+            Role::OffPage => Role::Skip,
+            r => r,
+        };
+    }
+    if chain.contains(&"Equipment") {
+        Role::Equipment
+    } else if chain.contains(&"PipingItem") || chain.contains(&"Valve") {
+        Role::Component
+    } else if chain.contains(&"Instrument") {
+        Role::Instrument
+    } else {
+        Role::Skip
+    }
+}
+
+/// The objects drawn on no sheet that go out with this sheet: those whose "pid" data names it
+/// (spaces and case aside), the rest with the first P&ID sheet. Never with a process flow diagram
+/// or the legend.
+pub(crate) fn undrawn<'a>(p: &'a Project, sheet: &Sheet) -> Vec<(&'a Obj, Role)> {
+    let pid = |s: &Sheet| !s.pfd && !s.legend;
+    if !pid(sheet) {
+        return vec![];
+    }
+    let norm = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let first = p.sheets.iter().find(|s| pid(s)).map(|s| s.id);
+    let drawn: HashSet<u32> = p.items.iter().map(|i| i.obj).collect();
+    p.objects
+        .iter()
+        .filter(|o| !drawn.contains(&o.id))
+        .filter_map(|o| {
+            let r = obj_role(p, o);
+            let n = o.data.get("pid").map(|v| norm(&v.text())).filter(|n| !n.is_empty());
+            let home = n.and_then(|n| p.sheets.iter().find(|s| pid(s) && norm(&s.number) == n)).map(|s| s.id).or(first);
+            (r != Role::Skip && home == Some(sheet.id)).then_some((o, r))
+        })
+        .collect()
+}
+
 /// The class an object goes out as: the DEXPI class it was read with when it had no symbol here,
 /// else its own.
 pub(crate) fn class_out(p: &Project, o: &crate::model::Obj) -> String {
@@ -127,12 +184,16 @@ impl X {
     }
     /// The object's attributes: DEXPI-named ones in SI units, the rest in our own set.
     fn attrs(&mut self, p: &Project, ind: &str, obj: u32, extra: &[(&str, String)], own_extra: &[(&str, String)]) {
+        self.attrs_but(p, ind, obj, extra, own_extra, &[]);
+    }
+    /// The same, but for the keys in `skip` (a nozzle's data, written on the nozzle).
+    fn attrs_but(&mut self, p: &Project, ind: &str, obj: u32, extra: &[(&str, String)], own_extra: &[(&str, String)], skip: &[String]) {
         let defs = p.obj(obj).map(|o| classes::attrs(Some(p), &o.class)).unwrap_or_default();
         let empty = crate::model::Data::new();
         let data = p.obj(obj).map_or(&empty, |o| &o.data);
         let mut dexpi: Vec<(String, String, &str, &str)> = extra.iter().map(|(k, v)| (k.to_string(), v.clone(), "string", "")).collect();
         let mut own: Vec<(String, String, &str, &str)> = own_extra.iter().map(|(k, v)| (k.to_string(), v.clone(), "string", "")).collect();
-        for (k, v) in data.iter().filter(|(k, _)| !crate::propagate::hidden(k)) {
+        for (k, v) in data.iter().filter(|(k, _)| !crate::propagate::hidden(k) && !skip.contains(k)) {
             let def = defs.iter().find(|a| a.key == *k);
             let (val, fmt, unit) = match v {
                 // Full precision: SI values can be small (a gas viscosity is about 0.00001 Pa·s).
@@ -144,6 +205,23 @@ impl X {
                 None => own.push((k.clone(), val, fmt, unit)),
             }
         }
+        self.sets(ind, dexpi, own);
+    }
+    /// A nozzle's data (`nozzles::FIELDS` under its name): size and rating by their DEXPI names,
+    /// the rest and the name in our own set.
+    fn nozzle(&mut self, ind: &str, d: &Data, name: &str) {
+        let (mut dexpi, mut own) = (vec![], vec![(NOZZLE_NAME.to_string(), name.to_string(), "string", "")]);
+        for (f, v) in crate::nozzles::fields(d, name) {
+            match (v, f) {
+                (Val::Text(t), "size") => dexpi.push((DN.to_string(), t, "string", "")),
+                (Val::Text(t), "rating") => dexpi.push((PN.to_string(), t, "string", "")),
+                (Val::Text(t), _) => own.push((f.to_string(), t, "string", "")),
+                (Val::Num(x), _) => own.push((f.to_string(), x.to_string(), "double", "")),
+            }
+        }
+        self.sets(ind, dexpi, own);
+    }
+    fn sets(&mut self, ind: &str, dexpi: Vec<(String, String, &str, &str)>, own: Vec<(String, String, &str, &str)>) {
         for (set, list) in [("DexpiAttributes", dexpi), ("DatumSchemaAttributes", own)] {
             if list.is_empty() {
                 continue;
@@ -206,6 +284,13 @@ pub(crate) fn dexpi_symbol(class: &str) -> Option<Option<&'static str>> {
 pub(crate) const SYMBOL: &str = "DatumSchemaSymbol";
 const KIND: &str = "LineKind";
 const FLOW: &str = "FlowDirection";
+/// On an object drawn on no sheet: its class.
+const NOT_DRAWN: &str = "DatumSchemaNotDrawn";
+/// On a nozzle: the name its data is under.
+const NOZZLE_NAME: &str = "NozzleName";
+/// A nozzle's size and pressure rating, as DEXPI 1.3 names them.
+const DN: &str = "NominalDiameterRepresentationAssignmentClass";
+const PN: &str = "NominalPressureRepresentationAssignmentClass";
 
 fn kind_name(k: Kind) -> &'static str {
     match k {
@@ -233,6 +318,14 @@ fn pif_id(it: &Item) -> String {
 }
 fn seg_id(l: u32) -> String {
     format!("SEG-{l}")
+}
+
+/// The system holding the piping components drawn on no sheet.
+const NOT_DRAWN_SYSTEM: &str = "PNS-NOTDRAWN";
+
+/// The data keys of these nozzles' fields.
+fn nozzle_keys<'a>(d: &Data, names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    names.flat_map(|n| crate::nozzles::fields(d, n).into_iter().map(move |(f, _)| format!("nz.{n}.{f}"))).collect()
 }
 
 /// One sheet as a DEXPI (Proteus XML) document.
@@ -287,12 +380,32 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         let Some(o) = p.obj(it.obj) else { continue };
         let _ = writeln!(x.s, "  <Equipment ID=\"{}\" TagName=\"{}\" ComponentClass=\"{}\">", eq_id(it), esc(&o.tag), esc(&class_out(p, o)));
         x.pos("    ", it.x, it.y, it.rot, it.flip);
-        x.attrs(p, "    ", it.obj, &[], &[(SYMBOL, it.base_key())]);
         let sym = symbols::get(&it.sym).expect("a known symbol");
-        for (k, port) in sym.ports.iter().enumerate().filter(|(_, q)| !q.signal) {
-            let q = place(it, k);
-            let _ = writeln!(x.s, "    <Nozzle ID=\"{}\" TagName=\"{}\" ComponentClass=\"Nozzle\">", nozzle_id(it, k), esc(&format!("N{} {}", k + 1, port.name)));
+        let ports: Vec<(usize, &str)> = sym.ports.iter().enumerate().filter(|(_, q)| !q.signal).map(|(k, q)| (k, q.name)).collect();
+        // Nozzle data goes on the nozzle it belongs to.
+        let names = crate::nozzles::matched(&o.data, &ports);
+        let skip = nozzle_keys(&o.data, names.iter().flatten());
+        x.attrs_but(p, "    ", it.obj, &[], &[(SYMBOL, it.base_key())], &skip);
+        for ((k, name), data_name) in ports.iter().zip(&names) {
+            let q = place(it, *k);
+            let _ = writeln!(x.s, "    <Nozzle ID=\"{}\" TagName=\"{}\" ComponentClass=\"Nozzle\">", nozzle_id(it, *k), esc(&format!("N{} {name}", k + 1)));
             x.pos("      ", q[0], q[1], 0, false);
+            if let Some(n) = data_name {
+                x.nozzle("      ", &o.data, n);
+            }
+            let _ = writeln!(x.s, "    </Nozzle>");
+        }
+        let _ = writeln!(x.s, "  </Equipment>");
+    }
+    // Objects drawn on no sheet (rows of a list not drawn yet): no position, their class kept.
+    let undrawn = undrawn(p, sheet);
+    for (o, _) in undrawn.iter().filter(|x| x.1 == Role::Equipment) {
+        let _ = writeln!(x.s, "  <Equipment ID=\"EQ-O{}\" TagName=\"{}\" ComponentClass=\"{}\">", o.id, esc(&o.tag), esc(&class_out(p, o)));
+        let names = crate::nozzles::names(&o.data);
+        x.attrs_but(p, "    ", o.id, &[], &[(NOT_DRAWN, o.class.clone())], &nozzle_keys(&o.data, names.iter()));
+        for (k, n) in names.iter().enumerate() {
+            let _ = writeln!(x.s, "    <Nozzle ID=\"NZ-O{}-{}\" TagName=\"{}\" ComponentClass=\"Nozzle\">", o.id, k + 1, esc(n));
+            x.nozzle("      ", &o.data, n);
             let _ = writeln!(x.s, "    </Nozzle>");
         }
         let _ = writeln!(x.s, "  </Equipment>");
@@ -364,6 +477,18 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         let _ = writeln!(x.s, "    </PipingNetworkSegment>");
         let _ = writeln!(x.s, "  </PipingNetworkSystem>");
     }
+    let comps: Vec<&Obj> = undrawn.iter().filter(|x| x.1 == Role::Component).map(|x| x.0).collect();
+    if !comps.is_empty() {
+        let _ = writeln!(x.s, "  <PipingNetworkSystem ID=\"{NOT_DRAWN_SYSTEM}\" ComponentClass=\"PipingNetworkSystem\">");
+        let _ = writeln!(x.s, "    <PipingNetworkSegment ID=\"SEG-NOTDRAWN\" ComponentClass=\"PipingNetworkSegment\">");
+        for o in comps {
+            let _ = writeln!(x.s, "      <PipingComponent ID=\"PC-O{}\" TagName=\"{}\" ComponentClass=\"{}\">", o.id, esc(&o.tag), esc(&class_out(p, o)));
+            x.attrs(p, "        ", o.id, &[], &[(NOT_DRAWN, o.class.clone())]);
+            let _ = writeln!(x.s, "      </PipingComponent>");
+        }
+        let _ = writeln!(x.s, "    </PipingNetworkSegment>");
+        let _ = writeln!(x.s, "  </PipingNetworkSystem>");
+    }
     // Instrumentation functions: letters and loop number from the tag.
     for it in items.iter().filter(|i| roles[&i.id] == Role::Instrument) {
         let Some(o) = p.obj(it.obj) else { continue };
@@ -374,6 +499,14 @@ pub fn write(p: &Project, sheet: &Sheet) -> String {
         let funcs: String = letters.chars().skip(1).collect();
         // The names DEXPI 1.3 gives these (…AssignmentClass), and where the function is.
         x.attrs(p, "    ", it.obj, &[("LocationSpecialization", location_of(it).to_string()), ("ProcessInstrumentationFunctionCategoryAssignmentClass", cat), ("ProcessInstrumentationFunctionsAssignmentClass", funcs), ("ProcessInstrumentationFunctionNumberAssignmentClass", n)], &[(SYMBOL, it.base_key())]);
+        let _ = writeln!(x.s, "  </ProcessInstrumentationFunction>");
+    }
+    for (o, _) in undrawn.iter().filter(|x| x.1 == Role::Instrument) {
+        let (letters, n) = instrument_parts(&o.tag);
+        let _ = writeln!(x.s, "  <ProcessInstrumentationFunction ID=\"PIF-O{}\" TagName=\"{}\" ComponentClass=\"ProcessInstrumentationFunction\">", o.id, esc(&o.tag));
+        let cat: String = letters.chars().take(1).collect();
+        let funcs: String = letters.chars().skip(1).collect();
+        x.attrs(p, "    ", o.id, &[("ProcessInstrumentationFunctionCategoryAssignmentClass", cat), ("ProcessInstrumentationFunctionsAssignmentClass", funcs), ("ProcessInstrumentationFunctionNumberAssignmentClass", n)], &[(NOT_DRAWN, o.class.clone())]);
         let _ = writeln!(x.s, "  </ProcessInstrumentationFunction>");
     }
     // Signal lines, and impulse lines to instruments, as information flows.
@@ -491,6 +624,50 @@ fn generic(el: &El) -> Vec<(String, String, String, String, String)> {
         .collect()
 }
 
+/// Every ID in an element and the elements inside it.
+fn ids_in<'a>(el: &'a El, out: &mut Vec<&'a str>) {
+    out.extend(el.a("ID"));
+    for k in &el.kids {
+        ids_in(k, out);
+    }
+}
+
+/// A nozzle's data as its equipment's keys ("nz.<name>.<field>"): under the name written with it,
+/// else its tag, else "N" and its place; size and rating by their DEXPI names.
+fn nozzle_data(n: &El, k: usize) -> Vec<(String, Val)> {
+    let (mut name, mut sub, mut out) = (None, None, vec![]);
+    for (set, attr, v, fmt, _) in generic(n) {
+        let f = match attr.as_str() {
+            NOZZLE_NAME => {
+                name = Some(v);
+                continue;
+            }
+            "SubTagNameAssignmentClass" | "SubTagName" => {
+                sub = Some(v);
+                continue;
+            }
+            a if a.starts_with("NominalDiameterRepresentation") || a == "NominalDiameter" => "size",
+            a if a.starts_with("NominalPressureRepresentation") || a == "NominalPressure" => "rating",
+            a => match crate::nozzles::FIELDS.iter().find(|x| x.0 == a && set == "DatumSchemaAttributes") {
+                Some(x) => x.0,
+                None => continue,
+            },
+        };
+        if v.trim().is_empty() {
+            continue;
+        }
+        let val = match v.trim().parse::<f64>() {
+            Ok(x) if fmt == "double" && x.is_finite() => Val::Num(x),
+            _ => Val::Text(crate::clip(&v, 1000)),
+        };
+        out.push((f, val));
+    }
+    let tag = n.a("TagName").map(str::to_string);
+    let Some(name) = [name, tag, sub].into_iter().flatten().find(|s| !s.trim().is_empty()).or_else(|| (!out.is_empty()).then(|| format!("N{}", k + 1))) else { return vec![] };
+    let name = crate::clip(&name, 100);
+    out.into_iter().map(|(f, v)| (format!("nz.{name}.{f}"), v)).collect()
+}
+
 /// A value with its units to SI base units (Pa, K, m³/s…); without units it is taken as SI.
 fn to_si(v: f64, units: &str) -> f64 {
     if units.is_empty() {
@@ -582,7 +759,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         let defs = classes::attrs(Some(p), &class);
         let Some(o) = p.obj_mut(obj) else { return };
         for (set, name, value, format, units) in generic(el) {
-            if value.trim().is_empty() || [SYMBOL, KIND, FLOW].contains(&name.as_str()) || name.starts_with("ProcessInstrumentationFunction") || name == "LineNumberAssignmentClass" || name.ends_with("TagNameAssignmentClass") {
+            if value.trim().is_empty() || [SYMBOL, KIND, FLOW, NOT_DRAWN].contains(&name.as_str()) || name.starts_with("ProcessInstrumentationFunction") || name == "LineNumberAssignmentClass" || name.ends_with("TagNameAssignmentClass") {
                 continue;
             }
             let def = defs.iter().find(|a| (!a.dexpi.is_empty() && a.dexpi == name) || a.key == name);
@@ -603,6 +780,25 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         el.a("TagName").map(str::to_string).or_else(|| generic(el).into_iter().find(|g| g.1 == "TagName" || g.1.ends_with("TagNameAssignmentClass")).map(|g| g.2)).unwrap_or_default()
     };
     let own_symbol = |el: &El| -> Option<String> { generic(el).into_iter().find(|g| g.1 == SYMBOL).map(|g| g.2) };
+    // A plant item drawn on no sheet: one written so (with its class), or, in a file with a
+    // drawing, one with no position that no line reaches (`may`). A file of the plant alone, with
+    // no positions at all, is laid out on the sheet instead.
+    let mut found: Vec<&El> = vec![];
+    walk(&root, "Connection", &mut found);
+    let reached: HashSet<&str> = found.iter().flat_map(|c| [c.a("FromID"), c.a("ToID")]).flatten().collect();
+    found.clear();
+    walk(&root, "Position", &mut found);
+    let drawing = !found.is_empty();
+    let not_drawn = |el: &El, may: bool| -> Option<String> {
+        if let Some(g) = generic(el).into_iter().find(|g| g.1 == NOT_DRAWN) {
+            return Some(g.2);
+        }
+        let mut ids = vec![];
+        ids_in(el, &mut ids);
+        (may && drawing && el.kid("Position").is_none() && !ids.iter().any(|i| reached.contains(i))).then(String::new)
+    };
+    // Its class: as written, else the class read.
+    let class_for = |mark: &str, read: String| if mark.trim().is_empty() { read } else { crate::clip(mark, 60) };
     // Where things went: element ID → (item, its position); nozzle ID → (item, nozzle point).
     let mut items: HashMap<String, u32> = HashMap::new();
     // A nozzle without a position (a file of the plant alone, no drawing): its equipment's
@@ -671,6 +867,19 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     let mut eq_item: HashMap<*const El, u32> = HashMap::new();
     for el in &equipment {
         let class = el.a("ComponentClass").unwrap_or("Equipment").to_string();
+        let nozzle_data: Vec<(String, Val)> = el.kids.iter().filter(|c| c.name == "Nozzle").enumerate().flat_map(|(k, n)| nozzle_data(n, k)).collect();
+        if let Some(mark) = not_drawn(el, true) {
+            let (sym, known) = symbol_for(&class, None, "vvessel");
+            let obj = p.new_obj(&class_for(&mark, if classes::get(&class).is_some() { class.clone() } else { classes::class_name_for(&sym) }), &tag_of(el));
+            fill(&mut p, obj, el);
+            if let Some(o) = p.obj_mut(obj) {
+                if !known && mark.trim().is_empty() {
+                    o.data.insert("dexpi_class".into(), Val::Text(class.clone()));
+                }
+                o.data.extend(nozzle_data);
+            }
+            continue;
+        }
         let (sym, known) = match symbol_for(&class, own_symbol(el).as_deref(), "vvessel") {
             // A column section tagged and drawn on its own (a bed in a column).
             (_, false) if class.starts_with("Column") => ("column_packed".to_string(), true),
@@ -690,6 +899,10 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
             items.insert(eid.to_string(), id);
         }
         eq_item.insert(*el as *const El, id);
+        let obj = p.item(id).map_or(0, |i| i.obj);
+        if let Some(o) = p.obj_mut(obj) {
+            o.data.extend(nozzle_data);
+        }
         for n in el.kids.iter().filter(|c| c.name == "Nozzle") {
             if let Some(nid) = n.a("ID") {
                 let k = nozzle_count.entry(id).or_default();
@@ -709,6 +922,11 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
         let Some(&id) = eq_item.get(&owner) else { continue };
         if let Some(eid) = el.a("ID") {
             items.insert(eid.to_string(), id);
+        }
+        let data: Vec<(String, Val)> = el.kids.iter().filter(|c| c.name == "Nozzle").enumerate().flat_map(|(k, n)| nozzle_data(n, k)).collect();
+        let obj = p.item(id).map_or(0, |i| i.obj);
+        if let Some(o) = p.obj_mut(obj) {
+            o.data.extend(data);
         }
         for n in el.kids.iter().filter(|c| c.name == "Nozzle") {
             if let Some(nid) = n.a("ID") {
@@ -739,6 +957,11 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
             _ => "inst_field",
         };
         let (sym, _) = symbol_for("", own_symbol(el).as_deref(), fallback);
+        if let Some(mark) = not_drawn(el, true) {
+            let obj = p.new_obj(&class_for(&mark, classes::class_name_for(&sym)), &tag);
+            fill(&mut p, obj, el);
+            continue;
+        }
         let id = place(&mut p, el, &sym, "Instrument", &tag, &mut fill);
         if let Some(o) = p.items.last().map(|i| i.obj) {
             let c = classes::class_name_for(&sym);
@@ -757,6 +980,8 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     walk(&root, "PipingNetworkSystem", &mut systems);
     for sys in &systems {
         for seg in sys.kids.iter().filter(|c| c.name == "PipingNetworkSegment") {
+            // In a segment with a route or ends, a component without a position is still on the line.
+            let may = seg.kid("CenterLine").is_none() && seg.kid("Connection").is_none();
             for c in seg.kids.iter().filter(|c| c.name == "PipingComponent" || c.name == "PipeOffPageConnector" || c.name == "PropertyBreak") {
                 let class = c.a("ComponentClass").unwrap_or("PipingComponent").to_string();
                 if class == "PipeTee" {
@@ -767,10 +992,18 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
                 }
                 let fallback = if c.name == "PipeOffPageConnector" { "offpage" } else if class.contains("Valve") { "gate" } else { "unknown" };
                 let (sym, known) = symbol_for(&class, own_symbol(c).as_deref(), fallback);
+                let cls = if classes::get(&class).is_some() { class.clone() } else { classes::class_name_for(&sym) };
+                if let Some(mark) = not_drawn(c, may) {
+                    let obj = p.new_obj(&class_for(&mark, cls), &tag_of(c));
+                    fill(&mut p, obj, c);
+                    if let Some(o) = p.obj_mut(obj).filter(|_| !known && mark.trim().is_empty()) {
+                        o.data.insert("dexpi_class".into(), Val::Text(class.clone()));
+                    }
+                    continue;
+                }
                 if !known {
                     unknown_classes.push(class.clone());
                 }
-                let cls = if classes::get(&class).is_some() { class.clone() } else { classes::class_name_for(&sym) };
                 let id = place(&mut p, c, &sym, &cls, &tag_of(c), &mut fill);
                 if !known {
                     if let Some(o) = p.items.last().map(|i| i.obj).and_then(|o| p.obj_mut(o)) {
@@ -793,7 +1026,7 @@ pub fn read(text: &str) -> Result<(Project, Vec<String>), String> {
     }
     let mut pieces: Vec<Piece> = vec![];
     for sys in &systems {
-        let unconnected = sys.a("ID") == Some("PNS-UNCONNECTED");
+        let unconnected = matches!(sys.a("ID"), Some("PNS-UNCONNECTED" | NOT_DRAWN_SYSTEM));
         let obj = if unconnected {
             None
         } else {
@@ -1116,6 +1349,154 @@ pub(crate) mod tests {
         assert_eq!(through.len(), 2);
         assert_eq!(through[0].obj, through[1].obj);
         assert_eq!(q.data_of(through[0].obj).get("size"), Some(&Val::Text("4".into())));
+    }
+
+    /// The pump example with a process flow diagram first, a second P&ID sheet, and plant objects
+    /// drawn nowhere: a vessel with nozzle data whose "pid" names sheet 2 (in other case and
+    /// spacing), an instrument whose "pid" names no sheet, a valve with none, a cable (not carried).
+    pub(crate) fn not_drawn() -> Project {
+        let mut p = crate::examples::get("pump").unwrap();
+        let pfd = Sheet { id: p.id(), number: "PFD-001".into(), pfd: true, ..Sheet::default() };
+        p.sheets.insert(0, pfd);
+        let s2 = Sheet { id: p.id(), number: "PID - 002".into(), ..Sheet::default() };
+        p.sheets.push(s2);
+        let t = |s: &str| Val::Text(s.into());
+        for (class, tag, data) in [
+            ("Vessel", "V-900", vec![("pid", t("pid-002")), ("design_p", Val::Num(1.2e6)), ("service", t("Surge drum")), ("nz.N1.size", t("4")), ("nz.N1.rating", t("150#")), ("nz.N1.service", t("Feed")), ("nz.N2.size", t("2")), ("nz.N2.service", t("Vent"))]),
+            ("ProcessInstrumentationFunction", "PT-901", vec![("pid", t("PID-404")), ("range", t("0-10 bar")), ("manufacturer", t("Acme <&> \"Co\""))]),
+            ("BallValve", "HV-902", vec![("size", t("2")), ("note", t("locked open"))]),
+            ("Cable", "C-903", vec![("pid", t("PID-002"))]),
+        ] {
+            let o = p.new_obj(class, tag);
+            p.obj_mut(o).unwrap().data.extend(data.into_iter().map(|(k, v)| (k.to_string(), v)));
+        }
+        p
+    }
+
+    /// Two objects' data are the same (numbers to a part in a million).
+    pub(crate) fn same_data(a: &crate::model::Data, b: &crate::model::Data, what: &str) {
+        let keys = |d: &crate::model::Data| d.keys().filter(|k| !crate::propagate::hidden(k)).cloned().collect::<Vec<_>>();
+        assert_eq!(keys(a), keys(b), "{what}");
+        for (k, v) in a.iter().filter(|(k, _)| !crate::propagate::hidden(k)) {
+            match (v, &b[k]) {
+                (Val::Num(x), Val::Num(y)) => assert!((x - y).abs() <= 1e-6 * x.abs().max(1.0), "{what} {k}"),
+                (v, w) => assert_eq!(v, w, "{what} {k}"),
+            }
+        }
+    }
+
+    /// A DEXPI version's reader.
+    pub(crate) type Reader = fn(&str) -> Result<(Project, Vec<String>), String>;
+
+    /// Exported sheet by sheet and read back, each object drawn nowhere comes back once, with its
+    /// sheet, still drawn nowhere, its class, tag and data whole. `write` and `read` are a DEXPI
+    /// version's; `out` names the files left in `DEXPI_OUT` for CI's checks.
+    pub(crate) fn objects_not_drawn_round_trip(write: fn(&Project, &Sheet) -> String, read: Reader, out: &str) {
+        let p = not_drawn();
+        let tags = ["V-900", "PT-901", "HV-902", "C-903"];
+        let first = p.sheets.iter().find(|s| !s.pfd).unwrap().number.clone();
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for s in &p.sheets {
+            let x = write(&p, s);
+            if let Some(dir) = std::env::var_os("DEXPI_OUT").filter(|_| !out.is_empty() && !s.pfd) {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(format!("example-{out}-{}.xml", s.id)), &x).unwrap();
+            }
+            if s.pfd {
+                assert!(tags.iter().all(|t| !x.contains(t)), "nothing with the process flow diagram");
+                continue;
+            }
+            let (q, _) = read(&x).unwrap();
+            for t in tags {
+                let Some(o) = q.objects.iter().find(|o| o.tag == t) else { continue };
+                *seen.entry(t).or_default() += 1;
+                assert!(!q.items.iter().any(|i| i.obj == o.id), "{t} is drawn nowhere");
+                assert_eq!(s.number, if t == "V-900" { "PID - 002" } else { first.as_str() }, "{t}'s sheet");
+                let src = p.objects.iter().find(|x| x.tag == t).unwrap();
+                assert_eq!(o.class, src.class, "{t}");
+                same_data(&src.data, &o.data, t);
+            }
+            // What is drawn still comes back drawn.
+            let drawn = p.items.iter().filter(|i| i.sheet == s.id && !i.virt && role(&p, i) != Role::Skip).count();
+            assert_eq!(q.items.iter().filter(|i| role(&q, i) != Role::Skip).count(), drawn, "{}", s.number);
+        }
+        assert_eq!(seen, HashMap::from([("V-900", 1), ("PT-901", 1), ("HV-902", 1)]));
+    }
+
+    #[test]
+    fn objects_not_drawn_go_out_with_their_sheet() {
+        objects_not_drawn_round_trip(write, read, "");
+        // Without a position, their class in our own attribute.
+        let p = not_drawn();
+        let x = write(&p, p.sheets.last().unwrap());
+        assert!(x.contains("<Equipment ID=\"EQ-O") && !x.contains("<Position><Location"), "{x}");
+        assert!(x.contains("Name=\"DatumSchemaNotDrawn\" Value=\"Vessel\""));
+    }
+
+    /// A nozzle's size, rating and service go out on the nozzle (once) and come back on the
+    /// equipment exactly; a name that matches no nozzle stays with the equipment.
+    #[test]
+    fn nozzle_data_travels_on_the_nozzle() {
+        let (p, before) = nozzle_project();
+        let x = write(&p, &p.sheets[0]);
+        assert!(x.contains("<GenericAttribute Name=\"NominalDiameterRepresentationAssignmentClass\" Value=\"3\""), "size by its DEXPI name");
+        assert!(x.contains("<GenericAttribute Name=\"NominalPressureRepresentationAssignmentClass\" Value=\"150#\""), "rating by its DEXPI name");
+        assert_eq!(x.matches("Name=\"nz.").count(), 1, "only the unmatched name is equipment data");
+        let (q, _) = read(&x).unwrap();
+        let pump = q.objects.iter().find(|o| o.tag == "P-101A").unwrap();
+        let nz: Vec<(&String, &Val)> = pump.data.iter().filter(|(k, _)| k.starts_with("nz.")).collect();
+        assert_eq!(nz, before.iter().map(|(k, v)| (k, v)).collect::<Vec<_>>());
+    }
+
+    /// The pump example with nozzle data on P-101A: under its first nozzle's name, under the name
+    /// a DEXPI file gives its second ("N2 …"), and under a name no nozzle has.
+    pub(crate) fn nozzle_project() -> (Project, Vec<(String, Val)>) {
+        let mut p = crate::examples::get("pump").unwrap();
+        let it = p.items.iter().find(|i| p.tag_of(i) == "P-101A").unwrap().clone();
+        let s = symbols::get(&it.sym).unwrap();
+        let names: Vec<&str> = s.ports.iter().filter(|q| !q.signal).map(|q| q.name).collect();
+        let t = |s: &str| Val::Text(s.into());
+        let data = vec![
+            (format!("nz.{}.size", names[0]), t("3")),
+            (format!("nz.{}.rating", names[0]), t("150#")),
+            (format!("nz.{}.service", names[0]), t("Suction")),
+            (format!("nz.N2 {}.size", names[1]), t("2")),
+            ("nz.N9.size".to_string(), t("1")),
+        ];
+        p.obj_mut(it.obj).unwrap().data.extend(data.clone());
+        let mut d: Vec<(String, Val)> = p.obj(it.obj).unwrap().data.iter().filter(|(k, _)| k.starts_with("nz.")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        d.sort_by(|a, b| a.0.cmp(&b.0));
+        (p, d)
+    }
+
+    /// Another program's file with a drawing: a plant item with no position that no line reaches
+    /// is drawn nowhere, of a known class or not; one with a position is drawn, its nozzle's size
+    /// on it.
+    #[test]
+    fn a_plant_item_without_graphics_is_not_drawn() {
+        let xml = r#"<?xml version="1.0"?>
+<PlantModel>
+  <Drawing Name="X-1" Size="A3"><Extent><Min X="0" Y="0"/><Max X="420" Y="297"/></Extent></Drawing>
+  <Equipment ID="E1" ComponentClass="CentrifugalPump" TagName="P-1"><Position><Location X="100" Y="100"/></Position>
+    <Nozzle ID="E1-N1"><GenericAttributes Set="DexpiAttributes"><GenericAttribute Name="SubTagNameAssignmentClass" Value="N1"/><GenericAttribute Name="NominalDiameterRepresentationAssignmentClass" Value="DN50"/></GenericAttributes></Nozzle>
+  </Equipment>
+  <Equipment ID="E2" ComponentClass="Tank" TagName="T-2"><Nozzle ID="E2-N1"/></Equipment>
+  <Equipment ID="E3" ComponentClass="Teapot" TagName="X-3"/>
+  <ProcessInstrumentationFunction ID="I1"><GenericAttributes Set="DexpiAttributes"><GenericAttribute Name="ProcessInstrumentationFunctionCategoryAssignmentClass" Value="T"/><GenericAttribute Name="ProcessInstrumentationFunctionsAssignmentClass" Value="I"/><GenericAttribute Name="ProcessInstrumentationFunctionNumberAssignmentClass" Value="7"/></GenericAttributes></ProcessInstrumentationFunction>
+  <PipingNetworkSystem ID="S1"><PipingNetworkSegment ID="G1"><PipingComponent ID="V1" ComponentClass="GateValve" TagName="HV-4"/></PipingNetworkSegment></PipingNetworkSystem>
+</PlantModel>"#;
+        let (q, _) = read(xml).unwrap();
+        let drawn = |t: &str| { let o = q.objects.iter().find(|o| o.tag == t).unwrap_or_else(|| panic!("{t} lost")); q.items.iter().any(|i| i.obj == o.id) };
+        assert!(drawn("P-1"));
+        for t in ["T-2", "X-3", "TI-7", "HV-4"] {
+            assert!(!drawn(t), "{t} is drawn nowhere");
+        }
+        let obj = |t: &str| q.objects.iter().find(|o| o.tag == t).unwrap();
+        assert_eq!(obj("T-2").class, "Tank");
+        assert_eq!(obj("HV-4").class, "GateValve");
+        assert_eq!(obj("X-3").data.get("dexpi_class"), Some(&Val::Text("Teapot".into())));
+        assert_eq!(obj("P-1").data.get("nz.N1.size"), Some(&Val::Text("DN50".into())));
+        assert!(q.clone().normalize().is_empty());
     }
 
     #[test]

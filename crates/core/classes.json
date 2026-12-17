@@ -5,7 +5,13 @@
   {
    "name": "PlantItem",
    "label": "Plant item",
-   "attributes": []
+   "attributes": [
+    {
+     "key": "pid",
+     "label": "P&ID",
+     "type": "text"
+    }
+   ]
   },
   {
    "name": "Equipment",
@@ -1943,6 +1949,16 @@
     "engine_diesel",
     "engine_gas"
    ],
+   "attributes": []
+  },
+  {
+   "name": "MachineAuxiliary",
+   "label": "Bearing or seal system",
+   "parent": "Equipment",
+   "symbols": [
+    "machine_aux"
+   ],
+   "prefix": "",
    "attributes": []
   },
   {
