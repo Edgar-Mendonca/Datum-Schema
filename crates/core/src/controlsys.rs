@@ -136,7 +136,12 @@ mod tests {
         let net = crate::graph::Net::new(&d.p);
         let view = crate::view::sheet(&d.p, &d.p.sheets[0], &net, &[]);
         assert!(view.items.iter().all(|i| i.id != v), "not drawn");
-        assert!(crate::dexpi::write(&d.p, &d.p.sheets[0]).matches("LY-101").count() == 0, "not in DEXPI");
+        // In DEXPI as a function not drawn (0.11.25), once, with no position.
+        let x = crate::dexpi::write(&d.p, &d.p.sheets[0]);
+        assert_eq!(x.matches("TagName=\"LY-101\"").count(), 1, "in DEXPI once, not drawn");
+        let (q, _) = crate::dexpi::read_any(&x).unwrap();
+        let ly = q.objects.iter().find(|o| o.tag == "LY-101").unwrap();
+        assert!(!q.items.iter().any(|i| i.obj == ly.id), "comes back not drawn");
         let inst = crate::lists::build(&d.p, "instruments").unwrap();
         assert!(inst.rows.iter().any(|r| r.cells[0] == "LY-101" && r.cells.last().unwrap().ends_with("(virtual)")));
         assert!(crate::loops::all(&d.p).iter().any(|l| l.key.contains("101") && l.tags.contains(&"LY-101".to_string())));

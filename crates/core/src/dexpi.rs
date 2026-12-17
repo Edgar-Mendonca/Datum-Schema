@@ -150,7 +150,8 @@ pub(crate) fn undrawn<'a>(p: &'a Project, sheet: &Sheet) -> Vec<(&'a Obj, Role)>
     }
     let norm = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
     let first = p.sheets.iter().find(|s| pid(s)).map(|s| s.id);
-    let drawn: HashSet<u32> = p.items.iter().map(|i| i.obj).collect();
+    // A virtual instrument (in its loop and lists, not drawn) is not drawn either (0.11.25).
+    let drawn: HashSet<u32> = p.items.iter().filter(|i| !i.virt).map(|i| i.obj).collect();
     p.objects
         .iter()
         .filter(|o| !drawn.contains(&o.id))
@@ -1431,6 +1432,15 @@ pub(crate) mod tests {
         let x = write(&p, p.sheets.last().unwrap());
         assert!(x.contains("<Equipment ID=\"EQ-O") && !x.contains("<Position><Location"), "{x}");
         assert!(x.contains("Name=\"DatumSchemaNotDrawn\" Value=\"Vessel\""));
+        // A virtual instrument goes out too, once.
+        let mut v = crate::examples::get("pump").unwrap();
+        let it = v.items.iter().find(|i| symbols::get(&i.sym).is_some_and(|s| s.cat == symbols::Cat::Instrument)).unwrap().clone();
+        let tag = v.tag_of(&it).to_string();
+        v.items.retain(|i| i.id != it.id);
+        let id = v.id();
+        v.items.push(Item { id, virt: true, ..it });
+        let x = write(&v, &v.sheets[0]);
+        assert_eq!(x.matches(&format!("TagName=\"{tag}\"")).count(), 1, "{tag} once, as not drawn");
     }
 
     /// A nozzle's size, rating and service go out on the nozzle (once) and come back on the
