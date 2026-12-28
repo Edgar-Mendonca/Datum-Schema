@@ -841,7 +841,7 @@ pub fn recognise(d: &mut Dxf) -> usize {
         lines.sort_by(|a, b| b.1[1].total_cmp(&a.1[1]));
         // The first line names it ("OIL TANK", then "ELECTRIC HEATER" as a detail of it).
         let Some(sym) = lines.first().and_then(|t| equipment_by_words(&t.2)) else { continue };
-        // Its tag: a word with letters, a dash and a number or placeholder ("KM-XXX", "730-B-00-0101A").
+        // Its tag: a word with letters, a dash and a number or placeholder ("KM-XXX", "210-V-0101A").
         let tag = lines.iter().flat_map(|t| t.2.split_whitespace()).find(|x| x.contains('-') && x.len() >= 4 && x.chars().any(|c| c.is_ascii_digit() || c == 'X') && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/')).map(|x| x.to_string());
         let desc = lines.first().map(|t| t.2.clone()).unwrap_or_default();
         let def = symbols::get(sym).map_or((10.0, 10.0), |s| (s.w, s.h));

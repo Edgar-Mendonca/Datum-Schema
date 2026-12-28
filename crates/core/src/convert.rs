@@ -275,6 +275,16 @@ pub(crate) fn tag_like(s: &str) -> bool {
             return true;
         }
     }
+    // A unit or area number first (0.11.29): "210-PT-0101", "10-FT-001A", "220 P 101": exactly
+    // the unit, the letters and the number (a line number has more parts: 80-P-1003-A1A).
+    let toks: Vec<&str> = t.split(['-', ' ']).filter(|x| !x.is_empty()).collect();
+    if toks.len() == 3 && t.len() <= 20 && toks[0].chars().all(|c| c.is_ascii_digit()) && (1..=4).contains(&toks[0].len()) && (1..=6).contains(&toks[1].len()) && toks[1].chars().all(|c| c.is_ascii_uppercase()) {
+        let n = toks[2];
+        let digits = n.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits >= 1 && n.len() - digits <= 3 && n[digits..].chars().all(|c| c.is_ascii_uppercase()) {
+            return true;
+        }
+    }
     let (pre, num, suf) = crate::tags::split(t);
     // A short suffix only (P-101A, 301AB): "A1B-CS2" is a piping class, not a tag.
     num.is_some() && !pre.is_empty() && pre.len() <= 6 && pre.chars().all(|c| c.is_ascii_alphabetic()) && t.len() <= 16 && !t.contains('"') && suf.len() <= 3 && suf.chars().all(|c| c.is_ascii_alphanumeric())
@@ -901,7 +911,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         // An off-page connector has no tag: its label names the drawing it goes to, kept to pair it.
         let connector = symbols::get(&sym).is_some_and(|s| s.cat == crate::symbols::Cat::Connector);
         let mut tag = if connector { None } else { tag_from(attribs).map(|t| t.to_uppercase()) };
-        // A recognised box's tag as the drawing writes it ("730-B-00-0101A", "KM-XXX").
+        // A recognised box's tag as the drawing writes it ("210-V-0101A", "KM-XXX").
         if tag.is_none() && !connector && block.starts_with(crate::recognise::SHAPE) {
             tag = attribs.iter().find(|a| a.tag == "TAG").map(|a| a.value.trim().to_uppercase()).filter(|t| !t.is_empty() && t.len() <= 40);
         }
@@ -1768,6 +1778,8 @@ pub(crate) mod tests {
         assert_eq!(crate::recognise::equipment_by_words("MAIN GEAR BOX"), Some("gearbox"));
         assert_eq!(crate::recognise::equipment_by_words("GEAR COUPLING"), None);
         assert!(tag_like("PCV-XXXX") && tag_like("TX-XXXX-XX") && !tag_like("XXXX") && !tag_like("NOTE-XX X"));
+        // 0.11.29: a unit number in front; a line number is not a tag.
+        assert!(tag_like("210-PT-0101") && tag_like("10-FT-001A") && tag_like("220 P 101") && !tag_like("80-P-1003-A1A") && !tag_like("210-0101") && !tag_like("100-200"));
     }
 
     #[test]

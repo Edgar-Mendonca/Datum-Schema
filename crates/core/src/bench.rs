@@ -1,0 +1,424 @@
+//! The drawing-reading benchmark (0.11.29): drawings whose answer is known exactly, read back by
+//! the converter and scored. Each case is a sheet drawn in Datum Schema (every example sheet, and
+//! hard cases made on purpose: crossings, tees, a valve on a line, a signal line across a pipe,
+//! tags that differ only by leading zeros or a suffix, line ends that stop short). The sheet is
+//! written as DXF, converted into a new project as an old drawing would be, and the result is
+//! compared with the sheet it came from:
+//! - symbols: the same symbol at the same place (after lining the two up by their tagged symbols);
+//! - tags: exactly as written, leading zeros and suffixes counted;
+//! - connections: which symbols a line network joins, process and signal lines apart; a joint the
+//!   drawing does not have is a false join, one it has and the result lacks is a missed join.
+//!
+//! The scores are written to docs/BENCHMARK.md (`cargo run -p datum-core --example benchmark`), and
+//! a test fails when the file is out of date, so a change that reads drawings worse cannot pass
+//! unnoticed. Everything here is our own: no outside drawings or data sets.
+
+use crate::convert::{self, Look};
+use crate::doc::{Doc, Op};
+use crate::model::{End, Item, Kind, Line, Project};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// One case's score.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Score {
+    pub case: String,
+    /// What it tests, in a few words.
+    pub what: String,
+    /// Symbols: found at the right place, missed, and extra.
+    pub sym_ok: usize,
+    pub sym_missed: usize,
+    pub sym_extra: usize,
+    /// Tagged symbols found, and those whose tag came back exactly.
+    pub tags: usize,
+    pub tags_ok: usize,
+    /// Connections between symbols, process and signal lines apart: right, missed, false.
+    pub proc_ok: usize,
+    pub proc_missed: usize,
+    pub proc_false: usize,
+    pub sig_ok: usize,
+    pub sig_missed: usize,
+    pub sig_false: usize,
+    /// The conversion failed (its message).
+    pub error: String,
+}
+
+impl Score {
+    fn ratio(a: usize, b: usize) -> String {
+        if b == 0 {
+            "—".into()
+        } else {
+            format!("{:.0} %", 100.0 * a as f64 / b as f64)
+        }
+    }
+}
+
+/// The cases, in order: (name, what it tests, the project, the sheet).
+pub fn cases() -> Vec<(String, String, Project, u32)> {
+    let mut v = vec![];
+    for ex in crate::examples::list() {
+        let Some(p) = crate::examples::get(ex.id) else { continue };
+        for s in p.sheets.iter().filter(|s| !s.legend) {
+            v.push((format!("{} / {}", ex.id, s.number), "Example sheet".to_string(), p.clone(), s.id));
+        }
+    }
+    for (name, what, p) in hard_cases() {
+        let s = p.sheets[0].id;
+        v.push((name.to_string(), what.to_string(), p, s));
+    }
+    v
+}
+
+/// Converts a sheet's DXF back and scores it against the sheet.
+pub fn score(name: &str, what: &str, p: &Project, sheet: u32) -> Score {
+    let mut sc = Score { case: name.into(), what: what.into(), ..Score::default() };
+    let Some(s) = p.sheet(sheet) else {
+        sc.error = "no such sheet".into();
+        return sc;
+    };
+    let text = crate::dxf::write(p, s);
+    let mut q = Project::new();
+    let r = convert::scan(&text).and_then(|scan| convert::convert_as(&mut q, &text, "benchmark.dxf", &convert::suggested(&scan), None, Look::Drawing, &mut vec![]));
+    let r = match r {
+        Ok(r) => r,
+        Err(e) => {
+            sc.error = e;
+            return sc;
+        }
+    };
+    let truth: Vec<&Item> = p.items.iter().filter(|i| i.sheet == sheet && !i.virt).collect();
+    let got: Vec<&Item> = q.items.iter().filter(|i| r.sheets.contains(&i.sheet)).collect();
+    let pairs = match_items(p, &truth, &q, &got);
+    sc.sym_ok = pairs.len();
+    sc.sym_missed = truth.len() - pairs.len();
+    sc.sym_extra = got.len() - pairs.len();
+    for (t, g) in &pairs {
+        let (tt, gt) = (p.tag_of(p.item(*t).unwrap()), q.tag_of(q.item(*g).unwrap()));
+        if !tt.trim().is_empty() {
+            sc.tags += 1;
+            sc.tags_ok += (tt == gt) as usize;
+        }
+    }
+    // Connections, in the truth's item ids (a converted item with no partner keeps its own id,
+    // offset so it cannot collide).
+    let back: HashMap<u32, u32> = pairs.iter().map(|(t, g)| (*g, *t)).collect();
+    let map = |id: u32| back.get(&id).copied().unwrap_or(id + 1_000_000_000);
+    let sheets_q: BTreeSet<u32> = r.sheets.iter().copied().collect();
+    for process in [true, false] {
+        let want = joins(p, |l| l.sheet == sheet && l.kind.process() == process, |i| i);
+        let have = joins(&q, |l| sheets_q.contains(&l.sheet) && l.kind.process() == process, map);
+        let ok = want.intersection(&have).count();
+        let (missed, false_) = (want.len() - ok, have.len() - ok);
+        if process {
+            (sc.proc_ok, sc.proc_missed, sc.proc_false) = (ok, missed, false_);
+        } else {
+            (sc.sig_ok, sc.sig_missed, sc.sig_false) = (ok, missed, false_);
+        }
+    }
+    sc
+}
+
+/// Every case scored.
+pub fn run() -> Vec<Score> {
+    cases().into_iter().map(|(n, w, p, s)| score(&n, &w, &p, s)).collect()
+}
+
+/// The pairs of symbols the lines join: symbols touched by one network of lines (lines joined end
+/// to end at a branch), each pair once, with ids mapped by `id`.
+fn joins(p: &Project, keep: impl Fn(&Line) -> bool, id: impl Fn(u32) -> u32) -> BTreeSet<(u32, u32)> {
+    let lines: Vec<&Line> = p.lines.iter().filter(|l| keep(l)).collect();
+    let ids: Vec<u32> = lines.iter().map(|l| l.id).collect();
+    let mut root: HashMap<u32, u32> = ids.iter().map(|&l| (l, l)).collect();
+    fn find(r: &mut HashMap<u32, u32>, x: u32) -> u32 {
+        let mut y = x;
+        while r[&y] != y {
+            y = r[&y];
+        }
+        r.insert(x, y);
+        y
+    }
+    for l in &lines {
+        for e in [&l.a, &l.b] {
+            if let End::Line { line, .. } = e {
+                if root.contains_key(line) {
+                    let (a, b) = (find(&mut root, l.id), find(&mut root, *line));
+                    if a != b {
+                        root.insert(a, b);
+                    }
+                }
+            }
+        }
+    }
+    let mut touched: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for l in &lines {
+        let r = find(&mut root, l.id);
+        for e in [&l.a, &l.b] {
+            if let End::Port { item, .. } = e {
+                touched.entry(r).or_default().insert(id(*item));
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for set in touched.values() {
+        let v: Vec<u32> = set.iter().copied().collect();
+        for i in 0..v.len() {
+            for j in i + 1..v.len() {
+                out.insert((v[i], v[j]));
+            }
+        }
+    }
+    out
+}
+
+/// Pairs (truth item, converted item): the same symbol at the same place once the two drawings
+/// are lined up (scale and offset from the symbols both have with the same tag; else from their
+/// extents). Nearest first, each item once, within 6 mm.
+fn match_items(p: &Project, truth: &[&Item], q: &Project, got: &[&Item]) -> Vec<(u32, u32)> {
+    let key = |pp: &Project, i: &Item| (i.base_key(), pp.tag_of(i).to_string());
+    let tagged: Vec<([f64; 2], [f64; 2])> = truth
+        .iter()
+        .filter(|t| !p.tag_of(t).trim().is_empty())
+        .filter_map(|t| got.iter().find(|g| key(q, g) == key(p, t)).map(|g| ([t.x, t.y], [g.x, g.y])))
+        .collect();
+    let (s, off) = fit(&tagged).unwrap_or_else(|| {
+        let ext = |v: &[[f64; 2]]| -> Option<([f64; 2], f64)> {
+            let (x0, x1) = v.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q[0]), a.1.max(q[0])));
+            let (y0, y1) = v.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q[1]), a.1.max(q[1])));
+            (!v.is_empty()).then(|| ([(x0 + x1) / 2.0, (y0 + y1) / 2.0], ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt()))
+        };
+        let a: Vec<[f64; 2]> = truth.iter().map(|i| [i.x, i.y]).collect();
+        let b: Vec<[f64; 2]> = got.iter().map(|i| [i.x, i.y]).collect();
+        match (ext(&a), ext(&b)) {
+            (Some((ca, da)), Some((cb, db))) => {
+                let s = if da > 1e-6 && db > 1e-6 { db / da } else { 1.0 };
+                (s, [cb[0] - s * ca[0], cb[1] - s * ca[1]])
+            }
+            _ => (1.0, [0.0, 0.0]),
+        }
+    });
+    let mut cand: Vec<(f64, u32, u32)> = vec![];
+    for t in truth {
+        let at = [s * t.x + off[0], s * t.y + off[1]];
+        for g in got.iter().filter(|g| g.base_key() == t.base_key()) {
+            let d = ((g.x - at[0]).powi(2) + (g.y - at[1]).powi(2)).sqrt();
+            if d <= 6.0 * s.max(1.0) {
+                cand.push((d, t.id, g.id));
+            }
+        }
+    }
+    cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let (mut used_t, mut used_g) = (BTreeSet::new(), BTreeSet::new());
+    let mut out = vec![];
+    for (_, t, g) in cand {
+        if used_t.contains(&t) || used_g.contains(&g) {
+            continue;
+        }
+        used_t.insert(t);
+        used_g.insert(g);
+        out.push((t, g));
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Scale and offset taking `a` onto `b` (least squares), from two pairs or more.
+fn fit(v: &[([f64; 2], [f64; 2])]) -> Option<(f64, [f64; 2])> {
+    if v.is_empty() {
+        return None;
+    }
+    let n = v.len() as f64;
+    let ma = [v.iter().map(|x| x.0[0]).sum::<f64>() / n, v.iter().map(|x| x.0[1]).sum::<f64>() / n];
+    let mb = [v.iter().map(|x| x.1[0]).sum::<f64>() / n, v.iter().map(|x| x.1[1]).sum::<f64>() / n];
+    let (mut num, mut den) = (0.0, 0.0);
+    for (a, b) in v {
+        let (da, db) = ([a[0] - ma[0], a[1] - ma[1]], [b[0] - mb[0], b[1] - mb[1]]);
+        num += da[0] * db[0] + da[1] * db[1];
+        den += da[0] * da[0] + da[1] * da[1];
+    }
+    let s = if v.len() >= 2 && den > 1e-9 && num > 0.0 { num / den } else { 1.0 };
+    Some((s, [mb[0] - s * ma[0], mb[1] - s * ma[1]]))
+}
+
+// ---------------------------------------------------------------- the hard cases
+
+struct B {
+    d: Doc,
+    s: u32,
+}
+
+impl B {
+    fn new() -> Self {
+        let d = Doc::new(Project::new());
+        let s = d.p.sheets[0].id;
+        Self { d, s }
+    }
+    fn item(&mut self, sym: &str, x: f64, y: f64, rot: u8, tag: &str) -> u32 {
+        let sheet = self.s;
+        self.d.apply(Op::AddItem { item: Item { sheet, sym: sym.into(), x, y, rot, scale: 1.0, ..Item::default() }, on: None, tag: tag.into(), obj: None }).map(|v| v[0]).expect("a hard case's symbol")
+    }
+    fn line(&mut self, a: End, b: End, kind: Kind) -> u32 {
+        let sheet = self.s;
+        self.d.apply(Op::AddLine { line: Line { sheet, a, b, kind, ..Line::default() } }).map(|v| v[0]).expect("a hard case's line")
+    }
+    fn port(item: u32, port: u8) -> End {
+        End::Port { item, port }
+    }
+    fn on(&mut self, sym: &str, line: u32, x: f64, y: f64, tag: &str) {
+        let sheet = self.s;
+        self.d.apply(Op::AddItem { item: Item { sheet, sym: sym.into(), x, y, scale: 1.0, ..Item::default() }, on: Some(line), tag: tag.into(), obj: None }).expect("a valve on a line");
+    }
+}
+
+/// Two vessels joined by a horizontal pipe at y = 108 (ports: right lower of A, left lower of B),
+/// and two more above and below its middle (x = 150).
+fn four(b: &mut B) -> (u32, u32, u32, u32, u32) {
+    let a = b.item("vvessel", 40.0, 100.0, 0, "V-101");
+    let bb = b.item("vvessel", 260.0, 100.0, 0, "V-102");
+    let c = b.item("vvessel", 150.0, 30.0, 0, "V-103");
+    let d = b.item("vvessel", 150.0, 190.0, 0, "V-104");
+    let ab = b.line(B::port(a, 5), B::port(bb, 3), Kind::Major);
+    (a, bb, c, d, ab)
+}
+
+/// The hard cases: (name, what it tests, the project).
+pub fn hard_cases() -> Vec<(&'static str, &'static str, Project)> {
+    let mut v = vec![];
+    // Two pipes crossing with no junction: not joined.
+    let mut b = B::new();
+    let (_, _, c, d, _) = four(&mut b);
+    b.line(B::port(c, 1), B::port(d, 0), Kind::Major);
+    v.push(("crossing", "Two pipes cross, no junction: not joined", b.d.p));
+    // A branch from the pipe's side (a tee).
+    let mut b = B::new();
+    let (_, _, c, _, ab) = four(&mut b);
+    b.line(B::port(c, 1), End::Line { line: ab, x: 150.0, y: 108.0 }, Kind::Major);
+    v.push(("tee", "A branch from a pipe's side: joined", b.d.p));
+    // Two branches meeting the pipe at one point (a crossing with a junction).
+    let mut b = B::new();
+    let (_, _, c, d, ab) = four(&mut b);
+    b.line(B::port(c, 1), End::Line { line: ab, x: 150.0, y: 108.0 }, Kind::Major);
+    b.line(B::port(d, 0), End::Line { line: ab, x: 150.0, y: 108.0 }, Kind::Major);
+    v.push(("junction", "Four pipes meet at a junction: all joined", b.d.p));
+    // A valve on the pipe: two pieces, through the valve's two ports.
+    let mut b = B::new();
+    let (_, _, _, _, ab) = four(&mut b);
+    b.on("gate", ab, 150.0, 108.0, "HV-0101");
+    v.push(("valve on a line", "A valve splits the pipe at its two ports", b.d.p));
+    // A signal line crossing a pipe: neither joined to the other.
+    let mut b = B::new();
+    let (_, _, _, _, _) = four(&mut b);
+    let pt = b.item("inst_field", 110.0, 60.0, 0, "PT-0101");
+    let pic = b.item("inst_dcs", 110.0, 160.0, 0, "PIC-0101");
+    b.line(B::port(pt, 0), B::port(pic, 1), Kind::Electric);
+    v.push(("signal across a pipe", "A signal line crosses a pipe: kept apart", b.d.p));
+    // Tags that differ only by leading zeros, a unit prefix or a suffix.
+    let mut b = B::new();
+    for (k, t) in ["210-PT-0101", "210-PT-101", "210-PT-101A", "220-PT-101"].iter().enumerate() {
+        b.item("inst_field", 60.0 + 50.0 * k as f64, 80.0, 0, t);
+    }
+    v.push(("tags", "Tags differing by zeros, unit or suffix kept apart", b.d.p));
+    // A line end stopping 1 mm short of a pipe's side: not joined.
+    let mut b = B::new();
+    let (_, _, c, _, _) = four(&mut b);
+    b.line(B::port(c, 1), End::Free { x: 150.0, y: 107.0 }, Kind::Major);
+    v.push(("short of a pipe", "A line stops 1 mm short of a pipe: not joined", b.d.p));
+    // Two pipe ends 3 mm apart, end to end: not joined.
+    let mut b = B::new();
+    let a = b.item("vvessel", 40.0, 100.0, 0, "V-101");
+    let bb = b.item("vvessel", 260.0, 100.0, 0, "V-102");
+    b.line(B::port(a, 5), End::Free { x: 148.5, y: 108.0 }, Kind::Major);
+    b.line(End::Free { x: 151.5, y: 108.0 }, B::port(bb, 3), Kind::Major);
+    v.push(("gap between ends", "Two pipe ends 3 mm apart: not joined", b.d.p));
+    v
+}
+
+/// The scores as the page docs/BENCHMARK.md.
+pub fn markdown(scores: &[Score]) -> String {
+    let mut s = String::from("# Drawing-reading benchmark\n\n");
+    s.push_str("Generated by `cargo run -p datum-core --example benchmark` (crates/core/src/bench.rs); a test fails when this page is out of date.\n\n");
+    s.push_str("Each case is a sheet drawn in Datum Schema, so its answer is known exactly. It is written as DXF, converted back as an old drawing would be, and compared with the sheet: symbols at the right place, tags exactly as written, and which symbols the process and signal lines join. A **false join** is a connection the drawing does not have: the most harmful error, since the plant would look right and be wrong. No outside drawings or data sets are used.\n\n");
+    s.push_str("| Case | What it tests | Symbols found | Extra symbols | Tags exact | Process joins found | False process joins | Signal joins found | False signal joins |\n|---|---|---|---|---|---|---|---|---|\n");
+    let mut t = Score::default();
+    for c in scores {
+        if !c.error.is_empty() {
+            s.push_str(&format!("| {} | {} | not converted: {} | | | | | | |\n", c.case, c.what, c.error));
+            continue;
+        }
+        s.push_str(&format!(
+            "| {} | {} | {} of {} | {} | {} of {} | {} of {} | {} | {} of {} | {} |\n",
+            c.case, c.what, c.sym_ok, c.sym_ok + c.sym_missed, c.sym_extra, c.tags_ok, c.tags, c.proc_ok, c.proc_ok + c.proc_missed, c.proc_false, c.sig_ok, c.sig_ok + c.sig_missed, c.sig_false
+        ));
+        t.sym_ok += c.sym_ok;
+        t.sym_missed += c.sym_missed;
+        t.sym_extra += c.sym_extra;
+        t.tags += c.tags;
+        t.tags_ok += c.tags_ok;
+        t.proc_ok += c.proc_ok;
+        t.proc_missed += c.proc_missed;
+        t.proc_false += c.proc_false;
+        t.sig_ok += c.sig_ok;
+        t.sig_missed += c.sig_missed;
+        t.sig_false += c.sig_false;
+    }
+    // What is still wrong, named, so the next releases have their list.
+    let wrong: Vec<String> = scores.iter().filter(|c| c.error.is_empty() && (c.proc_false + c.sig_false + c.proc_missed + c.sig_missed + c.sym_missed + c.sym_extra > 0 || c.tags_ok < c.tags)).map(|c| {
+        let mut w = vec![];
+        if c.proc_false + c.sig_false > 0 { w.push(format!("{} false joins", c.proc_false + c.sig_false)); }
+        if c.proc_missed + c.sig_missed > 0 { w.push(format!("{} missed joins", c.proc_missed + c.sig_missed)); }
+        if c.sym_missed + c.sym_extra > 0 { w.push(format!("{} symbols missed, {} extra", c.sym_missed, c.sym_extra)); }
+        if c.tags_ok < c.tags { w.push(format!("{} tags not exact", c.tags - c.tags_ok)); }
+        format!("- **{}**: {}", c.case, w.join(", "))
+    }).collect();
+    if !wrong.is_empty() {
+        s.push_str(&format!("\n## Still wrong\n\n{}\n", wrong.join("\n")));
+    }
+    s.push_str(&format!(
+        "\n## In all\n\n| | Found | Of | Rate | False |\n|---|---|---|---|---|\n| Symbols | {} | {} | {} | {} extra |\n| Tags exact | {} | {} | {} | |\n| Process joins | {} | {} | {} | {} |\n| Signal joins | {} | {} | {} | {} |\n",
+        t.sym_ok, t.sym_ok + t.sym_missed, Score::ratio(t.sym_ok, t.sym_ok + t.sym_missed), t.sym_extra,
+        t.tags_ok, t.tags, Score::ratio(t.tags_ok, t.tags),
+        t.proc_ok, t.proc_ok + t.proc_missed, Score::ratio(t.proc_ok, t.proc_ok + t.proc_missed), t.proc_false,
+        t.sig_ok, t.sig_ok + t.sig_missed, Score::ratio(t.sig_ok, t.sig_ok + t.sig_missed), t.sig_false
+    ));
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// docs/BENCHMARK.md is what the benchmark gives now: a change that reads drawings better or
+    /// worse must say so by regenerating it (`cargo run -p datum-core --example benchmark`).
+    #[test]
+    fn the_benchmark_page_is_current() {
+        let now = markdown(&run());
+        let page = include_str!("../../../docs/BENCHMARK.md");
+        assert!(page == now, "docs/BENCHMARK.md is out of date: run `cargo run -p datum-core --example benchmark`.\n{now}");
+    }
+
+    /// What is read right now stays right: crossings stay apart, a tee and a valve on a line
+    /// join as drawn, a signal line stays off the pipe it crosses, and tags come back exactly.
+    #[test]
+    fn what_reads_right_stays_right() {
+        for (name, what, p) in hard_cases().into_iter().filter(|c| ["crossing", "tee", "valve on a line", "signal across a pipe", "tags"].contains(&c.0)) {
+            let s = score(name, what, &p, p.sheets[0].id);
+            assert!(s.error.is_empty() && s.sym_missed + s.sym_extra + s.proc_missed + s.proc_false + s.sig_missed + s.sig_false == 0 && s.tags_ok == s.tags, "{s:?}");
+        }
+    }
+
+    /// The scorer itself: a perfect reading scores perfectly, and a false join is counted.
+    #[test]
+    fn the_scorer_counts_right_and_wrong() {
+        let (_, _, p) = hard_cases().into_iter().find(|c| c.0 == "tee").unwrap();
+        let s = p.sheets[0].id;
+        let truth: Vec<&Item> = p.items.iter().collect();
+        assert_eq!(match_items(&p, &truth, &p, &truth).len(), truth.len(), "a sheet matches itself");
+        let want = joins(&p, |l| l.sheet == s && l.kind.process(), |i| i);
+        assert_eq!(want.len(), 3, "the tee joins three vessels: {want:?}");
+        let (_, _, q) = hard_cases().into_iter().find(|c| c.0 == "crossing").unwrap();
+        let cross = joins(&q, |l| l.kind.process(), |i| i);
+        assert_eq!(cross.len(), 2, "a crossing is two separate joins: {cross:?}");
+        // Lining up: a drawing moved and scaled is lined up again.
+        let moved: Vec<([f64; 2], [f64; 2])> = vec![([0.0, 0.0], [10.0, 20.0]), ([100.0, 0.0], [210.0, 20.0]), ([0.0, 50.0], [10.0, 120.0])];
+        let (k, off) = fit(&moved).unwrap();
+        assert!((k - 2.0).abs() < 1e-9 && (off[0] - 10.0).abs() < 1e-9 && (off[1] - 20.0).abs() < 1e-9);
+    }
+}

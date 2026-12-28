@@ -5,6 +5,7 @@
 pub mod abbrev;
 pub mod api;
 pub mod arrange;
+pub mod bench;
 pub mod cad;
 pub mod cause;
 pub mod checks;

@@ -20,7 +20,7 @@ pub fn split(tag: &str) -> (String, Option<u64>, String) {
 
 /// Instrument letters and loop number from a tag: "LIC-101" → ("LIC", "101"). The number is kept
 /// as written ("PT-0101" → "0101", another loop than PT-101), with a unit or area prefix in front
-/// ("730-PIC-101" → ("PIC", "730-101"); before 0.11.28 that read as loop 730), and a suffix
+/// ("210-PIC-101" → ("PIC", "210-101"); before 0.11.28 that read as loop 210), and a suffix
 /// left off ("PT-101A" → "101"). Letters and number may run together ("FT101").
 pub fn loop_of(tag: &str) -> (String, String) {
     let toks: Vec<&str> = tag.trim().split(['-', ' ', '_', '/', '.']).filter(|t| !t.is_empty()).collect();

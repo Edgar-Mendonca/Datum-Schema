@@ -114,6 +114,7 @@ datum-schema-cli list plant.dschema lines --csv     # any list (see `lists`)
 datum-schema-cli ops                                # the named operations, with examples
 datum-schema-cli apply plant.dschema --op '{"SetTag":{"id":11,"tag":"HV-101"}}' --save new.dschema
 datum-schema-cli export plant.dschema plant.zip     # the handover package (also .dxf .xml .html .json)
+datum-schema-cli benchmark                          # how well old drawings are read (docs/BENCHMARK.md)
 ```
 
 It changes a project only through the named operations the window uses, makes no network call, and writes only the file you name.

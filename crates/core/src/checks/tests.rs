@@ -266,10 +266,10 @@ fn r11_controller_loop() {
     b.tag(t, "PT-101");
     b.tag(v, "PV-101");
     assert!(!b.has(11));
-    b.tag(c, "730-PIC-101");
-    assert!(b.has(11), "unit 730's PIC-101 is another loop than PT-101");
-    b.tag(t, "730-PT-101");
-    b.tag(v, "730-PV-101");
+    b.tag(c, "210-PIC-101");
+    assert!(b.has(11), "unit 210's PIC-101 is another loop than PT-101");
+    b.tag(t, "210-PT-101");
+    b.tag(v, "210-PV-101");
     assert!(!b.has(11));
 }
 
@@ -280,7 +280,7 @@ fn loops_are_read_with_their_unit_and_zeros() {
     assert_eq!(l("LIC-101"), ("LIC".into(), "101".into()));
     assert_eq!(l("PT-101A"), ("PT".into(), "101".into()));
     assert_eq!(l("PT-0101"), ("PT".into(), "0101".into()), "not the same loop as PT-101");
-    assert_eq!(l("730-PIC-101"), ("PIC".into(), "730-101".into()));
+    assert_eq!(l("210-PIC-101"), ("PIC".into(), "210-101".into()));
     assert_eq!(l("10 FT 001"), ("FT".into(), "10-001".into()));
     assert_eq!(l("FT101"), ("FT".into(), "101".into()));
     assert_eq!(l("LIC"), ("LIC".into(), String::new()));

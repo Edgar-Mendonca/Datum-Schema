@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.29 — 2026-12-28
+
+How well old drawings are read, measured.
+
+**A benchmark of our own.** Every example sheet, and drawings made on purpose to be hard (two pipes crossing, a tee, four pipes at a junction, a valve on a line, a signal line across a pipe, tags that differ only by leading zeros, a unit number or a suffix, line ends that stop just short), is written as DXF, converted back as an old drawing would be, and scored against the sheet it came from: symbols at the right place, tags exactly as written, and which symbols the process and signal lines join. A **false join**, a connection the drawing does not have, is counted on its own: it is the most harmful error. The scores are on docs/BENCHMARK.md and from the command line (`datum-schema-cli benchmark`), and a test fails whenever they change without the page being updated, so reading can only get better on purpose. Only our own drawings are used.
+
+**First scores:** symbols 99 %, tags 100 %, process connections 92 % with 5 false joins, signal connections 100 % with 1 false join. What is still wrong is listed on the page and is the next release's work.
+
+**Fixed, found by the benchmark:** tags with a unit number in front (210-PT-0101) were lost when converting; they are read exactly.
+
 ## 0.11.28 — 2026-12-28
 
 Checks that miss less: the last of the fixes from the outside review of 0.11.25.
@@ -10,7 +20,7 @@ Checks that miss less: the last of the fixes from the outside review of 0.11.25.
 
 **Loose symbols and connectors.** A valve or other in-line item joined to nothing is an error (only one joined side was caught). An off-page connector paired with its partner but with no line on its sheet is an error.
 
-**Control loops.** A controller's measurement and final element must be of its own variable: FT-101 and FV-101 are no longer PIC-101's loop (a multivariable controller, UIC, still takes any). Loops are read with their unit prefix and number as written: 730-PIC-101 is loop 730-101 (it read as loop 730), PT-0101 and PT-101 are two loops, and FT101 reads as FT-101.
+**Control loops.** A controller's measurement and final element must be of its own variable: FT-101 and FV-101 are no longer PIC-101's loop (a multivariable controller, UIC, still takes any). Loops are read with their unit prefix and number as written: 210-PIC-101 is loop 210-101 (it read as loop 210), PT-0101 and PT-101 are two loops, and FT101 reads as FT-101.
 
 **Accepted problems reopen when what they are about changes.** An accepted problem now also remembers the data of the things it is about: change one (a design pressure, a tag, a symbol) and it is open again, marked "Changed: check it again", even when the check's words stay the same. Problems accepted before keep working as they did.
 

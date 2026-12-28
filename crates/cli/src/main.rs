@@ -32,6 +32,8 @@ const HELP: &str = "datum-schema-cli: Datum Schema on the command line
                                        an old DXF, DWG or PDF P&ID as a new live sheet (blocks to symbols by
                                        their names; --map sets one, --map BLOCK= leaves it out);
                                        without --save, lists the blocks and what each becomes
+  benchmark                            how well old drawings are read: drawings with known answers,
+                                       converted back and scored (docs/BENCHMARK.md)
   examples                             the examples
   mcp                                  a Model Context Protocol server over stdio, for an AI assistant
                                        on this computer (nothing is written unless it saves)
@@ -245,6 +247,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let d = load(need(args, 1, "a project file")?)?;
             write(&d, need(args, 2, "the file to write")?, args)
         }
+        "benchmark" => {
+            // How well old drawings are read: every case's score (docs/BENCHMARK.md).
+            Ok(datum_core::bench::markdown(&datum_core::bench::run()))
+        }
         "convert" => {
             let dxf = need(args, 1, "an old drawing (.dxf, .dwg or .pdf)")?;
             let text = datum_core::dxfin::source_checked(&std::fs::read(dxf).map_err(|e| format!("Could not open {dxf}: {e}"))?)?;
@@ -344,6 +350,7 @@ mod tests {
         // An old drawing converted into a live sheet.
         assert!(run(&a(&["export", &f("pump.dschema"), &f("old.dxf")])).is_ok());
         assert!(run(&a(&["convert", &f("old.dxf")])).unwrap().contains("SYM_GATE"));
+        assert!(run(&a(&["benchmark"])).unwrap().contains("False process joins"));
         let conv = run(&a(&["convert", &f("old.dxf"), "--save", &f("conv.dschema"), "--map", "SYM_VENT="])).unwrap();
         assert!(conv.starts_with("Saved") && conv.contains("Left out: 1 × SYM_VENT"), "{conv}");
         assert!(load(&f("conv.dschema")).unwrap().p.items.iter().any(|i| i.sym == "pump_cent"));

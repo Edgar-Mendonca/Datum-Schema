@@ -582,7 +582,7 @@ fn no_product_names_in_the_window_text() {
     }
     files.push(root.join("../../ui/index.html"));
     // The repo is public: its documents are public text too.
-    for doc in ["README.md", "CHANGELOG.md", "CLAUDE.md", "NOTICE", "docs/MEMORY.md", "docs/PLAN-0.1.md", "docs/PLAN-0.2.md", "docs/VISION.md", "docs/site.json", "tests_ui/run.cjs", "deny.toml"] {
+    for doc in ["README.md", "CHANGELOG.md", "CLAUDE.md", "NOTICE", "docs/MEMORY.md", "docs/PLAN-0.1.md", "docs/PLAN-0.2.md", "docs/VISION.md", "docs/site.json", "docs/BENCHMARK.md", "tests_ui/run.cjs", "deny.toml"] {
         files.push(root.join("../..").join(doc));
     }
     let names = products();
