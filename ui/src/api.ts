@@ -61,7 +61,10 @@ export interface SymLibrary { format: number; name: string; id: string; source: 
 export interface LibView { file: string; library: SymLibrary; svgs: string[]; warnings: string[] }
 /** The company's datasheet layout: form number, logo (data URL), footer, rows left out ("Section › Label"), section order. */
 export interface DsLayout { form: string; logo: string; footer: string; hidden: string[]; order: string[] }
-export interface Project { format: number; name: string; units: "SI" | "US"; title: Title; nodes: PlantNode[]; objects: Obj[]; sheets: Sheet[]; items: Item[]; lines: Line[]; notes: Note[]; comments: Comment[]; settings: Settings; next: number }
+export interface Project { format: number; name: string; units: "SI" | "US"; title: Title; nodes: PlantNode[]; objects: Obj[]; sheets: Sheet[]; items: Item[]; lines: Line[]; notes: Note[]; comments: Comment[]; settings: Settings; sources?: Source[]; evidence?: Record<string, Evidence>; next: number }
+/** An old drawing converted into the project, and how a converted symbol or line was found (0.12.0). */
+export interface Source { id: number; name: string; kind: string; pages: number; sha256: string }
+export interface Evidence { source: number; page: number; at: [number, number, number, number]; how: string; tag: string }
 /** A review comment pinned to a sheet (times in seconds since 1970). */
 export interface Reply { uid: string; by: string; time: number; text: string }
 export interface Comment { uid: string; sheet: number; x: number; y: number; by: string; time: number; text: string; on: number[]; replies: Reply[]; resolved: boolean; resolved_by: string; status_time: number }

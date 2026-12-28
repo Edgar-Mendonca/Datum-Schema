@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 — 2026-12-28
+
+Every converted symbol and line remembers where it came from.
+
+**Sources and evidence.** Every old drawing converted is kept in the project as a source: its file name, its kind (DXF, DWG or PDF), its page count and a SHA-256 fingerprint of its content, so the same file read twice is one source. Every symbol and line a conversion makes remembers where it was found: the drawing, the page, the spot on the sheet, how it was found (a block by its name, a shape drawn as lines, a drawn line) and where its tag came from (the block's attribute, the words in its box, the text beside it). A pipe split by a valve keeps the evidence on both pieces. The record is written only by a conversion; changing a symbol later does not change it, deleting one removes it (kept while its sheet is in the bin), and it is saved with the project.
+
+**Show where.** Select a converted symbol or line: the Inspector shows Converted from, and Show where zooms to the spot on the old drawing and outlines it for a moment, to compare what was read with what is drawn.
+
+This is the first step of review before conversion: the next release makes a conversion arrive as proposals to accept, correct or reject.
+
 ## 0.11.31 — 2026-12-28
 
 Valves set into the pipes they sit on, and off-page connectors paired only when there is no doubt.

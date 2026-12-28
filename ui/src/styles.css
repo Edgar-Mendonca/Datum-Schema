@@ -860,6 +860,8 @@ tr.behind td { background: var(--err-bg); }
 .wiring { pointer-events: none; }
 .wiring .wstart, .wiring .wend { fill: var(--blue); stroke: none; }
 .wiring .wsnap { fill: none; stroke: var(--blue); stroke-width: .45; }
+.flash { fill: none; stroke: var(--orange, #d9480f); stroke-width: .6; stroke-dasharray: 1.6 .8; animation: flashfade 3.5s ease-out forwards; pointer-events: none; }
+@keyframes flashfade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 .marquee { fill: color-mix(in srgb, var(--blue) 8%, transparent); stroke: var(--blue); stroke-width: .25; stroke-dasharray: 1 .6; }
 .bendpt { fill: var(--blue); }
 .ghost { opacity: .45; color: var(--blue); fill: none; stroke: currentColor; stroke-width: .3; pointer-events: none; }

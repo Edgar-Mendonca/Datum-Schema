@@ -4,7 +4,7 @@
 // dropped on a line goes into it). Everything drawn comes from the engine (view.rs): this file
 // draws it and sends edits.
 import { screenCss } from "./colours";
-import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode, backstage, dialogs, loadDrawing, drawingNow, isShape, call } from "./store";
+import { hint, msg, setMsg, markClick, loads, toast, itemOf, quietPick, screenMode, backstage, dialogs, loadDrawing, drawingNow, isShape, call, flash } from "./store";
 import { createRoot, For, Show, JSX, createSignal, createMemo, createEffect, onMount, onCleanup, batch, on } from "solid-js";
 import { Pt, Prim, ItemView, LineView, End, Kind, Item, Line, Note } from "./api";
 import { derived, sel, setSel, act, proj, sheet, opts, tool, setTool, symOf, lib, openMenu, MenuItem, hiNumber, hidden, setSheetId, lineOf, onFit, bgs, loadBg, showRest, rests, loadRest, setPanel, setPanelOpen, showIssues } from "./store";
@@ -532,6 +532,7 @@ export const Canvas = () => {
             if (x.k === "bend" || x.k === "end") return <circle cx={x.b[0]} cy={x.b[1]} r={1} class="bendpt" />;
             return null;
           }}</Show>
+          <Show when={flash() && flash()!.sheet === sheet()?.id ? flash() : null}>{f => <rect class="flash" x={f().at[0] - 1.5} y={f().at[1] - 1.5} width={f().at[2] - f().at[0] + 3} height={f().at[3] - f().at[1] + 3} rx={1} />}</Show>
           <Show when={tool().k === "draft"}><DraftLayer zoom={zoom()} /></Show>
           <Show when={tool().k === "place" && mouse()}>{m => { const t = tool() as { k: "place"; sym: string }; return <g transform={`translate(${snap(m()[0])} ${snap(m()[1])})`} class="ghost"><use href={`#s-${t.sym}`} /></g>; }}</Show>
         </g>}</Show>

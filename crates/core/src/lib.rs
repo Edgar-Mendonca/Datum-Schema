@@ -21,6 +21,7 @@ pub mod datasheets;
 pub mod doc;
 pub mod dxf;
 pub mod dxfin;
+pub mod evidence;
 pub mod examples;
 pub mod file;
 pub mod fixes;

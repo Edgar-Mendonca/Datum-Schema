@@ -60,6 +60,9 @@ pub struct Report {
     pub left_out: Vec<(String, usize)>,
     pub lines: usize,
     pub joined_ends: usize,
+    /// What each symbol and line made was found from (0.12.0), recorded under its source.
+    #[serde(skip)]
+    pub found: Vec<(u32, crate::evidence::Ev)>,
     /// Line ends left apart that may be meant to join (0.11.30): a short gap no line crosses, an
     /// end stopping just short of a line. Checked by the engineer (Join Ends joins them).
     pub doubtful: usize,
@@ -715,7 +718,11 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
     let rep = match dxfin::pdf_bytes(text) {
         None => {
             let (d, notes) = dxfin::load(text)?;
-            convert_one(p, d, notes, name, map, None, look, created)?
+            let r = convert_one(p, d, notes, name, map, None, look, created)?;
+            let kind = if name.to_lowercase().ends_with(".dwg") { "DWG" } else { "DXF" };
+            let src = crate::evidence::source(p, name, kind, 1, text);
+            crate::evidence::record(p, src, 0, &r.found);
+            r
         }
         Some(bytes) => {
             let list: Vec<usize> = pages.map(|v| v.to_vec()).unwrap_or_else(|| vec![0]);
@@ -723,6 +730,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                 return Err("Choose at least one page to convert.".into());
             }
             let n = crate::pdfin::page_count(&bytes)?;
+            let src = crate::evidence::source(p, name, "PDF", n as u32, text);
             if list.iter().any(|&pg| pg >= n) {
                 return Err(format!("That PDF has {n} pages."));
             }
@@ -768,6 +776,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                     let tb = crate::pdfin::title_block(&d, w, h);
                     let page_name = if n > 1 { format!("{}, page {}", name, pg + 1) } else { name.to_string() };
                     let r = convert_one(p, d, notes, &page_name, map, Some(PdfPage { w, h, tb, picture, look, page: pg + 1 }), look, created).map_err(one)?;
+                    crate::evidence::record(p, src, pg as u32, &r.found);
                     if all.sheets.is_empty() {
                         all.sheet = r.sheet;
                     }
@@ -1010,9 +1019,14 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         // An off-page connector has no tag: its label names the drawing it goes to, kept to pair it.
         let connector = symbols::get(&sym).is_some_and(|s| s.cat == crate::symbols::Cat::Connector);
         let mut tag = if connector { None } else { tag_from(attribs).map(|t| t.to_uppercase()) };
+        // Where the tag came from, as read (0.12.0 evidence).
+        let mut tag_how = tag.as_ref().map(|t| format!("the block's attribute ({t})")).unwrap_or_default();
         // A recognised box's tag as the drawing writes it ("210-V-0101A", "KM-XXX").
         if tag.is_none() && !connector && block.starts_with(crate::recognise::SHAPE) {
             tag = attribs.iter().find(|a| a.tag == "TAG").map(|a| a.value.trim().to_uppercase()).filter(|t| !t.is_empty() && t.len() <= 40);
+            if let Some(t) = &tag {
+                tag_how = format!("the words in its box ({t})");
+            }
         }
         if tag.is_none() && !connector {
             // Not the revision mark beside a change ("C2" in its triangle).
@@ -1022,6 +1036,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             if let Some(t) = near {
                 t.2 = true;
                 tag = lead(&t.1).map(|x| x.replace(' ', "-").to_uppercase());
+                tag_how = format!("the text \"{}\" beside it", crate::clip(&t.1, 60));
             }
         }
         // A tag the project has, on a symbol of the same kind: the same thing drawn again (an
@@ -1048,6 +1063,10 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         let drawn_tag = tag.is_some() || same.is_some();
         if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: same }, &mut o).is_ok() {
             rep.symbols += 1;
+            if let Some(it) = o.first().and_then(|id| p.item(*id)) {
+                let how = if block.starts_with(crate::recognise::SHAPE) { "a shape drawn as lines, recognised by its form".to_string() } else { format!("the block {}", crate::clip(block, 80)) };
+                rep.found.push((it.id, crate::evidence::Ev { at: crate::view::bbox(it), how, tag: if same.is_some() { "the same tag drawn on another sheet".into() } else { tag_how.clone() }, ..Default::default() }));
+            }
             if !drawn_tag {
                 untagged.extend(o.first().copied());
             }
@@ -1298,6 +1317,11 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
                     }
                 }
             }
+            if let Some(&id) = o.first() {
+                let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q[0]), a.1.max(q[0])));
+                let (y0, y1) = pts.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q[1]), a.1.max(q[1])));
+                rep.found.push((id, crate::evidence::Ev { at: [x0, y0, x1, y1], how: if kind.process() { "a drawn line".into() } else { "a drawn signal line".into() }, ..Default::default() }));
+            }
             ids.push(o.first().copied().unwrap_or(0));
             created.extend(o);
         } else {
@@ -1354,8 +1378,18 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         let routes = crate::view::routes(p, sid, Some(id));
         let on = p.lines.iter().filter(|l| l.sheet == sid && l.kind.process()).find(|l| routes.get(&l.id).is_some_and(|r| r.windows(2).any(|s| to_seg([it.x, it.y], s[0], s[1]).0 < 1.5))).map(|l| l.id);
         if let Some(l) = on {
+            let before: HashSet<u32> = p.lines.iter().map(|x| x.id).collect();
             if exec_op(p, Op::Split { line: l, item: id }, &mut vec![]).is_ok() {
                 rep.split += 1;
+                // The pieces keep the evidence of the line they were cut from.
+                if let Some(e) = rep.found.iter().find(|x| x.0 == l).map(|x| x.1.clone()) {
+                    let fresh: Vec<u32> = p.lines.iter().map(|x| x.id).filter(|x| !before.contains(x) || *x == l).collect();
+                    for f in fresh {
+                        if !rep.found.iter().any(|x| x.0 == f) {
+                            rep.found.push((f, e.clone()));
+                        }
+                    }
+                }
             }
         }
     }

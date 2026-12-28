@@ -2,7 +2,8 @@
 // the hydraulics; with nothing selected, the sheet and the title block.
 import { For, Show, JSX, createMemo, createResource } from "solid-js";
 import { Field, Item, Line, Note, Rev, Val, Change, Underlay, num, parseNum } from "./api";
-import { sel, proj, sheet, itemOf, lineOf, objOf, symOf, lib, act, derived, setSel, toast, call, setTool, convertedOf, showRest, setShowRest, isShape } from "./store";
+import { sel, proj, sheet, itemOf, lineOf, objOf, symOf, lib, act, derived, setSel, toast, call, setTool, convertedOf, showRest, setShowRest, isShape, setFlash } from "./store";
+import { goTo } from "./canvas";
 import { ShapePanel, LayersSection } from "./drawtools";
 import { toU, fromU, unit, fmt } from "./units";
 import { Help } from "./help";
@@ -51,6 +52,23 @@ const History = (p: { id: number }) => {
       <td class="muted">{when(c.time)}</td><td>{c.what === "set" || c.what === "clear" ? c.key : c.what}</td><td class="r">{c.what === "add" ? "" : `${c.old || "—"} → ${c.new || "—"}`}</td>
     </tr>}</For></tbody></table>
   </Show>;
+};
+
+/** Where a converted symbol or line came from (0.12.0): the old drawing, the page, how it was
+ * found and where its tag came from, with Show where to see the spot on the drawing. */
+const Found = (p: { id: number; sheet: number }) => {
+  const e = () => proj()?.evidence?.[String(p.id)];
+  const src = () => { const x = e(); return x ? proj()?.sources?.find(s => s.id === x.source) : undefined; };
+  const show = () => { const x = e(); if (!x) return; goTo([p.id], p.sheet); setFlash({ sheet: p.sheet, at: x.at }); setTimeout(() => setFlash(null), 3600); };
+  return <Show when={e()}>{x => <>
+    <h4>Converted from <Help k="evidence" /></h4>
+    <div class="found small">
+      <div><b>{src()?.name ?? "an old drawing"}</b>{(src()?.pages ?? 1) > 1 ? `, page ${x().page + 1}` : ""} <span class="muted">({src()?.kind})</span></div>
+      <div>Found as {x().how}.</div>
+      <Show when={x().tag}><div>Its tag from {x().tag}.</div></Show>
+      <div class="ibtns"><button class="btn sm" title="Zoom to where it was found on the old drawing, outlined for a moment" onClick={show}>Show where</button></div>
+    </div>
+  </>}</Show>;
 };
 
 /** Symbols that can be swapped for each other: equipment, valves, instruments, else the same category. */
@@ -124,6 +142,7 @@ const ItemPanel = (p: { it: Item }) => {
     <Show when={v() && derived()?.issues.some(i => i.ids.includes(p.it.id))}><Issues id={p.it.id} /></Show>
     <Sizing item={p.it.id} />
     <Calcs obj={p.it.obj} />
+    <Found id={p.it.id} sheet={p.it.sheet} />
     <History id={p.it.obj} />
   </>;
 };
@@ -171,6 +190,7 @@ const LinePanel = (p: { l: Line }) => {
       <Calcs obj={p.l.obj} />
       <History id={p.l.obj} />
     </Show>
+    <Found id={p.l.id} sheet={p.l.sheet} />
     <Issues id={p.l.id} />
   </>;
 };

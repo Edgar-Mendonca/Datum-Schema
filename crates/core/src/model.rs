@@ -680,6 +680,10 @@ pub struct Project {
     /// Sheets deleted, newest last, to bring back (kept in the file, not sent to the window).
     #[serde(skip)]
     pub bin: Vec<crate::sheetman::Binned>,
+    /// The old drawings converted into this project, and where each converted symbol and line
+    /// came from (0.12.0, `evidence.rs`).
+    pub sources: Vec<crate::evidence::Source>,
+    pub evidence: BTreeMap<u32, crate::evidence::Ev>,
     /// The next id for anything (sheets, items, lines and notes share one sequence).
     pub next: u32,
 }
@@ -693,7 +697,7 @@ impl Default for Project {
 impl Project {
     /// A new project with one blank A3 sheet.
     pub fn new() -> Self {
-        let mut p = Self { format: FORMAT, name: "Project1".into(), units: "SI".into(), title: Title::default(), nodes: vec![], objects: vec![], sheets: vec![], items: vec![], lines: vec![], notes: vec![], issues: vec![], custom_syms: vec![], comments: vec![], settings: Settings::default(), bin: vec![], next: 1 };
+        let mut p = Self { format: FORMAT, name: "Project1".into(), units: "SI".into(), title: Title::default(), nodes: vec![], objects: vec![], sheets: vec![], items: vec![], lines: vec![], notes: vec![], issues: vec![], custom_syms: vec![], comments: vec![], settings: Settings::default(), bin: vec![], sources: vec![], evidence: BTreeMap::new(), next: 1 };
         let id = p.id();
         p.sheets.push(Sheet { id, ..Sheet::default() });
         p.default_nodes();
@@ -1091,6 +1095,8 @@ impl Project {
             s.line_format = Settings::default().line_format;
         }
         self.format = FORMAT;
+        // Evidence only for what is there, with its source (0.12.0).
+        crate::evidence::normalize(self);
         w
     }
 

@@ -45,7 +45,7 @@ pub fn write(path: &Path, p: &Project, history: &[Change]) -> Result<(), String>
         c.execute_batch(SCHEMA).map_err(sql)?;
         let t = c.transaction().map_err(sql)?;
         let js = |v: &dyn erased::Ser| v.json();
-        for (k, v) in [("format", model::FORMAT.to_string()), ("app", format!("Datum Schema {}", env!("CARGO_PKG_VERSION"))), ("name", p.name.clone()), ("units", p.units.clone()), ("next", p.next.to_string()), ("title", js(&p.title)), ("settings", js(&p.settings)), ("symbols", js(&p.custom_syms)), ("comments", js(&p.comments)), ("bin", js(&p.bin)), ("virtual", js(&p.items.iter().filter(|i| i.virt).map(|i| i.id).collect::<Vec<u32>>()))] {
+        for (k, v) in [("format", model::FORMAT.to_string()), ("app", format!("Datum Schema {}", env!("CARGO_PKG_VERSION"))), ("name", p.name.clone()), ("units", p.units.clone()), ("next", p.next.to_string()), ("title", js(&p.title)), ("settings", js(&p.settings)), ("symbols", js(&p.custom_syms)), ("comments", js(&p.comments)), ("bin", js(&p.bin)), ("sources", js(&p.sources)), ("evidence", js(&p.evidence)), ("virtual", js(&p.items.iter().filter(|i| i.virt).map(|i| i.id).collect::<Vec<u32>>()))] {
             t.execute("INSERT INTO meta VALUES (?1, ?2)", params![k, v]).map_err(sql)?;
         }
         for n in &p.nodes {
@@ -158,6 +158,8 @@ fn read_sqlite(path: &Path) -> Result<(Project, Vec<Change>, Vec<String>), Strin
     p.custom_syms = meta_json(meta("symbols"), "project symbols", &mut w);
     p.comments = meta_json(meta("comments"), "review comments", &mut w);
     p.bin = meta_json(meta("bin"), "deleted sheets", &mut w);
+    p.sources = meta_json(meta("sources"), "converted drawings' sources", &mut w);
+    p.evidence = meta_json(meta("evidence"), "converted symbols' evidence", &mut w);
     // Each table on its own; rows that cannot be read are counted and left out.
     fn table<T>(c: &Connection, q: &str, what: &str, w: &mut Vec<String>, f: impl Fn(&rusqlite::Row) -> rusqlite::Result<Option<T>>) -> Vec<T> {
         let mut out = vec![];

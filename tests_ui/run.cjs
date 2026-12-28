@@ -1113,6 +1113,16 @@ const shots = process.env.SHOTS;
     await p.waitForSelector(".dsvg .dw [data-sid]", { timeout: 5000 }).catch(() => {});
     check("a DXF comes in as it looks: its drawing on its own layers and frame", !!s.drawing_rev && s.own_frame && (await p.$$(".dsvg .dw [data-sid]")).length > 50, JSON.stringify({ rev: !!s.drawing_rev, own: s.own_frame, n: (await p.$$(".dsvg .dw [data-sid]")).length })); }
 
+  // 77a. Where a converted symbol came from (0.12.0): the Inspector says, Show where outlines it.
+  { const q = await project(); const s = q.sheets[q.sheets.length - 1];
+    const it = q.items.find(i => i.sheet === s.id && q.evidence && q.evidence[String(i.id)] && ["vvessel", "hdrum", "tank_cone", "tank_flat"].includes(i.sym));
+    check("every converted symbol remembers where it was found", !!it && q.items.filter(i => i.sheet === s.id).every(i => q.evidence[String(i.id)]) && (q.sources ?? []).length === 1, JSON.stringify(q.sources));
+    if (it) { await clickAt(it.x, it.y); await insp(); await p.waitForTimeout(200);
+      const t = (await p.textContent(".sidep .insp").catch(() => "")) ?? "";
+      check("the Inspector says what it was converted from", t.includes("Converted from") && t.includes("PID-100.dxf") && t.includes("the block"), t.slice(0, 200));
+      await p.click(".sidep .insp button:has-text('Show where')").catch(() => {}); await p.waitForTimeout(300);
+      check("Show where outlines the spot on the drawing", !!(await p.$(".canvhold rect.flash"))); } }
+
   // 77b. A set of drawings converted together (0.11.24): one review for all, a sheet each.
   await openEx("Pump transfer");
   await inv("test_pick", { kind: "many" });

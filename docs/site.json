@@ -154,7 +154,7 @@
     {
       "v": "0.11",
       "title": "Old drawings and exchange",
-      "when": "Now",
+      "when": "Done",
       "items": [
         "0.11.0: old DXF P&IDs turned into live drawings: blocks mapped to symbols, lines traced and connected, with a review (done)",
         "0.11.1: vector PDF P&IDs the same way; scanned drawings traced with help (done)",
@@ -193,9 +193,9 @@
     {
       "v": "0.12",
       "title": "Evidence and review",
-      "when": "Next",
+      "when": "Now",
       "items": [
-        "0.12.0: every converted item remembers the file, page and spot it came from",
+        "0.12.0: every converted item remembers the file, page and spot it came from, with Show where (done)",
         "0.12.1: a conversion arrives as proposals to accept, correct or reject",
         "0.12.2: P&ID against line list, instrument index and PFD, with a review workbook",
         "0.12.3: checks that say pass, fail or unknown, and how much was checked"

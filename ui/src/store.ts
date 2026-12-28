@@ -9,6 +9,8 @@ export const proj = (): Project | undefined => out()?.p;
 export const [sheetId, setSheetIdRaw] = createSignal(0);
 export const [derived, setDerived] = createSignal<Derived | null>(null);
 export const [lib, setLib] = createSignal<Library | null>(null);
+/** A region outlined on a sheet for a moment (Show where, 0.12.0): sheet mm x0, y0, x1, y1. */
+export const [flash, setFlash] = createSignal<{ sheet: number; at: [number, number, number, number] } | null>(null);
 /** The symbol libraries on this computer. */
 export const [libs, setLibs] = createSignal<LibView[]>([]);
 /** Reads the libraries again (and the symbols, which include theirs). */
