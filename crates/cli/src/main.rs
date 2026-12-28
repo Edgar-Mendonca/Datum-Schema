@@ -28,7 +28,7 @@ const HELP: &str = "datum-schema-cli: Datum Schema on the command line
                                        by the extension: .dschema .dxf .xml (DEXPI) .html (web page)
                                        .zip (handover package) .xlsx or .csv (needs --list) .json
   new <out.dschema> [--example <id>]   a new project, or one of the examples (see `examples`)
-  convert <old.dxf|.dwg|.pdf> [<project>] --save <out.dschema> [--map BLOCK=symbol …] [--pages 1,3 (a PDF: every page unless given)] [--as drawing|picture|both (a PDF page: editable drawing objects, the default; its picture behind; or both)]
+  convert <old.dxf|.dwg|.pdf> [<project>] --save <out.dschema> [--map BLOCK=symbol …] [--pages 1,3 (a PDF: every page unless given)] [--as drawing|picture|both (a PDF page: editable drawing objects, the default; its picture behind; or both)] [--review (list what it finds, as JSON, changing nothing)] [--decisions <file.json> (convert as reviewed: reject, sym and tag by each one's key)]
                                        an old DXF, DWG or PDF P&ID as a new live sheet (blocks to symbols by
                                        their names; --map sets one, --map BLOCK= leaves it out);
                                        without --save, lists the blocks and what each becomes
@@ -260,7 +260,9 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 let (b, s) = m.split_once('=').ok_or("--map is BLOCK=symbol (or BLOCK= to leave it out).")?;
                 map.insert(b.to_string(), s.to_string());
             }
-            let Some(out) = flag(args, "--save") else {
+            let review = args.iter().any(|a| a == "--review");
+            let out = flag(args, "--save").unwrap_or("");
+            if out.is_empty() && !review {
                 let rows: Vec<Vec<String>> = scan.blocks.iter().map(|b| vec![b.block.clone(), b.count.to_string(), map.get(&b.block).cloned().unwrap_or_default(), b.sample.clone()]).collect();
                 let mut o = format!("{} lines, {} texts{}\n\n{}", scan.lines, scan.texts, scan.warnings.iter().map(|w| format!("\n{w}")).collect::<String>(), table(&["BLOCK", "PLACED", "BECOMES", "A TAG ON ONE"], &rows, csv));
                 if !scan.pages.is_empty() {
@@ -268,7 +270,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     o.push_str(&format!("\n\n{}", table(&["PAGE", "NUMBER", "REV", "TITLE", "SIZE (MM)"], &rows, csv)));
                 }
                 return Ok(o);
-            };
+            }
             let mut d = match args.get(2).filter(|s| !s.starts_with("--")) { Some(p) => load(p)?, None => Doc::new(Project::new()) };
             let name = Path::new(dxf).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             // A PDF: the pages asked for (from 1), else every page.
@@ -284,7 +286,20 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 None => (!scan.pages.is_empty()).then(|| scan.pages.iter().map(|p| p.n).collect()),
             };
             let base = d.p.clone();
-            let (q, _) = Doc::run(&base, Op::ConvertDxf { text, name, map, pages, look })?;
+            let op = Op::ConvertDxf { text, name, map, pages, look };
+            // Reviewed before it goes in (0.12.1): --review lists what it finds (JSON), changing
+            // nothing; --decisions FILE.json (reject, sym, tag by each one's key) converts as decided.
+            if review {
+                return serde_json::to_string_pretty(&datum_core::convert::propose(&base, op)?).map_err(|e| e.to_string());
+            }
+            let op = match flag(args, "--decisions") {
+                Some(f) => {
+                    let decisions = serde_json::from_str(&std::fs::read_to_string(f).map_err(|e| format!("Could not read {f}: {e}"))?).map_err(|e| format!("{f}: {e}"))?;
+                    Op::ConvertReviewed { convert: Box::new(op), decisions, base: base.next }
+                }
+                None => op,
+            };
+            let (q, _) = Doc::run(&base, op)?;
             let rep = datum_core::convert::last_report().unwrap_or_default();
             d.commit(&base, q)?;
             let saved = write(&d, out, args)?;
@@ -356,6 +371,11 @@ mod tests {
         assert!(load(&f("conv.dschema")).unwrap().p.items.iter().any(|i| i.sym == "pump_cent"));
         // A PDF too, its drawn bubble and valve recognised.
         std::fs::write(dir.join("old.pdf"), datum_core::pdfin::sample(true)).unwrap();
+        // 0.12.1: reviewed first, then converted as decided.
+        let rev: serde_json::Value = serde_json::from_str(&run(&a(&["convert", &f("old.dxf"), "--review"])).unwrap()).unwrap();
+        let key = rev["symbols"][0]["key"].as_str().unwrap().to_string();
+        std::fs::write(f("dec.json"), serde_json::json!({ "reject": [key] }).to_string()).unwrap();
+        assert!(run(&a(&["convert", &f("old.dxf"), "--save", &f("dec.dschema"), "--decisions", &f("dec.json")])).unwrap().contains("left as drawing"));
         assert!(run(&a(&["convert", &f("old.pdf")])).unwrap().contains("~inst_field"));
         assert!(run(&a(&["convert", &f("old.pdf"), "--save", &f("pdf.dschema")])).unwrap().starts_with("Saved"));
         assert!(load(&f("pdf.dschema")).unwrap().p.objects.iter().any(|o| o.tag == "FIC-101"));

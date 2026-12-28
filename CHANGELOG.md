@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.1 — 2026-12-28
+
+Nothing from an old drawing goes in until it has been reviewed.
+
+**Review before it goes in.** Converting an old P&ID used to put everything on new sheets at once. Now Review the drawing works the conversion out on a copy, changing nothing, and lists every symbol it found with its sheet, tag, symbol and how it was read. Those worth a look come first: no tag, recognised by its shape rather than its block, or a tag read from the text beside it. Untick one to leave it as drawing (it stays on the sheet as the lines it was drawn with), type another tag, or choose another symbol; Back to the blocks goes back to the blocks' choices. Add puts all of it in as one step, and one undo takes it back. If the project changed between the review and Add, nothing is added and you are told to review again.
+
+**Command line and assistants.** `convert old.dxf --review` lists what it finds as JSON, changing nothing; `--decisions file.json` (reject, sym and tag, by each one's key) converts as reviewed. The assistant tool takes review and decisions the same way.
+
 ## 0.12.0 — 2026-12-28
 
 Every converted symbol and line remembers where it came from.

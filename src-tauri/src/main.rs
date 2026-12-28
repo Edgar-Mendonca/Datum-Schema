@@ -504,7 +504,7 @@ async fn convert_scan(app: AppHandle, path: Option<String>) -> R<Option<(String,
 /// it is ("convert-progress": pages done, pages); Cancel (convert_cancel) stops it between pages,
 /// with nothing converted. The drawing is converted once, as one undoable step.
 #[tauri::command]
-async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections::BTreeMap<String, String>, pages: Option<Vec<usize>>, look: Option<datum_core::convert::Look>) -> R<(Out, datum_core::convert::Report)> {
+async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections::BTreeMap<String, String>, pages: Option<Vec<usize>>, look: Option<datum_core::convert::Look>, decisions: Option<datum_core::convert::Decisions>, base: Option<u32>) -> R<(Out, datum_core::convert::Report)> {
     use tauri::Emitter;
     let look = look.unwrap_or_default();
     let many: Vec<(String, String)> = PENDING_MANY.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -512,12 +512,15 @@ async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections:
     datum_core::convert::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     let tell = app.clone();
     datum_core::convert::on_progress(Some(Box::new(move |done, of| { let _ = tell.emit("convert-progress", (done, of)); })));
+    let reviewed = base;
     // Worked out on a copy, off the lock: the window can still draw and ask while it runs.
     let base = st.lock().doc.p.clone();
     doing(&app, Some(&format!("converting {name}, pages {}, as {look:?}", pages.as_ref().map(|v| v.iter().map(|n| (n + 1).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_else(|| "all".into()))));
     let job = tauri::async_runtime::spawn_blocking(move || {
         deep(move || {
             let op = if many.is_empty() { Op::ConvertDxf { text, name, map, pages, look } } else { Op::ConvertMany { files: many, map, look } };
+            // Reviewed before it goes in (0.12.1): made with the engineer's decisions.
+            let op = match decisions { Some(decisions) => Op::ConvertReviewed { convert: Box::new(op), decisions, base: reviewed.unwrap_or(0) }, None => op };
             let (q, created) = datum_core::doc::Doc::run(&base, op)?;
             Ok((base, q, created, datum_core::convert::last_report().unwrap_or_default()))
         })
@@ -532,6 +535,30 @@ async fn convert_apply(app: AppHandle, st: State<'_, St>, map: std::collections:
     let mut o = out(&a);
     o.created = created;
     Ok((o, rep))
+}
+
+/// What a conversion would place, worked out on a copy for review (0.12.1); nothing changes.
+#[tauri::command]
+async fn convert_propose(app: AppHandle, st: State<'_, St>, map: std::collections::BTreeMap<String, String>, pages: Option<Vec<usize>>, look: Option<datum_core::convert::Look>) -> R<datum_core::convert::Proposal> {
+    use tauri::Emitter;
+    let look = look.unwrap_or_default();
+    let many: Vec<(String, String)> = PENDING_MANY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (name, text) = if many.is_empty() { PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("Read a drawing first.")? } else { (format!("{} drawings", many.len()), String::new()) };
+    datum_core::convert::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    let tell = app.clone();
+    datum_core::convert::on_progress(Some(Box::new(move |done, of| { let _ = tell.emit("convert-progress", (done, of)); })));
+    let base = st.lock().doc.p.clone();
+    doing(&app, Some(&format!("reading {name} for review")));
+    let job = tauri::async_runtime::spawn_blocking(move || {
+        deep(move || {
+            let op = if many.is_empty() { Op::ConvertDxf { text, name, map, pages, look } } else { Op::ConvertMany { files: many, map, look } };
+            datum_core::convert::propose(&base, op)
+        })
+    })
+    .await;
+    datum_core::convert::on_progress(None);
+    doing(&app, None);
+    job.map_err(|e| e.to_string()).and_then(|r| r)
 }
 
 /// Stops a conversion between pages; nothing is converted.
@@ -1218,7 +1245,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, import_client_list, client_list_fields, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, import_client_list, client_list_fields, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply,
+            convert_propose, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())

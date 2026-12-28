@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "datum-core"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "acadrust",
  "base64 0.22.1",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "datum-schema"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "chrono",
  "datum-core",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "datum-schema-cli"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "datum-core",
  "serde_json",

@@ -136,6 +136,9 @@ pub enum Op {
     /// symbol key; empty or missing: left out), lines are traced and joined.
     /// Several drawings converted together (0.11.24): (name, text as `dxfin::source` gives it).
     ConvertMany { files: Vec<(String, String)>, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default)] look: crate::convert::Look },
+    /// A conversion reviewed before it goes in (0.12.1): `convert` (ConvertDxf or ConvertMany)
+    /// with the engineer's decisions, onto the project as it was reviewed (`base`, its next id).
+    ConvertReviewed { convert: Box<Op>, #[serde(default)] decisions: crate::convert::Decisions, base: u32 },
     ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default, skip_serializing_if = "Option::is_none")] pages: Option<Vec<usize>>, #[serde(default)] look: crate::convert::Look },
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
@@ -957,6 +960,15 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
         }
         Op::ConvertMany { files, map, look } => {
             crate::convert::convert_many(p, &files, &map, look, created)?;
+        }
+        Op::ConvertReviewed { convert, decisions, base } => {
+            if p.next != base {
+                return Err("The project changed since this conversion was reviewed: convert it again to review it.".into());
+            }
+            if !matches!(*convert, Op::ConvertDxf { .. } | Op::ConvertMany { .. }) {
+                return Err("Only a conversion can be reviewed.".into());
+            }
+            crate::convert::with_decisions(&decisions, || exec(p, *convert, created))?;
         }
         Op::ConvertDxf { text, name, map, pages, look } => {
             crate::convert::convert_as(p, &text, &name, &map, pages.as_deref(), look, created)?;

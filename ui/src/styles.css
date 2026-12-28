@@ -911,6 +911,10 @@ tr.behind td { background: var(--err-bg); }
 .ctbl tr.accepted td { color: var(--muted); }
 .ctbl tr.accepted td.lvl { color: var(--ok, #2e7d32); }
 .cvtbl select { max-width: 320px; }
+.cvrevt select { max-width: 260px; }
+.cvrevt input.cvtag { width: 9em; }
+.cvrevt tr.off td { opacity: .5; }
+.cvrev .hzscroll { max-height: 52vh; overflow: auto; }
 /* The drawing layer (0.11.14): black and white follow the theme; thin lines can be clicked. */
 :root { --dw-ink: #111; --dw-paper: #fff; }
 :root[data-theme="dark"] { --dw-ink: #E6EDF5; --dw-paper: #101823; }

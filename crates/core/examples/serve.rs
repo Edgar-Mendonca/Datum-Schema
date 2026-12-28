@@ -80,21 +80,26 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             s.pending_name = name.clone();
             json!([name, scan])
         }
-        "convert_apply" => {
-            if !s.many.is_empty() {
-                let map: std::collections::BTreeMap<String, String> = serde_json::from_value(a["map"].clone()).map_err(|e| e.to_string())?;
-                let look: datum_core::convert::Look = serde_json::from_value(a["look"].clone()).unwrap_or_default();
-                let files = std::mem::take(&mut s.many);
-                let created = s.doc.apply(datum_core::doc::Op::ConvertMany { files, map, look })?;
-                let rep = datum_core::convert::last_report().unwrap_or_default();
-                return Ok(json!([out(s, created, vec![]), rep]));
-            }
-            let text = s.pending.clone().ok_or("Read a drawing first.")?;
+        "convert_apply" | "convert_propose" => {
             let map: std::collections::BTreeMap<String, String> = serde_json::from_value(a["map"].clone()).map_err(|e| e.to_string())?;
             let pages: Option<Vec<usize>> = serde_json::from_value(a["pages"].clone()).unwrap_or(None);
             let look: datum_core::convert::Look = serde_json::from_value(a["look"].clone()).unwrap_or_default();
             datum_core::convert::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
-            let created = s.doc.apply(datum_core::doc::Op::ConvertDxf { text, name: s.pending_name.clone(), map, pages, look })?;
+            let op = if !s.many.is_empty() {
+                datum_core::doc::Op::ConvertMany { files: s.many.clone(), map, look }
+            } else {
+                datum_core::doc::Op::ConvertDxf { text: s.pending.clone().ok_or("Read a drawing first.")?, name: s.pending_name.clone(), map, pages, look }
+            };
+            // Reviewed before it goes in (0.12.1): first what it would place, then the decisions.
+            if cmd == "convert_propose" {
+                return Ok(serde_json::to_value(datum_core::convert::propose(&s.doc.p, op)?).unwrap());
+            }
+            let op = match a.get("decisions").filter(|d| !d.is_null()) {
+                Some(d) => datum_core::doc::Op::ConvertReviewed { convert: Box::new(op), decisions: serde_json::from_value(d.clone()).map_err(|e| e.to_string())?, base: a["base"].as_u64().unwrap_or(0) as u32 },
+                None => op,
+            };
+            let created = s.doc.apply(op)?;
+            s.many.clear();
             let rep = datum_core::convert::last_report().unwrap_or_default();
             json!([out(s, created, vec![]), rep])
         }

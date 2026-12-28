@@ -60,6 +60,8 @@ pub struct Report {
     pub left_out: Vec<(String, usize)>,
     pub lines: usize,
     pub joined_ends: usize,
+    /// Symbols the review said to leave as drawing (0.12.1).
+    pub kept: usize,
     /// What each symbol and line made was found from (0.12.0), recorded under its source.
     #[serde(skip)]
     pub found: Vec<(u32, crate::evidence::Ev)>,
@@ -196,6 +198,7 @@ pub fn convert_many(p: &mut Project, files: &[(String, String)], map: &BTreeMap<
                 all.lines += r.lines;
                 all.joined_ends += r.joined_ends;
                 all.doubtful += r.doubtful;
+                all.kept += r.kept;
                 all.open_ends += r.open_ends;
                 all.split += r.split;
                 all.line_numbers += r.line_numbers;
@@ -786,6 +789,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                     all.lines += r.lines;
                     all.joined_ends += r.joined_ends;
                     all.doubtful += r.doubtful;
+                    all.kept += r.kept;
                     all.open_ends += r.open_ends;
                     all.split += r.split;
                     all.line_numbers += r.line_numbers;
@@ -1005,7 +1009,14 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         if block.starts_with(crate::recognise::SHAPE) && blocks_at.iter().any(|q| dist(*q, to(*at)) < 3.0) {
             continue;
         }
-        let sym = map.get(block).cloned().unwrap_or_default();
+        // The review's decision for this one (0.12.1): its key is its drawing, block and place.
+        let key = format!("{name}|{block}|{:.1},{:.1}", to(*at)[0], to(*at)[1]);
+        let decided = DECIDE.with(|x| { let d = x.borrow(); (d.reject.contains(&key), d.sym.get(&key).cloned(), d.tag.get(&key).cloned()) });
+        if decided.0 {
+            rep.kept += 1;
+            continue;
+        }
+        let sym = decided.1.filter(|s| symbols::get(s).is_some()).unwrap_or_else(|| map.get(block).cloned().unwrap_or_default());
         if sym.is_empty() || symbols::get(&sym).is_none() {
             *left.entry(block.clone()).or_default() += 1;
             continue;
@@ -1039,6 +1050,11 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
                 tag_how = format!("the text \"{}\" beside it", crate::clip(&t.1, 60));
             }
         }
+        if let Some(t) = decided.2 {
+            let t = crate::clip(t.trim(), 40).to_uppercase();
+            tag_how = "the review, typed by hand".into();
+            tag = (!t.is_empty()).then_some(t);
+        }
         // A tag the project has, on a symbol of the same kind: the same thing drawn again (an
         // interlock in a lattice and on its own, a valve on two sheets); another of its views.
         let same = tag.as_ref().filter(|t| taken.contains(*t)).and_then(|t| p.items.iter().find(|i| i.sym == sym && p.tag_of(i).eq_ignore_ascii_case(t)).map(|i| i.obj));
@@ -1065,7 +1081,7 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             rep.symbols += 1;
             if let Some(it) = o.first().and_then(|id| p.item(*id)) {
                 let how = if block.starts_with(crate::recognise::SHAPE) { "a shape drawn as lines, recognised by its form".to_string() } else { format!("the block {}", crate::clip(block, 80)) };
-                rep.found.push((it.id, crate::evidence::Ev { at: crate::view::bbox(it), how, tag: if same.is_some() { "the same tag drawn on another sheet".into() } else { tag_how.clone() }, ..Default::default() }));
+                rep.found.push((it.id, crate::evidence::Ev { at: crate::view::bbox(it), how, tag: if same.is_some() { "the same tag drawn on another sheet".into() } else { tag_how.clone() }, key: key.clone(), ..Default::default() }));
             }
             if !drawn_tag {
                 untagged.extend(o.first().copied());
@@ -1625,6 +1641,9 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let in_use: BTreeSet<u32> = p.lines.iter().map(|l| l.obj).collect();
     p.objects.retain(|o| o.class != LINE_CLASS || in_use.contains(&o.id));
     rep.open_ends = p.lines.iter().filter(|l| l.sheet == sid).flat_map(|l| [&l.a, &l.b]).filter(|e| matches!(e, End::Free { .. })).count();
+    if rep.kept > 0 {
+        notes.push(format!("{} symbols were left as drawing, as the review said.", rep.kept));
+    }
     if rep.doubtful > 0 {
         notes.push(format!("{} line ends were left apart though they may be meant to join (a short gap no line crosses, or an end stopping just short of a line): check them; Sheets › Convert › Join Ends joins them.", rep.doubtful));
     }
@@ -1695,6 +1714,89 @@ fn closed_rings(chains: &[(Vec<[f64; 2]>, Kind)]) -> HashSet<usize> {
         }
     }
     out
+}
+
+/// What the engineer decided about the symbols a conversion proposed (0.12.1), by each one's
+/// key (its file or page, block and place: `Ev::key`): left as drawing, or placed as another
+/// symbol, or with another tag. Applied during the conversion, so a symbol left as drawing is
+/// drawn as it was, not removed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Decisions {
+    pub reject: BTreeSet<String>,
+    pub sym: BTreeMap<String, String>,
+    pub tag: BTreeMap<String, String>,
+}
+
+thread_local! {
+    static DECIDE: std::cell::RefCell<Decisions> = std::cell::RefCell::new(Decisions::default());
+}
+
+/// Runs `f` with these decisions applied to the conversions it makes (on this thread).
+pub fn with_decisions<T>(d: &Decisions, f: impl FnOnce() -> T) -> T {
+    let before = DECIDE.with(|x| x.replace(d.clone()));
+    let out = f();
+    DECIDE.with(|x| *x.borrow_mut() = before);
+    out
+}
+
+/// One symbol a conversion proposes, for review.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Proposed {
+    pub key: String,
+    pub id: u32,
+    pub sheet: String,
+    pub sym: String,
+    pub name: String,
+    pub tag: String,
+    pub how: String,
+    pub tag_how: String,
+    pub x: f64,
+    pub y: f64,
+    /// Why to look at it (empty: nothing to doubt): no tag, recognised by its shape, its tag
+    /// from text beside it.
+    pub doubt: String,
+}
+
+/// A conversion worked out but not made: what it would place, for review (0.12.1).
+#[derive(Clone, Debug, Serialize, PartialEq, Default)]
+pub struct Proposal {
+    /// The project as it was (its next id): the reviewed conversion goes in only onto it.
+    pub base: u32,
+    pub symbols: Vec<Proposed>,
+    pub lines: usize,
+    pub sheets: usize,
+    pub notes: Vec<String>,
+}
+
+/// What a conversion (`Op::ConvertDxf` or `Op::ConvertMany`) would place in `p`, made on a copy.
+pub fn propose(p: &Project, op: Op) -> Result<Proposal, String> {
+    let (q, created) = crate::doc::Doc::run(p, op)?;
+    let made: HashSet<u32> = created.iter().copied().collect();
+    let rep = last_report().unwrap_or_default();
+    let mut symbols: Vec<Proposed> = q
+        .items
+        .iter()
+        .filter(|i| made.contains(&i.id))
+        .filter_map(|i| {
+            let e = q.evidence.get(&i.id)?;
+            let s = symbols::get(&i.sym)?;
+            let tag = q.tag_of(i).to_string();
+            let wants = s.cat.equipment() || matches!(s.cat, crate::symbols::Cat::Valve | crate::symbols::Cat::Control | crate::symbols::Cat::Instrument | crate::symbols::Cat::Primary);
+            let doubt = if tag.is_empty() && wants {
+                "no tag"
+            } else if e.how.starts_with("a shape") {
+                "recognised by its shape"
+            } else if e.tag.starts_with("the text") {
+                "tag from the text beside it"
+            } else {
+                ""
+            };
+            Some(Proposed { key: e.key.clone(), id: i.id, sheet: q.sheet(i.sheet).map_or(String::new(), |x| x.number.clone()), sym: i.base_key(), name: s.name.to_string(), tag, how: e.how.clone(), tag_how: e.tag.clone(), x: i.x, y: i.y, doubt: doubt.into() })
+        })
+        .collect();
+    symbols.sort_by(|a, b| (a.doubt.is_empty(), &a.sheet, &a.tag, a.id).cmp(&(b.doubt.is_empty(), &b.sheet, &b.tag, b.id)));
+    Ok(Proposal { base: p.next, lines: q.lines.iter().filter(|l| made.contains(&l.id)).count(), sheets: rep.sheets.len(), symbols, notes: rep.notes })
 }
 
 /// The off-page connectors left unpaired, or paired with lines that disagree, said (the first
@@ -1888,6 +1990,47 @@ pub fn suggested(s: &Scan) -> BTreeMap<String, String> {
 pub(crate) mod tests {
     use super::*;
     use crate::doc::Doc;
+
+    /// 0.12.1: a conversion reviewed before it goes in: proposed on a copy (the project as it was),
+    /// then made with the decisions: a symbol left as drawing is drawn as it was, a tag and a
+    /// symbol changed as typed, all one undo step; refused onto a project changed since.
+    #[test]
+    fn a_conversion_is_reviewed_before_it_goes_in() {
+        let pump = crate::examples::get("pump").unwrap();
+        let text = crate::dxf::write(&pump, &pump.sheets[0]);
+        let s = scan(&text).unwrap();
+        let op = || Op::ConvertDxf { text: text.clone(), name: "PID-100.dxf".into(), map: suggested(&s), pages: None, look: Look::Drawing };
+        let mut d = Doc::new(Project::new());
+        let before = d.p.clone();
+        let pr = propose(&d.p, op()).unwrap();
+        assert_eq!(d.p, before, "proposing changes nothing");
+        assert!(pr.symbols.len() >= 15 && pr.symbols.iter().all(|x| !x.key.is_empty()) && pr.base == d.p.next, "{}", pr.symbols.len());
+        let keys: std::collections::HashSet<&String> = pr.symbols.iter().map(|x| &x.key).collect();
+        assert_eq!(keys.len(), pr.symbols.len(), "each proposal has its own key");
+        let gate = pr.symbols.iter().find(|x| x.sym == "gate" && !x.tag.is_empty()).unwrap().clone();
+        let other = pr.symbols.iter().find(|x| x.sym == "gate" && x.key != gate.key && !x.tag.is_empty()).unwrap().clone();
+        let check = pr.symbols.iter().find(|x| x.sym == "check").unwrap().clone();
+        let mut dec = Decisions::default();
+        dec.reject.insert(gate.key.clone());
+        dec.tag.insert(other.key.clone(), "hv-999".into());
+        dec.sym.insert(check.key.clone(), "nonslam".into());
+        // Onto a project changed since: refused.
+        let mut changed = d.p.clone();
+        changed.next += 1;
+        assert!(Doc::run(&changed, Op::ConvertReviewed { convert: Box::new(op()), decisions: dec.clone(), base: pr.base }).unwrap_err().contains("changed since"));
+        let shapes_plain = { let mut q = Doc::new(Project::new()); q.apply(op()).unwrap(); q.p.sheets.iter().map(|x| x.drawing.0.shapes.len()).sum::<usize>() };
+        d.apply(Op::ConvertReviewed { convert: Box::new(op()), decisions: dec, base: pr.base }).unwrap();
+        let tags: Vec<String> = d.p.items.iter().map(|i| d.p.tag_of(i).to_string()).collect();
+        assert!(!tags.contains(&gate.tag), "left as drawing: no symbol");
+        assert!(tags.contains(&"HV-999".to_string()) && !tags.contains(&other.tag), "retagged");
+        assert!(d.p.items.iter().any(|i| i.base_key() == "nonslam"), "another symbol");
+        assert_eq!(d.p.items.len(), pr.symbols.len() - 1);
+        let shapes: usize = d.p.sheets.iter().map(|x| x.drawing.0.shapes.len()).sum();
+        assert!(shapes > shapes_plain, "the valve left as drawing is drawn: {shapes} vs {shapes_plain}");
+        assert!(last_report().unwrap().notes.iter().any(|n| n.contains("left as drawing")));
+        d.undo();
+        assert_eq!(d.p, before, "one undo step");
+    }
 
     /// 0.11.30: line pieces join only when they touch or a line crosses the gap between them;
     /// two branch ends meeting on a pipe stay two branches; a junction dot joins lines crossing at it.

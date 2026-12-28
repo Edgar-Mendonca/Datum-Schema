@@ -71,6 +71,8 @@ const shots = process.env.SHOTS;
   await place("Vertical vessel", 260, 100);
   let pr = await project();
   const tagOf = (pr, it) => pr.objects.find(o => o.id === it.obj)?.tag;
+  // A conversion is reviewed before it goes in (0.12.1): Review, then Add.
+  const reviewAndAdd = async () => { await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".cvrevt", { timeout: 30000 }); await p.click(".dlg footer .btn.pri"); };
   check("placing a symbol from the palette", pr.items.length === 2 && tagOf(pr, pr.items[0]) === "V-101" && tagOf(pr, pr.items[1]) === "V-102", JSON.stringify(pr.items.map(i => tagOf(pr, i))));
 
   // 4. Draw a line from the first vessel's right lower nozzle (90, 108) to the second's left lower (250, 108).
@@ -1105,9 +1107,22 @@ const shots = process.env.SHOTS;
   await openEx("Pump transfer");
   await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvtbl");
   check("the review lists the blocks and what each becomes", (await p.$$(".cvtbl tbody tr")).length >= 8 && ((await p.textContent(".cvtbl")) ?? "").includes("SYM_GATE"));
-  { const n0 = (await project()).sheets.length;
+  { const n0 = (await project()).sheets.length, i0 = (await project()).items.length;
+    // 0.12.1: what it finds is reviewed first; nothing goes in until it is added.
+    await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".cvrevt", { timeout: 15000 });
+    check("a conversion arrives as proposals and changes nothing yet", (await project()).items.length === i0 && ((await p.textContent(".cvrev")) ?? "").includes("symbols and"));
+    await p.check(".cvrev label:has-text('Show every symbol') input");
+    const rows = await p.$$(".cvrevt tbody tr");
+    check("every symbol found is listed for review", rows.length >= 15, `${rows.length}`);
+    const tagIn = await p.$$eval(".cvrevt tbody tr", trs => trs.map(t => t.querySelector("input.cvtag").value));
+    const tagged = t => /^[A-Z]+-[0-9]+/.test(t);
+    const gone = tagIn.findIndex(tagged), re = tagIn.findIndex((t, k) => k !== gone && tagged(t));
+    await rows[gone].$eval("input[type=checkbox]", e => e.click());
+    await rows[re].$eval("input.cvtag", e => { e.value = "ZZ-901"; e.dispatchEvent(new Event("input", { bubbles: true })); });
     await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(1500);
     const q = await project(); const s = q.sheets[q.sheets.length - 1];
+    const tags = q.items.filter(i => i.sheet === s.id).map(i => tagOf(q, i));
+    check("what was left out stays drawing, what was retagged goes in retagged", !tags.includes(tagIn[gone]) && tags.includes("ZZ-901") && !tags.includes(tagIn[re]), JSON.stringify([tagIn[gone], tagIn[re], tags]));
     check("the old drawing is a new live sheet", q.sheets.length === n0 + 1 && q.items.filter(i => i.sheet === s.id).length >= 15 && q.lines.filter(l => l.sheet === s.id).length >= 10 && !!s.underlay, `${q.items.filter(i => i.sheet === s.id).length} symbols`);
     // 0.11.21: the DXF as it looks, on its own frame, as drawing objects on its own layers.
     await p.waitForSelector(".dsvg .dw [data-sid]", { timeout: 5000 }).catch(() => {});
@@ -1129,6 +1144,7 @@ const shots = process.env.SHOTS;
   await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvtbl");
   check("a set lists its drawings and reviews their blocks together", (await p.$$(".cvfiles li")).length === 2 && ((await p.textContent(".cvtbl")) ?? "").includes("SYM_PUMP_CENT") && ((await p.textContent(".cvtbl")) ?? "").includes("SYM_COMP_CENT") && ((await p.textContent(".dlg footer .btn.pri")) ?? "").includes("2 drawings"));
   { const n0 = (await project()).sheets.length;
+    await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".cvrevt", { timeout: 15000 });
     await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(2500);
     const q = await project();
     check("each drawing of the set is a sheet of its own", q.sheets.length === n0 + 2 && q.sheets.slice(-2).every(s => q.items.filter(i => i.sheet === s.id).length >= 10), `${q.sheets.length - n0} sheets`); }
@@ -1432,7 +1448,7 @@ const shots = process.env.SHOTS;
     await p.click(".cvpages .pg:nth-child(1) input"); await p.click(".cvpages .pg:nth-child(3) input");
     const drawer0 = await drawerOpen();
     const n0 = (await project()).sheets.length;
-    await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 });
+    await reviewAndAdd(); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 });
     const q = await project();
     const made = q.sheets.slice(n0);
     check("each ticked page is a sheet, numbered and revised from its title block", made.length === 2 && made[0].number === "DS-PID-2001" && made[1].number === "DS-PID-2003" && made.every(s => s.rev === "B3"), made.map(s => s.number).join(", "));
@@ -1449,7 +1465,7 @@ const shots = process.env.SHOTS;
   await inv("test_pick", { kind: "pdf" });
   await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvpages .pg");
   await p.click(".cvpages button.link:text-is('None')"); await p.click(".cvpages .pg:nth-child(1) input");
-  await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 }); await p.waitForTimeout(400);
+  await reviewAndAdd(); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 }); await p.waitForTimeout(400);
   { const sid = (await project()).sheets.find(s => s.number === "DS-PID-2001").id;
     const conv = async () => (await project()).sheets.find(s => s.id === sid).underlay;
     const u0 = await conv();
@@ -1525,7 +1541,7 @@ const shots = process.env.SHOTS;
   await p.click(".tabs button:text-is('Sheets')"); await rb(".ribbon button:has-text('Convert Old P&ID')"); await p.waitForSelector(".cvpages .pg");
   check("the page can come in as a drawing (the default), a picture behind, or both", (await p.$$(".cvlook input[type=radio]")).length === 3 && await p.isChecked(".cvlook label:has-text('As a drawing') input"));
   await p.click(".cvpages button.link:text-is('None')"); await p.click(".cvpages .pg:nth-child(2) input");
-  await p.click(".dlg footer .btn.pri"); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 });
+  await reviewAndAdd(); await p.waitForSelector(".ov .dlg", { state: "detached", timeout: 30000 });
   await p.waitForSelector(".dsvg .dw [data-sid]", { timeout: 10000 }).catch(() => {});
   { const sh = (await project()).sheets.find(s => s.number === "DS-PID-2002");
     check("the page is on its sheet as drawing objects", !!sh?.drawing_rev && (await p.$$(".dsvg .dw [data-sid]")).length > 5 && !sh.underlay.show, JSON.stringify({ rev: sh?.drawing_rev, n: (await p.$$(".dsvg .dw [data-sid]")).length }));

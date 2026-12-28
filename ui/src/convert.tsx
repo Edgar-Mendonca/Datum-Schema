@@ -2,6 +2,7 @@
 // (each becomes a sheet, numbered from its title block), review which symbol each block or recognised
 // shape becomes, then convert, with the old drawing behind each sheet. The conversion runs off the
 // window's thread: it shows how far it is, and Cancel stops it with nothing converted (0.11.10).
+// What it finds is reviewed before anything goes in (0.12.1).
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { call, lib, openDialog, setOut, setSheetId, setBackstage, toast } from "./store";
 import { Out, invoke, listen } from "./api";
@@ -11,6 +12,9 @@ interface BlockUse { block: string; count: number; sym: string; how: string; sam
 export interface PageInfo { n: number; w_mm: number; h_mm: number; number: string; title: string; rev: string; thumb: string; paths: number; texts: number; images: number }
 interface Scan { blocks: BlockUse[]; lines: number; texts: number; warnings: string[]; pages: PageInfo[]; files?: string[] }
 interface FileReport { name: string; sheets: number[]; symbols: number; lines: number; line_numbers: number; open_ends: number; number: string; error: string }
+// What a conversion would place, for review before it goes in (0.12.1).
+interface Proposed { key: string; id: number; sheet: string; sym: string; name: string; tag: string; how: string; tag_how: string; x: number; y: number; doubt: string }
+interface Proposal { base: number; symbols: Proposed[]; lines: number; sheets: number; notes: string[] }
 interface Report { sheet: number; sheets: number[]; symbols: number; tagged: number; lines: number; open_ends: number; split: number; line_numbers: number; notes: string[]; files?: FileReport[] }
 
 /** A page's paper size by name, when it is one. */
@@ -42,9 +46,30 @@ export const convertDrawing = async () => {
     listen("convert-progress", (p: [number, number]) => { if (busy()) setBusy(p); })?.then(f => (stop = f));
     // Closed while it runs (Cancel, ×, Esc): the conversion stops, nothing converted.
     onCleanup(() => { stop?.(); if (busy()) invoke("convert_cancel", {}).catch(() => {}); });
-    const ok = async () => {
+    // Reviewed before it goes in (0.12.1): first what it finds, each symbol left as drawing,
+    // retagged or placed as another symbol, then all of it added as one undo step.
+    const [prop, setProp] = createSignal<Proposal | null>(null);
+    const [drop, setDrop] = createSignal<Set<string>>(new Set());
+    const [symOf, setSymOf] = createSignal<Record<string, string>>({});
+    const [tagOf, setTagOf] = createSignal<Record<string, string>>({});
+    const [all, setAll] = createSignal(false);
+    const ROWS = 400;
+    const shown = createMemo(() => { const v = prop()?.symbols ?? []; return all() ? v : v.filter(x => x.doubt); });
+    const review = async () => {
       setBusy([0, files.length || (pages.length ? picked().length : 1)]);
-      const o = await call<[Out, Report] | null>("convert_apply", { map: map(), pages: pages.length ? picked() : null, look: look() });
+      const r = await call<Proposal | null>("convert_propose", { map: map(), pages: pages.length ? picked() : null, look: look() });
+      setBusy(null);
+      if (!r) return false;
+      setDrop(new Set<string>()); setSymOf({}); setTagOf({}); setAll(!r.symbols.some(x => x.doubt));
+      setProp(r);
+      return false;
+    };
+    const ok = async () => {
+      const pr = prop();
+      if (!pr) return review();
+      const decisions = { reject: [...drop()], sym: Object.fromEntries(Object.entries(symOf()).filter(([k, v]) => v !== pr.symbols.find(x => x.key === k)?.sym)), tag: Object.fromEntries(Object.entries(tagOf()).filter(([k, v]) => v.trim().toUpperCase() !== pr.symbols.find(x => x.key === k)?.tag)) };
+      setBusy([0, files.length || (pages.length ? picked().length : 1)]);
+      const o = await call<[Out, Report] | null>("convert_apply", { map: map(), pages: pages.length ? picked() : null, look: look(), decisions, base: pr.base });
       setBusy(null);
       if (!o) return false;
       const [out, rep] = o;
@@ -58,12 +83,30 @@ export const convertDrawing = async () => {
       toast(`Converted${n > 1 ? ` into ${n} sheets` : ""}: ${rep.symbols} symbols, ${rep.lines} lines, ${rep.line_numbers} line numbers; ${rep.open_ends} ends left open. ${look() === "picture" ? `The old drawing is behind ${n > 1 ? "each sheet" : "the sheet"}` : pages.length ? `Each page's lines, text and pictures are drawing objects you can change` : `The drawing's lines, text and fills are drawing objects in its own colours and layers`}; Checks lists what is left to finish.`, true);
       return true;
     };
-    const okText = () => (files.length ? `Convert ${files.length} drawings to new sheets` : pages.length > 1 ? (picked().length === 1 ? "Convert 1 page to a new sheet" : `Convert ${picked().length} pages to new sheets`) : "Convert to a new sheet");
+    const adding = () => { const pr = prop(); return pr ? pr.symbols.length - drop().size : 0; };
+    const okText = () => prop() ? `Add ${adding()} ${adding() === 1 ? "symbol" : "symbols"} and ${prop()!.lines} lines to the project` : `Review ${files.length ? `${files.length} drawings` : pages.length > 1 ? (picked().length === 1 ? "1 page" : `${picked().length} pages`) : "the drawing"} before it goes in`;
     const okOff = () => (busy() ? "Converting…" : pages.length && !picked().length ? "Tick at least one page to convert." : "");
     const progress = () => { const b = busy(); return b ? (b[1] > 1 ? `Converting ${files.length ? "drawing" : "page"} ${Math.min(b[0] + 1, b[1])} of ${b[1]}…` : "Converting…") : ""; };
     return (
-      <Dialog title={`Convert ${name}`} wide ok={ok} okText={okText()} okOff={okOff} help="convert"
+      <Dialog title={`Convert ${name}`} wide ok={ok} okText={okText()} cancel={prop() ? "Cancel: nothing added" : undefined} okOff={okOff} help="convert"
         extra={<Show when={busy()}>{b => <span class="cvprog" role="status"><span class="bar"><i style={{ width: `${(100 * b()[0]) / Math.max(1, b()[1])}%` }} /></span>{progress()}</span>}</Show>}>
+        <Show when={prop()}>{pr => <div class="cvrev">
+          <p><b>{pr().symbols.length}</b> symbols and <b>{pr().lines}</b> lines found{pr().sheets > 1 ? ` on ${pr().sheets} sheets` : ""}; <b>{pr().symbols.filter(x => x.doubt).length}</b> to look at (no tag, recognised by their shape, or a tag read from text beside them). Untick one to leave it as drawing, change its tag or symbol, then add them all as one step (one undo takes it back). <button class="link" onClick={() => setProp(null)} disabled={!!busy()}>Back to the blocks</button></p>
+          <label class="small"><input type="checkbox" checked={all()} onChange={e => setAll(e.currentTarget.checked)} /> Show every symbol, not only those to look at</label>
+          <div class="hzscroll"><table class="tbl small cvrevt"><thead><tr><th>Add</th><th>Sheet</th><th>Tag</th><th>Symbol</th><th>Why look</th><th>Read from</th></tr></thead><tbody>
+            <For each={shown().slice(0, ROWS)}>{x => <tr classList={{ off: drop().has(x.key) }} data-key={x.key}>
+              <td><input type="checkbox" aria-label={`Add ${x.tag || x.name}`} checked={!drop().has(x.key)} onChange={e => { const d = new Set(drop()); if (e.currentTarget.checked) d.delete(x.key); else d.add(x.key); setDrop(d); }} /></td>
+              <td class="mono">{x.sheet}</td>
+              <td><input class="mono cvtag" value={tagOf()[x.key] ?? x.tag} placeholder="no tag" maxLength={40} disabled={drop().has(x.key)} onInput={e => setTagOf({ ...tagOf(), [x.key]: e.currentTarget.value })} /></td>
+              <td><select value={symOf()[x.key] ?? x.sym} disabled={drop().has(x.key)} onChange={e => setSymOf({ ...symOf(), [x.key]: e.currentTarget.value })}><For each={syms()}>{s => <option value={s.key} selected={s.key === (symOf()[x.key] ?? x.sym)}>{s.cat_name} · {s.name}</option>}</For></select></td>
+              <td class="warn">{x.doubt}</td>
+              <td class="muted">{x.how}{x.tag_how ? `; tag from ${x.tag_how}` : ""}</td>
+            </tr>}</For>
+          </tbody></table></div>
+          <Show when={shown().length > ROWS}><p class="small muted">The first {ROWS} of {shown().length} are listed; the rest go in as found.</p></Show>
+          <For each={pr().notes}>{n => <p class="small muted">{n}</p>}</For>
+        </div>}</Show>
+        <Show when={!prop()}>
         <Show when={files.length > 0}>
           <div class="cvfiles"><p><b>{files.length}</b> drawings, each to a sheet of its own, numbered from its title block; the blocks of all of them are reviewed together below.</p>
             <ol class="small mono">{files.map(f => <li>{f}</li>)}</ol></div>
@@ -103,7 +146,8 @@ export const convertDrawing = async () => {
             <td class="muted">{map()[b.block] !== b.sym ? "you" : b.how === "library" ? "a symbol library" : b.how === "name" ? "the block's name" : b.how === "shape" ? "its shape" : "—"}</td>
           </tr>}</For>
         </tbody></table></div>
-        <p class="muted small">{pages.length > 1 ? "Each new sheet gets" : "The new sheet gets"} the blocks (and the instrument bubbles, bow-tie valves and pumps drawn as loose lines, recognised by their shape) as symbols where they were, with their tags (from the blocks' attributes or the nearest tag-like text), the drawing's lines joined to the symbols' nozzles, valves drawn over a line set into it, and line numbers read from the text beside the lines. The old drawing stays faintly behind the sheet to compare; hide it in the Inspector when done. Undo takes the whole conversion back, every page at once.</p>
+        <p class="muted small">{pages.length > 1 ? "Each new sheet gets" : "The new sheet gets"} the blocks (and the instrument bubbles, bow-tie valves and pumps drawn as loose lines, recognised by their shape) as symbols where they were, with their tags (from the blocks' attributes or the nearest tag-like text), the drawing's lines joined to the symbols' nozzles, valves drawn over a line set into it, and line numbers read from the text beside the lines. The old drawing stays faintly behind the sheet to compare; hide it in the Inspector when done. Nothing goes in until you have reviewed what it finds; undo then takes the whole conversion back, every page at once.</p>
+        </Show>
       </Dialog>
     );
   });

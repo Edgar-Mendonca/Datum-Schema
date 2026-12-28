@@ -35,6 +35,8 @@ pub struct Ev {
     pub how: String,
     /// Where its tag came from, as read: "attribute TAG = LT-101", "text PT-101 beside it".
     pub tag: String,
+    /// Its key for a review's decisions: drawing (or page), block and place (0.12.1).
+    pub key: String,
 }
 
 /// The most evidence kept: far more than a project holds, few enough to bound a hostile file.
@@ -80,6 +82,7 @@ pub fn normalize(p: &mut Project) {
     for e in p.evidence.values_mut() {
         e.how = crate::clip(&e.how, 200);
         e.tag = crate::clip(&e.tag, 200);
+        e.key = crate::clip(&e.key, 400);
     }
     while p.evidence.len() > MAX {
         let k = *p.evidence.keys().next_back().expect("not empty");
