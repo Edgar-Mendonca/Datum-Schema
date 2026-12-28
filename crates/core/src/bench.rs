@@ -390,7 +390,8 @@ mod tests {
     #[test]
     fn the_benchmark_page_is_current() {
         let now = markdown(&run());
-        let page = include_str!("../../../docs/BENCHMARK.md");
+        // A Windows checkout may turn the page's line ends into CR LF: compared without them.
+        let page = include_str!("../../../docs/BENCHMARK.md").replace("\r\n", "\n");
         assert!(page == now, "docs/BENCHMARK.md is out of date: run `cargo run -p datum-core --example benchmark`.\n{now}");
     }
 
