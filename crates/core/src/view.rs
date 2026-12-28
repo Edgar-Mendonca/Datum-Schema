@@ -264,6 +264,9 @@ fn tri(tip: [f64; 2], u: [f64; 2], len: f64, half: f64) -> Prim {
     Prim::Poly { pts: vec![tip, [base[0] + n[0] * half, base[1] + n[1] * half], [base[0] - n[0] * half, base[1] - n[1] * half]], closed: true, fill: true, dash: false, w: 0.2 }
 }
 
+/// The radius of a junction dot, mm.
+pub const JUNCTION_DOT: f64 = 0.9;
+
 /// Flow arrows (process lines) or signal marks (pneumatic //, capillary ×, data link ○) along a route.
 fn line_marks(kind: Kind, path: &[[f64; 2]], forward: bool) -> Vec<Prim> {
     let mut out = vec![];
@@ -454,11 +457,33 @@ pub fn sheet(p: &Project, s: &Sheet, net: &Net, hyd: &[Option<Hyd>]) -> SheetVie
             }
         }
     }
+    // Junction dots (0.11.30): where two or more lines branch from a line at one point, a dot,
+    // so the joint is not read as a plain crossing (on the sheet, printed and in DXF).
+    let mut branch_at: HashMap<(u32, i64, i64), ([f64; 2], usize)> = HashMap::new();
+    for l in &sorted {
+        for e in [&l.a, &l.b] {
+            if let End::Line { line, x, y } = e {
+                let k = (*line, (x * 2.0).round() as i64, (y * 2.0).round() as i64);
+                branch_at.entry(k).or_insert(([*x, *y], 0)).1 += 1;
+            }
+        }
+    }
+    let mut dots: HashMap<u32, Vec<[f64; 2]>> = HashMap::new();
+    for ((line, _, _), (q, n)) in branch_at {
+        if n >= 2 {
+            dots.entry(line).or_default().push(q);
+        }
+    }
     let lines = sorted
         .iter()
         .zip(&paths)
         .map(|(l, (_, _, path))| {
             let mut marks = line_marks(l.kind, path, !l.flip);
+            let mut here = dots.get(&l.id).cloned().unwrap_or_default();
+            here.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+            for q in here {
+                marks.push(Prim::Circle { c: q, r: JUNCTION_DOT, fill: true, w: 0.0 });
+            }
             // A traced line: its tracer drawn as a thin dashed line beside it.
             if l.kind.process() && l.obj != 0 && !crate::insulation::trace(p.data_of(l.obj)).is_empty() {
                 marks.extend(tracer(path));

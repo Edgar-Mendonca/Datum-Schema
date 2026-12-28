@@ -60,6 +60,9 @@ pub struct Report {
     pub left_out: Vec<(String, usize)>,
     pub lines: usize,
     pub joined_ends: usize,
+    /// Line ends left apart that may be meant to join (0.11.30): a short gap no line crosses, an
+    /// end stopping just short of a line. Checked by the engineer (Join Ends joins them).
+    pub doubtful: usize,
     pub open_ends: usize,
     pub split: usize,
     pub line_numbers: usize,
@@ -189,6 +192,7 @@ pub fn convert_many(p: &mut Project, files: &[(String, String)], map: &BTreeMap<
                 all.tagged += r.tagged;
                 all.lines += r.lines;
                 all.joined_ends += r.joined_ends;
+                all.doubtful += r.doubtful;
                 all.open_ends += r.open_ends;
                 all.split += r.split;
                 all.line_numbers += r.line_numbers;
@@ -463,10 +467,39 @@ fn to_seg(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, [f64; 2]) {
 /// together, each pointing at the other. The ends are kept in a grid of `gap`-sized cells, so each
 /// end is compared only with the ends near it (0.11.10: a drawing of a few thousand pieces took
 /// minutes when every end was compared with every other, again after each join).
-fn join_gaps(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, gap: f64) -> usize {
+fn join_gaps(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, gap: f64) -> (usize, usize) {
     let cell = gap.max(1e-3);
     let key = |p: [f64; 2]| ((p[0] / cell).floor() as i64, (p[1] / cell).floor() as i64);
     let unit = |v: [f64; 2]| { let n = v[0].hypot(v[1]).max(1e-9); [v[0] / n, v[1] / n] };
+    // Every drawn segment, by the chain it came from (0.11.30): to tell a gap a crossing line
+    // passes through (a pipe broken to show it crosses another: joined) from a gap with nothing in
+    // it (two lines that stop: not joined), and a junction (ends meeting on another line's side).
+    let segs: Vec<(usize, [f64; 2], [f64; 2])> = chains.iter().enumerate().flat_map(|(i, c)| c.0.windows(2).map(move |w| (i, w[0], w[1]))).collect();
+    let mut sgrid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (k, (_, a, b)) in segs.iter().enumerate() {
+        let (lo, hi) = (key([a[0].min(b[0]), a[1].min(b[1])]), key([a[0].max(b[0]), a[1].max(b[1])]));
+        if (hi.0 as i128 - lo.0 as i128 + 1) * (hi.1 as i128 - lo.1 as i128 + 1) > 20_000 {
+            continue;
+        }
+        for x in lo.0..=hi.0 {
+            for y in lo.1..=hi.1 {
+                sgrid.entry((x, y)).or_default().push(k);
+            }
+        }
+    }
+    let mut owner: Vec<usize> = (0..chains.len()).collect();
+    let near = |q: [f64; 2]| -> Vec<usize> {
+        let (cx, cy) = key(q);
+        let mut v: Vec<usize> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (cx + dx, cy + dy))).filter_map(|c| sgrid.get(&c)).flatten().copied().collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]| {
+        let o = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+        let (d1, d2, d3, d4) = (o(a, b, c), o(a, b, d), o(c, d, a), o(c, d, b));
+        d1 * d2 < 0.0 && d3 * d4 < 0.0
+    };
     // Each entry: a chain and which end (true: its first point).
     let mut grid: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
     for (i, c) in chains.iter().enumerate() {
@@ -475,6 +508,7 @@ fn join_gaps(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, gap: f64) -> usize {
     }
     let mut alive = vec![true; chains.len()];
     let mut joined = 0;
+    let mut doubtful: std::collections::BTreeSet<(i64, i64)> = Default::default();
     let mut todo: Vec<usize> = (0..chains.len()).rev().collect();
     while let Some(i) = todo.pop() {
         if !alive[i] {
@@ -505,9 +539,31 @@ fn join_gaps(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, gap: f64) -> usize {
                         }
                         let (o, n) = (unit([ae[0] - ap[0], ae[1] - ap[1]]), unit([bn[0] - bs[0], bn[1] - bs[1]]));
                         let across = if d > 1e-6 { unit([bs[0] - ae[0], bs[1] - ae[1]]) } else { o };
-                        if o[0] * n[0] + o[1] * n[1] > 0.98 && o[0] * across[0] + o[1] * across[1] > 0.98 {
+                        if !(o[0] * n[0] + o[1] * n[1] > 0.98 && o[0] * across[0] + o[1] * across[1] > 0.98) {
+                            continue;
+                        }
+                        let others = |q: [f64; 2]| near(q).into_iter().filter(|&k| owner[segs[k].0] != i && owner[segs[k].0] != j);
+                        let ok = if d <= 0.3 {
+                            // Touching: one line drawn in pieces (a tee drawn as three lines
+                            // joins its run straight), unless another line passes through the
+                            // point, or two more end there (two branches at a junction).
+                            let at: Vec<usize> = others(ae).filter(|&k| to_seg(ae, segs[k].1, segs[k].2).0 < 0.5).collect();
+                            let through = at.iter().any(|&k| dist(ae, segs[k].1) > 0.5 && dist(ae, segs[k].2) > 0.5);
+                            let mut enders: Vec<usize> = at.iter().map(|&k| owner[segs[k].0]).collect();
+                            enders.sort_unstable();
+                            enders.dedup();
+                            !through && enders.len() < 2
+                        } else {
+                            // A gap: joined only when a line crosses it.
+                            others(ae).chain(others(bs)).any(|k| cross(ae, bs, segs[k].1, segs[k].2))
+                        };
+                        if ok {
                             found = Some((j, ra, rb, d));
                             break 'ends;
+                        }
+                        if d > 0.3 {
+                            let m = [(ae[0] + bs[0]) / 2.0, (ae[1] + bs[1]) / 2.0];
+                            doubtful.insert(((m[0] * 10.0).round() as i64, (m[1] * 10.0).round() as i64));
                         }
                     }
                 }
@@ -527,6 +583,7 @@ fn join_gaps(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, gap: f64) -> usize {
         }
         a2.extend(b2);
         alive[j] = false;
+        owner.iter_mut().filter(|o| **o == j).for_each(|o| *o = i);
         grid.entry(key(a2[0])).or_default().push((i, true));
         grid.entry(key(a2[a2.len() - 1])).or_default().push((i, false));
         chains[i].0 = a2;
@@ -536,7 +593,40 @@ fn join_gaps(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, gap: f64) -> usize {
     }
     let mut k = 0;
     chains.retain(|_| { k += 1; alive[k - 1] });
-    joined
+    (joined, doubtful.len())
+}
+
+/// Lines crossing at a junction dot (0.11.30): each line passing through the dot is cut there,
+/// so its pieces end on the other line and become branches of it. A dot on one line only, or
+/// on a line's end, changes nothing. Returns how many junctions were made.
+fn split_at_dots(chains: &mut Vec<(Vec<[f64; 2]>, Kind)>, dots: &[[f64; 2]]) -> usize {
+    let mut made = 0;
+    for &c in dots {
+        let on: Vec<(usize, usize, [f64; 2])> = chains
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ch)| ch.0.windows(2).enumerate().map(|(k, w)| (k, to_seg(c, w[0], w[1]))).filter(|x| x.1 .0 < 1.2).min_by(|a, b| a.1 .0.total_cmp(&b.1 .0)).map(|(k, (_, q))| (i, k, q)))
+            .collect();
+        if on.len() < 2 {
+            continue;
+        }
+        // The lines passing through (not ending at) the dot: cut, all but the first.
+        let through: Vec<&(usize, usize, [f64; 2])> = on.iter().filter(|(i, _, q)| { let p = &chains[*i].0; dist(*q, p[0]) > 0.5 && dist(*q, p[p.len() - 1]) > 0.5 }).collect();
+        let keep = if through.len() == on.len() { 1 } else { 0 };
+        let cuts: Vec<(usize, usize, [f64; 2])> = through.iter().skip(keep).map(|x| **x).collect();
+        for (i, k, q) in cuts.into_iter().rev() {
+            let pts = std::mem::take(&mut chains[i].0);
+            let mut first: Vec<[f64; 2]> = pts[..=k].to_vec();
+            first.push(q);
+            let mut second = vec![q];
+            second.extend_from_slice(&pts[k + 1..]);
+            chains[i].0 = first;
+            let kind = chains[i].1;
+            chains.push((second, kind));
+        }
+        made += 1;
+    }
+    made
 }
 
 /// Drops points that do not turn a corner.
@@ -685,6 +775,7 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                     all.tagged += r.tagged;
                     all.lines += r.lines;
                     all.joined_ends += r.joined_ends;
+                    all.doubtful += r.doubtful;
                     all.open_ends += r.open_ends;
                     all.split += r.split;
                     all.line_numbers += r.line_numbers;
@@ -895,8 +986,14 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     // Symbols the drawing gave no tag (an orifice plate beside its FE bubble, 0.11.24).
     let mut untagged: Vec<u32> = vec![];
     let mut again = 0;
+    // Blocks that are symbols, where they are: a shape found on top of one (a closed valve's
+    // filled body drawn over its block) is the same symbol, not another (0.11.30).
+    let blocks_at: Vec<[f64; 2]> = d.ents.iter().filter_map(|e| match e { Ent::Insert { name, p, .. } if !name.starts_with(crate::recognise::SHAPE) && map.get(name).is_some_and(|s| !s.is_empty()) => Some(to(*p)), _ => None }).collect();
     for e in &d.ents {
         let Ent::Insert { name: block, p: at, sx, sy, rot, attribs } = e else { continue };
+        if block.starts_with(crate::recognise::SHAPE) && blocks_at.iter().any(|q| dist(*q, to(*at)) < 3.0) {
+            continue;
+        }
         let sym = map.get(block).cloned().unwrap_or_default();
         if sym.is_empty() || symbols::get(&sym).is_none() {
             *left.entry(block.clone()).or_default() += 1;
@@ -1013,7 +1110,24 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             chains.push((pts, kind));
         }
     }
-    rep.joined_ends = join_gaps(&mut chains, 4.0);
+    // Junction dots (small filled round marks) where lines cross: the lines joined there.
+    let dots: Vec<[f64; 2]> = d.ents.iter().filter_map(|e| match e {
+        Ent::Poly { pts, closed: true, fill: true } if pts.len() >= 6 => {
+            let q: Vec<[f64; 2]> = pts.iter().map(|x| to(*x)).collect();
+            let (x0, x1) = q.iter().fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v[0]), a.1.max(v[0])));
+            let (y0, y1) = q.iter().fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v[1]), a.1.max(v[1])));
+            let size = (x1 - x0).max(y1 - y0);
+            (size > 0.3 && size <= 3.0 && ((x1 - x0) - (y1 - y0)).abs() < 0.3 * size).then_some([(x0 + x1) / 2.0, (y0 + y1) / 2.0])
+        }
+        _ => None,
+    }).collect();
+    let junctions = split_at_dots(&mut chains, &dots);
+    let (joined, gaps) = join_gaps(&mut chains, 4.0);
+    rep.joined_ends = joined;
+    rep.doubtful += gaps;
+    if junctions > 0 {
+        notes.push(format!("{junctions} junction dots joined the lines crossing there."));
+    }
     // Short marks (ticks, arrow tails) are not lines; on a PDF page they are kept, with its closed
     // shapes no symbol was found in, as what is left to convert (0.11.12).
     let (keep, mut marks): (Vec<_>, Vec<_>) = chains.into_iter().partition(|c| c.0.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() >= 4.0);
@@ -1118,13 +1232,15 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
                 if e[0] < bb[0] - m || e[0] > bb[2] + m || e[1] < bb[1] - m || e[1] > bb[3] + m {
                     continue;
                 }
-                let s = symbols::get(&it.sym).map_or(0, |s| s.ports.len());
-                for k in 0..s as u8 {
-                    if used.contains(&(id, k)) {
-                        continue;
-                    }
+                let Some(sy) = symbols::get(&it.sym) else { continue };
+                for k in 0..sy.ports.len() as u8 {
                     if let Some((q, _)) = crate::graph::port_pos(it, k) {
                         let dd = dist(q, e);
+                        // A port takes one pipe; a signal input may take several lines drawn to
+                        // it exactly (a valve driven by a controller and a trip, 0.11.30).
+                        if used.contains(&(id, k)) && !(sy.ports[k as usize].signal && dd < 0.5) {
+                            continue;
+                        }
                         if dd < 12.0 && best.is_none_or(|b| dd < b.0) {
                             best = Some((dd, id, k));
                         }
@@ -1206,9 +1322,13 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             let near = segs.get(&((x / 4.0).floor() as i64, (y / 4.0).floor() as i64));
             let mut cand: Vec<(usize, usize)> = near.into_iter().flatten().copied().filter(|(cj, _)| *cj != ci && ids[*cj] != 0).collect();
             cand.sort_unstable();
-            let hit = cand.into_iter().find_map(|(cj, k)| { let s = &chains[cj].0; let (dd, q) = to_seg([x, y], s[k], s[k + 1]); (dd < 1.5).then_some((ids[cj], q)) });
-            if let Some((other, q)) = hit {
-                *e = End::Line { line: other, x: q[0], y: q[1] };
+            // On a line when it touches it (0.11.30: within 0.8 mm, a thick line drawn to the
+            // pipe's edge; 1.5 mm before); stopping just short (up to 2 mm) is not joined but said.
+            let best = cand.into_iter().map(|(cj, k)| { let s = &chains[cj].0; let (dd, q) = to_seg([x, y], s[k], s[k + 1]); (dd, ids[cj], q) }).min_by(|a, b| a.0.total_cmp(&b.0));
+            match best {
+                Some((dd, other, q)) if dd < 0.8 => *e = End::Line { line: other, x: q[0], y: q[1] },
+                Some((dd, _, _)) if dd < 2.0 => rep.doubtful += 1,
+                _ => {}
             }
         }
         // Only its ends change: its kind and line number stay.
@@ -1462,6 +1582,9 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
     let in_use: BTreeSet<u32> = p.lines.iter().map(|l| l.obj).collect();
     p.objects.retain(|o| o.class != LINE_CLASS || in_use.contains(&o.id));
     rep.open_ends = p.lines.iter().filter(|l| l.sheet == sid).flat_map(|l| [&l.a, &l.b]).filter(|e| matches!(e, End::Free { .. })).count();
+    if rep.doubtful > 0 {
+        notes.push(format!("{} line ends were left apart though they may be meant to join (a short gap no line crosses, or an end stopping just short of a line): check them; Sheets › Convert › Join Ends joins them.", rep.doubtful));
+    }
     if again > 0 {
         notes.push(format!("{again} symbols carry a tag the project has on the same kind of symbol: shown as the same thing again, not a new one."));
     }
@@ -1658,6 +1781,58 @@ pub fn suggested(s: &Scan) -> BTreeMap<String, String> {
 pub(crate) mod tests {
     use super::*;
     use crate::doc::Doc;
+
+    /// 0.11.30: line pieces join only when they touch or a line crosses the gap between them;
+    /// two branch ends meeting on a pipe stay two branches; a junction dot joins lines crossing at it.
+    #[test]
+    fn pieces_join_only_on_evidence() {
+        let ch = |v: &[[f64; 2]]| (v.to_vec(), Kind::Major);
+        // Touching pieces of one line: joined.
+        let mut c = vec![ch(&[[0.0, 0.0], [50.0, 0.0]]), ch(&[[50.0, 0.0], [100.0, 0.0]])];
+        assert_eq!(join_gaps(&mut c, 4.0), (1, 0));
+        assert_eq!(c.len(), 1);
+        // A 3 mm gap with nothing in it: left apart, and said.
+        let mut c = vec![ch(&[[0.0, 0.0], [48.5, 0.0]]), ch(&[[51.5, 0.0], [100.0, 0.0]])];
+        assert_eq!(join_gaps(&mut c, 4.0), (0, 1));
+        assert_eq!(c.len(), 2);
+        // The same gap with a pipe crossing it (a break to show the crossing): joined, the
+        // crossing pipe left alone.
+        let mut c = vec![ch(&[[0.0, 0.0], [48.5, 0.0]]), ch(&[[51.5, 0.0], [100.0, 0.0]]), ch(&[[50.0, -40.0], [50.0, 40.0]])];
+        assert_eq!(join_gaps(&mut c, 4.0), (1, 0));
+        assert_eq!(c.len(), 2);
+        // Two branches meeting on a pipe's side, from either side: not one straight line.
+        let mut c = vec![ch(&[[0.0, 0.0], [100.0, 0.0]]), ch(&[[50.0, -40.0], [50.0, 0.0]]), ch(&[[50.0, 0.0], [50.0, 40.0]])];
+        assert_eq!(join_gaps(&mut c, 4.0), (0, 0));
+        assert_eq!(c.len(), 3);
+        // A dot where two pipes cross: one is cut there, its two pieces ending on the other.
+        let mut c = vec![ch(&[[0.0, 0.0], [100.0, 0.0]]), ch(&[[50.0, -40.0], [50.0, 40.0]])];
+        assert_eq!(split_at_dots(&mut c, &[[50.0, 0.0]]), 1);
+        assert_eq!(c.len(), 3);
+        assert!(c.iter().filter(|x| x.0.iter().any(|q| dist(*q, [50.0, 0.0]) < 1e-9)).count() == 2 && c[0].0 == vec![[0.0, 0.0], [100.0, 0.0]], "{c:?}");
+        // A dot on one pipe only, or none at a crossing: nothing cut.
+        let mut c = vec![ch(&[[0.0, 0.0], [100.0, 0.0]]), ch(&[[50.0, -40.0], [50.0, 40.0]])];
+        assert_eq!(split_at_dots(&mut c, &[[20.0, 0.0]]), 0);
+        assert_eq!(c.len(), 2);
+    }
+
+    /// 0.11.30: a junction dot is drawn where two lines branch from a line at one point, written
+    /// to DXF as a filled donut, and read back as a filled mark (a plain tee has no dot).
+    #[test]
+    fn junction_dots_are_drawn_written_and_read() {
+        let (_, _, p) = crate::bench::hard_cases().into_iter().find(|c| c.0 == "junction").unwrap();
+        let s = &p.sheets[0];
+        let net = crate::graph::Net::new(&p);
+        let v = crate::view::sheet(&p, s, &net, &crate::hydraulics::all(&p, &net));
+        let dots: Vec<&crate::symbols::Prim> = v.lines.iter().flat_map(|l| &l.marks).filter(|m| matches!(m, crate::symbols::Prim::Circle { fill: true, .. })).collect();
+        assert_eq!(dots.len(), 1, "one dot at the junction");
+        let (_, _, tee) = crate::bench::hard_cases().into_iter().find(|c| c.0 == "tee").unwrap();
+        let nt = crate::graph::Net::new(&tee);
+        let vt = crate::view::sheet(&tee, &tee.sheets[0], &nt, &crate::hydraulics::all(&tee, &nt));
+        assert!(!vt.lines.iter().flat_map(|l| &l.marks).any(|m| matches!(m, crate::symbols::Prim::Circle { fill: true, .. })), "no dot at a tee");
+        let text = crate::dxf::write(&p, s);
+        let (d, _) = dxfin::load(&text).unwrap();
+        assert!(d.ents.iter().any(|e| matches!(e, Ent::Poly { closed: true, fill: true, pts } if pts.len() >= 6)), "the donut comes back filled");
+    }
 
     /// A set of drawings converted together (0.11.24): each on its own sheet, a broken one reported
     /// and the rest converted, the same drawing twice said, all undone as one.

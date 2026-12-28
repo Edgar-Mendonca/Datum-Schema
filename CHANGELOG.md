@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.11.30 — 2026-12-28
+
+Crossings, tees and junctions read right when converting old drawings.
+
+**Nothing joined on distance alone.** Converting a drawing joined line ends that came within 4 mm of each other, and a line end within 1.5 mm of another line became a branch of it, so a pipe that stopped short of another, or two pipes ending near each other, could come in connected. Now:
+- pieces of one line that touch are joined, and a short gap is joined only where another line crosses it (a line broken to show that it crosses);
+- a line end joins another line's side only where it touches it (within 0.8 mm, enough for a thick line drawn to the pipe's edge);
+- two pipes crossing stay apart unless a junction dot is drawn where they cross; a dot joins them;
+- two branches meeting a pipe at one point stay two branches (they were joined into one straight line, which crossed the pipe without joining it);
+- line ends left apart that may be meant to join (a short gap no line crosses, an end stopping just short of a line) are counted in the message, to check; Join Ends joins them.
+
+**Junction dots on the drawing.** Where two or more lines branch from a line at one point, a dot is drawn there, on the sheet, printed and in DXF (as a filled donut), so the joint cannot be read as a plain crossing.
+
+**Also found by the benchmark and fixed:**
+- A signal input taking two lines (a valve driven by a controller and a trip) joined the two signal sources to each other when converted.
+- Heat tracing drawn beside a pipe was read back from DXF as another pipe; flow arrows, signal marks, tracers and junction dots are written on the MARKS layer.
+- A vessel with a nozzle added was left out when its DXF was converted back; it is written as the symbol it was made from.
+- A closed valve's filled body was found as a second valve on top of its own symbol.
+
+**The benchmark now reads every case right:** symbols, tags, process and signal connections all 100 %, with no false joins (docs/BENCHMARK.md). On a set of real project drawings the conversion gave the same symbols, lines and line numbers as before, and now points out the line ends to check.
+
 ## 0.11.29 — 2026-12-28
 
 How well old drawings are read, measured.

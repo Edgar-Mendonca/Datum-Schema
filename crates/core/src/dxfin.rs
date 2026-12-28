@@ -73,7 +73,15 @@ fn arc_pts(c: [f64; 2], r: f64, a0: f64, a1: f64) -> Vec<[f64; 2]> {
 fn ent_of(e: &crate::cad::CEnt) -> Option<Ent> {
     use crate::cad::{HAl, G};
     Some(match &e.g {
-        G::Poly { pts, closed, .. } => Ent::Poly { pts: pts.clone(), closed: *closed, fill: false },
+        // A closed polyline drawn wider than half its size is a filled blob (a donut: a junction
+        // dot), 0.11.30.
+        G::Poly { pts, closed, w } => {
+            let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q[0]), a.1.max(q[0])));
+            let (y0, y1) = pts.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q[1]), a.1.max(q[1])));
+            let size = (x1 - x0).max(y1 - y0);
+            let blob = *closed && *w > 0.0 && pts.len() >= 2 && size.is_finite() && *w * 2.0 >= size;
+            Ent::Poly { pts: pts.clone(), closed: *closed, fill: blob }
+        }
         G::Fill { rings } => Ent::Poly { pts: rings.first()?.clone(), closed: true, fill: true },
         G::Wipe { .. } | G::Point { .. } => return None,
         G::Circle { c, r } => Ent::Circle { c: *c, r: *r },

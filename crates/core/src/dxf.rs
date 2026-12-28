@@ -60,6 +60,25 @@ impl W {
                 self.g(0, "SEQEND");
                 self.g(8, layer);
             }
+            // A filled circle (a junction dot): a donut, a closed polyline of two half circles
+            // drawn as wide as its radius (0.11.30).
+            Prim::Circle { c, r, fill: true, .. } => {
+                self.g(0, "POLYLINE");
+                self.g(8, layer);
+                self.g(66, 1);
+                self.g(70, 1);
+                self.xy(0, [0.0, if sheet { self.h } else { 0.0 }], sheet);
+                self.f(40, *r);
+                self.f(41, *r);
+                for x in [c[0] - r / 2.0, c[0] + r / 2.0] {
+                    self.g(0, "VERTEX");
+                    self.g(8, layer);
+                    self.xy(0, [x, c[1]], sheet);
+                    self.f(42, 1.0);
+                }
+                self.g(0, "SEQEND");
+                self.g(8, layer);
+            }
             Prim::Circle { c, r, .. } => {
                 self.g(0, "CIRCLE");
                 self.g(8, layer);
@@ -129,6 +148,13 @@ pub fn sym_layer(c: Cat) -> String {
 }
 /// A symbol's block name: ours "SYM_GATE"; a library symbol keeps the client's own block name.
 fn block(key: &str) -> String {
+    // A symbol with nozzles added draws as the one it was made from: named so, it is read back
+    // as that symbol (0.11.30).
+    if key.starts_with("x.nozzles.") {
+        if let Some(c) = crate::symlib::definition(key).filter(|c| !c.like.is_empty()) {
+            return block(&c.like);
+        }
+    }
     if let Some(d) = crate::symlib::definition(key).filter(|d| !d.block.trim().is_empty()) {
         let name: String = d.block.chars().map(|c| if c.is_ascii_alphanumeric() || "_-$".contains(c) { c.to_ascii_uppercase() } else { '_' }).collect();
         return crate::clip(&name, 200);
@@ -150,8 +176,13 @@ pub fn write(p: &Project, s: &Sheet) -> String {
     // Blocks: one per symbol used, drawn round its centre, with a TAG attribute definition.
     w.g(0, "SECTION");
     w.g(2, "BLOCKS");
+    let mut named: BTreeSet<String> = BTreeSet::new();
     for key in &syms {
         let Some(sym) = symbols::get(key) else { continue };
+        // One definition per block name (a symbol with nozzles added shares its base's).
+        if !named.insert(block(key)) {
+            continue;
+        }
         w.g(0, "BLOCK");
         w.g(8, "0");
         w.g(2, block(key));
@@ -211,8 +242,10 @@ pub fn write(p: &Project, s: &Sheet) -> String {
         for seg in &l.segs {
             w.prim(&Prim::Poly { pts: seg.clone(), closed: false, fill: false, dash: false, w: 0.0 }, &layer, true, l.kind == Kind::Electric);
         }
+        // Flow arrows, signal marks, tracers and junction dots on the marks layer (0.11.30): drawn
+        // beside a pipe on its own layer, a tracer read back as another pipe.
         for m in &l.marks {
-            w.prim(m, if matches!(m, Prim::Text { .. }) { "TEXT" } else { &layer }, true, false);
+            w.prim(m, if matches!(m, Prim::Text { .. }) { "TEXT" } else { "MARKS" }, true, false);
         }
     }
     for it in &v.items {

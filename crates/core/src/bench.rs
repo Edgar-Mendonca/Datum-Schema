@@ -117,6 +117,35 @@ pub fn score(name: &str, what: &str, p: &Project, sheet: u32) -> Score {
     sc
 }
 
+/// The joins a case gets wrong, by tag (to look into one): (missed, false).
+pub fn wrong_joins(p: &Project, sheet: u32) -> (Vec<String>, Vec<String>) {
+    let Some(s) = p.sheet(sheet) else { return (vec![], vec![]) };
+    let text = crate::dxf::write(p, s);
+    let mut q = Project::new();
+    let Ok(r) = convert::scan(&text).and_then(|scan| convert::convert_as(&mut q, &text, "benchmark.dxf", &convert::suggested(&scan), None, Look::Drawing, &mut vec![])) else { return (vec![], vec![]) };
+    let truth: Vec<&Item> = p.items.iter().filter(|i| i.sheet == sheet && !i.virt).collect();
+    let got: Vec<&Item> = q.items.iter().filter(|i| r.sheets.contains(&i.sheet)).collect();
+    let pairs = match_items(p, &truth, &q, &got);
+    let back: HashMap<u32, u32> = pairs.iter().map(|(t, g)| (*g, *t)).collect();
+    let map = |id: u32| back.get(&id).copied().unwrap_or(id + 1_000_000_000);
+    let sheets_q: BTreeSet<u32> = r.sheets.iter().copied().collect();
+    let name = |id: u32| -> String {
+        if id >= 1_000_000_000 {
+            return q.item(id - 1_000_000_000).map_or("?".into(), |i| format!("(extra {} {})", i.sym, q.tag_of(i)));
+        }
+        p.item(id).map_or("?".into(), |i| { let t = p.tag_of(i); if t.is_empty() { format!("{}@{:.0},{:.0}", i.sym, i.x, i.y) } else { t.to_string() } })
+    };
+    let (mut missed, mut false_) = (vec![], vec![]);
+    for process in [true, false] {
+        let want = joins(p, |l| l.sheet == sheet && l.kind.process() == process, |i| i);
+        let have = joins(&q, |l| sheets_q.contains(&l.sheet) && l.kind.process() == process, map);
+        let k = if process { "process" } else { "signal" };
+        missed.extend(want.difference(&have).map(|(a, b)| format!("{k} {} – {}", name(*a), name(*b))));
+        false_.extend(have.difference(&want).map(|(a, b)| format!("{k} {} – {}", name(*a), name(*b))));
+    }
+    (missed, false_)
+}
+
 /// Every case scored.
 pub fn run() -> Vec<Score> {
     cases().into_iter().map(|(n, w, p, s)| score(&n, &w, &p, s)).collect()
