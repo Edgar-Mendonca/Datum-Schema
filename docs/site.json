@@ -187,7 +187,7 @@
         "0.11.28: check gaps: line data with a number, loose symbols, loops with unit prefixes, accepted problems that reopen when their inputs change (done)",
         "0.11.29: how well old drawings are read, measured: our own drawings with known answers converted back and scored, a false join counted on its own (done)",
         "0.11.30: crossings, tees and junctions right when converting: nothing joined on distance alone, junction dots drawn and read, doubtful ends counted to check (done)",
-        "0.11.31: valves split the line they sit on; off-page pairs that disagree listed for review"
+        "0.11.31: valves drawn over a pipe set into it; off-page connectors paired only when there is no doubt, the rest listed with the reason (done)"
       ]
     },
     {

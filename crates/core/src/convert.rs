@@ -223,7 +223,7 @@ pub fn convert_many(p: &mut Project, files: &[(String, String)], map: &BTreeMap<
     if let Some(id) = blank {
         p.sheets.retain(|s| s.id != id);
     }
-    let paired = pair_offpage(p, &all.offpage);
+    let (paired, unpaired) = pair_offpage(p, &all.offpage);
     // Two drawings with the same number (a train drawn twice, a sheet in two files): said, so one can go.
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for f in per.iter().filter(|f| !f.number.is_empty()) {
@@ -237,6 +237,7 @@ pub fn convert_many(p: &mut Project, files: &[(String, String)], map: &BTreeMap<
     if paired > 0 {
         all.notes.push(format!("{paired} pairs of off-page connectors joined across the drawings, by the drawing each one names."));
     }
+    offpage_notes(&mut all.notes, &unpaired);
     if !twice.is_empty() {
         all.notes.push(format!("The same drawing number on more than one sheet: {} (a sheet in two files, or one train drawn as another: delete the one not wanted).", twice.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
     }
@@ -793,10 +794,11 @@ pub fn convert_as(p: &mut Project, text: &str, name: &str, map: &BTreeMap<String
                 }
             }
             progress(list.len(), list.len());
-            let paired = pair_offpage(p, &all.offpage);
+            let (paired, unpaired) = pair_offpage(p, &all.offpage);
             if paired > 0 {
                 all.notes.push(format!("{paired} pairs of off-page connectors joined across the pages, by the drawing each one names."));
             }
+            offpage_notes(&mut all.notes, &unpaired);
             all.left_out.sort_by_key(|x| std::cmp::Reverse(x.1));
             all
         }
@@ -1067,6 +1069,13 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
             if connector {
                 if let (Some(id), Some(r)) = (o.first(), attribs.iter().find(|a| a.tag == "REF")) {
                     rep.offpage.push((*id, r.value.clone()));
+                    // The words kept as the connector's continuation (0.11.31): what it names
+                    // stays with it, for the checks to say why it has no partner.
+                    if let Some(obj) = p.item(*id).map(|it| it.obj) {
+                        if let Some(ob) = p.objects.iter_mut().find(|x| x.id == obj) {
+                            ob.data.entry("to_text".into()).or_insert(Val::Text(crate::clip(r.value.trim(), 200)));
+                        }
+                    }
                 }
             }
             placed.extend(o.iter().copied());
@@ -1654,36 +1663,100 @@ fn closed_rings(chains: &[(Vec<[f64; 2]>, Kind)]) -> HashSet<usize> {
     out
 }
 
-/// Off-page connectors placed on converted pages, paired with their partners: a connector whose
-/// label names another sheet (its number, or the end of it, "DS-PID-2002") goes with the one
-/// on that sheet whose label names this one. Returns the pairs made.
-fn pair_offpage(p: &mut Project, conns: &[(u32, String)]) -> usize {
+/// The off-page connectors left unpaired, or paired with lines that disagree, said (the first
+/// ten), so they can be checked (Checks lists them too).
+fn offpage_notes(notes: &mut Vec<String>, why: &[String]) {
+    if why.is_empty() {
+        return;
+    }
+    let more = if why.len() > 10 { format!(" (and {} more)", why.len() - 10) } else { String::new() };
+    notes.push(format!("{} off-page connectors to check: {}{more}.", why.len(), why.iter().take(10).cloned().collect::<Vec<_>>().join("; ")));
+}
+
+/// The sheets a connector's words name: a sheet whose number (letters and digits only, at least
+/// five) ends with the words', or the words end with it ("TO DS-PID-2002" names PID-2002).
+pub(crate) fn sheets_named(p: &Project, label: &str) -> Vec<u32> {
     let norm = |s: &str| s.to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
-    let sheets: Vec<(u32, String)> = p.sheets.iter().map(|s| (s.id, norm(&s.number))).filter(|s| s.1.len() >= 5).collect();
-    let names = |label: &str| -> Option<u32> {
-        let l = norm(label);
-        if l.len() < 5 {
-            return None;
+    let l = norm(label);
+    if l.len() < 5 {
+        return vec![];
+    }
+    p.sheets.iter().map(|s| (s.id, norm(&s.number))).filter(|s| s.1.len() >= 5 && (s.1.ends_with(&l) || l.ends_with(s.1.as_str()))).map(|x| x.0).collect()
+}
+
+/// Off-page connectors placed on converted pages, paired with their partners: a connector whose
+/// words name another sheet goes with the one on that sheet whose words name this one, only when
+/// each is the other's one candidate (0.11.31; two candidates: the one with the same line number,
+/// else neither, never the nearest). Returns the pairs made and, for each connector left, why.
+fn pair_offpage(p: &mut Project, conns: &[(u32, String)]) -> (usize, Vec<String>) {
+    let net = crate::graph::Net::new(p);
+    let number = |id: u32| net.on_port(id, 0).first().and_then(|x| net.numbers.get(&x.0).cloned()).unwrap_or_default();
+    let sheet_no = |s: u32| p.sheet(s).map_or(String::new(), |x| x.number.clone());
+    // (connector, its sheet, the sheet it names, its line number, its words)
+    let info: Vec<(u32, u32, Option<u32>, String, String)> = conns
+        .iter()
+        .filter(|(_, label)| !label.trim().is_empty())
+        .filter_map(|(id, label)| {
+            let it = p.item(*id)?;
+            let named = sheets_named(p, label);
+            Some((*id, it.sheet, (named.len() == 1).then(|| named[0]), number(*id), label.clone()))
+        })
+        .collect();
+    let cands = |a: &(u32, u32, Option<u32>, String, String)| -> Vec<u32> {
+        let Some(ta) = a.2.filter(|t| *t != a.1) else { return vec![] };
+        let all: Vec<&(u32, u32, Option<u32>, String, String)> = info.iter().filter(|b| b.0 != a.0 && b.1 == ta && b.2 == Some(a.1)).collect();
+        if all.len() > 1 && !a.3.is_empty() {
+            let same: Vec<u32> = all.iter().filter(|b| b.3 == a.3).map(|b| b.0).collect();
+            if same.len() == 1 {
+                return same;
+            }
         }
-        let hits: Vec<u32> = sheets.iter().filter(|(_, n)| n.ends_with(&l) || l.ends_with(n.as_str())).map(|x| x.0).collect();
-        (hits.len() == 1).then(|| hits[0])
+        all.iter().map(|b| b.0).collect()
     };
-    let info: Vec<(u32, u32, Option<u32>)> = conns.iter().filter_map(|(id, label)| p.item(*id).map(|it| (*id, it.sheet, names(label)))).collect();
     let mut used: HashSet<u32> = HashSet::new();
-    let mut n = 0;
-    for &(a, sa, ta) in &info {
-        let Some(ta) = ta.filter(|t| *t != sa) else { continue };
-        if used.contains(&a) {
+    let mut pairs: Vec<(u32, u32)> = vec![];
+    let mut why: Vec<String> = vec![];
+    for a in &info {
+        if used.contains(&a.0) {
             continue;
         }
-        let Some(&(b, _, _)) = info.iter().find(|(b, sb, tb)| !used.contains(b) && *b != a && *sb == ta && *tb == Some(sa)) else { continue };
-        if exec_op(p, Op::Link { a, b }, &mut vec![]).is_ok() {
-            used.insert(a);
-            used.insert(b);
-            n += 1;
+        let ca = cands(a);
+        let sa = sheet_no(a.1);
+        match (a.2, ca.len()) {
+            (None, _) => {
+                let named = sheets_named(p, &a.4);
+                why.push(if named.len() > 1 { format!("{sa}: the connector \"{}\" names more than one sheet", a.4) } else { format!("{sa}: the connector \"{}\" names no sheet in the project", a.4) });
+            }
+            (Some(_), 0) => why.push(format!("{sa}: no connector on {} names this sheet back for \"{}\"", sheet_no(a.2.unwrap_or(0)), a.4)),
+            (Some(t), 1) => {
+                let b = ca[0];
+                let back = info.iter().find(|x| x.0 == b).map(&cands).unwrap_or_default();
+                if back == vec![a.0] && !used.contains(&b) {
+                    used.insert(a.0);
+                    used.insert(b);
+                    pairs.push((a.0, b));
+                } else if !used.contains(&b) {
+                    why.push(format!("{sa}: more than one connector on this sheet names {} as \"{}\" does: pair them by hand", sheet_no(t), a.4));
+                }
+            }
+            (Some(t), n) => why.push(format!("{sa}: {n} connectors on {} name this sheet for \"{}\": pair it by hand", sheet_no(t), a.4)),
         }
     }
-    n
+    // Gathered before linking (the network reads the project as it is now).
+    let todo: Vec<(u32, u32, String, String, String, String)> = pairs.iter().map(|&(a, b)| (a, b, number(a), number(b), sheet_no(p.item(a).map_or(0, |x| x.sheet)), sheet_no(p.item(b).map_or(0, |x| x.sheet)))).collect();
+    drop(net);
+    let mut made = 0;
+    for (a, b, na, nb, sa, sb) in todo {
+        if exec_op(p, Op::Link { a, b }, &mut vec![]).is_ok() {
+            made += 1;
+            if !na.is_empty() && !nb.is_empty() && na != nb {
+                why.push(format!("{sa} and {sb}: paired by the sheets they name, but their lines are numbered {na} and {nb}"));
+            }
+        }
+    }
+    why.sort();
+    why.dedup();
+    (made, why)
 }
 
 /// The next free sheet number for a converted drawing.
@@ -2134,12 +2207,24 @@ pub(crate) mod tests {
         let (a, b, c, e) = (add(&mut p, s1), add(&mut p, s2), add(&mut p, s1), add(&mut p, s2));
         // a names the other sheet, b names a's; c names a drawing not in the set; e names nothing.
         let conns = vec![(a, "DS-PID-2002".to_string()), (b, "DS-PID-2001".to_string()), (c, "DS-PID-1999".to_string()), (e, String::new())];
-        assert_eq!(pair_offpage(&mut p, &conns), 1);
+        let mut q0 = p.clone();
+        let (n, why) = pair_offpage(&mut p, &conns);
+        assert_eq!(n, 1);
+        assert!(why.len() == 1 && why[0].contains("names no sheet"), "{why:?}");
         let link = |id: u32| p.item(id).unwrap().link;
         assert_eq!((link(a), link(b), link(c), link(e)), (b, a, 0, 0));
         // Labels naming their own sheet pair nothing.
         let mut q = p.clone();
-        assert_eq!(pair_offpage(&mut q, &[(c, "DS-PID-2001".into()), (e, "DS-PID-2002".into())]), 0);
+        assert_eq!(pair_offpage(&mut q, &[(c, "DS-PID-2001".into()), (e, "DS-PID-2002".into())]).0, 0);
+        // 0.11.31: two connectors on the second sheet both name the first: ambiguous, not paired,
+        // never the nearest, and said.
+        let (n, why) = pair_offpage(&mut q0, &[(a, "DS-PID-2002".into()), (b, "DS-PID-2001".into()), (e, "DS-PID-2001".into())]);
+        assert_eq!(n, 0, "{why:?}");
+        assert!(why.iter().any(|w| w.contains("2 connectors") && w.contains("pair it by hand")), "{why:?}");
+        assert_eq!((q0.item(a).unwrap().link, q0.item(b).unwrap().link, q0.item(e).unwrap().link), (0, 0, 0));
+        let mut notes = vec![];
+        offpage_notes(&mut notes, &why);
+        assert!(notes[0].contains("off-page connectors to check"));
     }
 
     #[test]

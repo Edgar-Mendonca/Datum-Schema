@@ -98,6 +98,21 @@ fn r3_offpage_partners() {
     let s2 = b.d.apply(Op::AddSheet { sheet: crate::model::Sheet::default() }).unwrap()[0];
     let c = b.d.apply(Op::AddItem { item: Item { sheet: s2, sym: "offpage".into(), x: 50.0, y: 100.0, ..Item::default() }, on: None, tag: String::new(), obj: None }).unwrap()[0];
     b.d.apply(Op::Link { a, b: c }).unwrap();
+    // 0.11.31: an unpaired connector says why, from the words it carries.
+    let words = |b: &mut B, id: u32, w: &str| { let o = b.d.p.item(id).unwrap().obj; b.set(&[o], "to_text", Val::Text(w.into())); };
+    let mut q = B::new();
+    q.d.p.sheets[0].number = "PID-0001".into();
+    let x = q.item("offpage", 300.0, 100.0);
+    words(&mut q, x, "TO PID-0009");
+    assert!(q.issues().iter().any(|i| i.rule == 3 && i.msg.contains("names no sheet")), "{:?}", q.issues());
+    let t2 = q.d.apply(Op::AddSheet { sheet: crate::model::Sheet { number: "PID-0002".into(), ..crate::model::Sheet::default() } }).unwrap()[0];
+    let y1 = q.d.apply(Op::AddItem { item: Item { sheet: t2, sym: "offpage".into(), x: 50.0, y: 100.0, ..Item::default() }, on: None, tag: String::new(), obj: None }).unwrap()[0];
+    let y2 = q.d.apply(Op::AddItem { item: Item { sheet: t2, sym: "offpage".into(), x: 50.0, y: 150.0, ..Item::default() }, on: None, tag: String::new(), obj: None }).unwrap()[0];
+    words(&mut q, x, "TO PID-0002");
+    assert!(q.issues().iter().any(|i| i.rule == 3 && i.ids == vec![x] && i.msg.contains("no connector on PID-0002 names this sheet back")), "{:?}", q.issues());
+    words(&mut q, y1, "FROM PID-0001");
+    words(&mut q, y2, "FROM PID-0001");
+    assert!(q.issues().iter().any(|i| i.rule == 3 && i.ids == vec![x] && i.msg.contains("2 connectors on PID-0002 name this sheet")), "{:?}", q.issues());
     // 0.11.28: paired, but no line at either end: each says so.
     let none: Vec<Issue> = b.issues().into_iter().filter(|i| i.rule == 3).collect();
     assert!(none.len() == 2 && none.iter().all(|i| i.msg.contains("no line on its sheet")), "{none:?}");

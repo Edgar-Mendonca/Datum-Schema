@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.31 — 2026-12-28
+
+Valves set into the pipes they sit on, and off-page connectors paired only when there is no doubt.
+
+**Valves drawn over a pipe.** A valve or fitting drawn over a pipe that runs on under it (as many CAD drawings are) is set into the pipe when converting: the pipe is split at the valve's two ports, with no bypass left, and both pieces keep the line number. The benchmark has cases for it, a valve over a horizontal pipe and two valves over a vertical one.
+
+**Off-page connectors paired with no guessing.** Converting a set of drawings paired an off-page connector with the first connector on the sheet its words named. Now a pair is made only when each connector is the other's one candidate; when two connectors on the sheet name it back, the one carrying the same line number is taken, else neither, never the nearest. What is left is said in the conversion message (a connector naming no sheet in the project, no connector naming it back, two candidates), and paired connectors whose line numbers disagree are said too.
+
+**Checks say why a connector has no partner.** A converted connector keeps the words it was drawn with (its continuation), and the check for an off-page connector without a partner says why: its words name no sheet in the project, no connector on that sheet names this one back, or several do and it is to be paired by hand.
+
 ## 0.11.30 — 2026-12-28
 
 Crossings, tees and junctions read right when converting old drawings.

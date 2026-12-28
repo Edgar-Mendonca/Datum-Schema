@@ -275,7 +275,28 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
     if on(3) {
         for id in crate::graph::lonely_connectors(p) {
             let it = net.items[&id];
-            v.push(on_item(3, ERROR, it, "This off-page connector has no partner on another sheet.".into()));
+            // Why, from the words it carries (0.11.31): the sheet they name, and who names back.
+            let words = p.data_of(it.obj).get("to_text").map(|v| v.text().trim().to_string()).unwrap_or_default();
+            let why = if words.is_empty() {
+                String::new()
+            } else {
+                let named = crate::convert::sheets_named(p, &words);
+                match named.as_slice() {
+                    [] => format!(": \"{words}\" names no sheet in the project"),
+                    [t] if *t == it.sheet => format!(": \"{words}\" names its own sheet"),
+                    [t] => {
+                        let no = p.sheet(*t).map_or(String::new(), |s| s.number.clone());
+                        let back = p.items.iter().filter(|o| o.sheet == *t && o.id != it.id && sym(o).is_some_and(|s| s.cat == Cat::Connector) && crate::convert::sheets_named(p, &p.data_of(o.obj).get("to_text").map(|v| v.text()).unwrap_or_default()) == vec![it.sheet]).count();
+                        match back {
+                            0 => format!(": no connector on {no} names this sheet back"),
+                            1 => format!(": its partner on {no} is the one connector there naming this sheet; pair them (Link)"),
+                            n => format!(": {n} connectors on {no} name this sheet; pair it with the right one by hand"),
+                        }
+                    }
+                    _ => format!(": \"{words}\" names more than one sheet"),
+                }
+            };
+            v.push(on_item(3, ERROR, it, format!("This off-page connector has no partner on another sheet{why}.")));
         }
         // 0.11.28: a connector with its partner but no line here carries nothing across.
         for it in p.items.iter().filter(|i| i.link != 0 && !i.virt && sym(i).is_some_and(|s| s.cat == Cat::Connector)) {

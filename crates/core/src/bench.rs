@@ -75,7 +75,12 @@ pub fn score(name: &str, what: &str, p: &Project, sheet: u32) -> Score {
         sc.error = "no such sheet".into();
         return sc;
     };
-    let text = crate::dxf::write(p, s);
+    // A case may be drawn otherwise than its answer (a pipe drawn on under a valve).
+    let drawn = drawn_as(name);
+    let text = match &drawn {
+        Some(d) => crate::dxf::write(d, &d.sheets[0]),
+        None => crate::dxf::write(p, s),
+    };
     let mut q = Project::new();
     let r = convert::scan(&text).and_then(|scan| convert::convert_as(&mut q, &text, "benchmark.dxf", &convert::suggested(&scan), None, Look::Drawing, &mut vec![]));
     let r = match r {
@@ -288,6 +293,11 @@ impl B {
         let sheet = self.s;
         self.d.apply(Op::AddLine { line: Line { sheet, a, b, kind, ..Line::default() } }).map(|v| v[0]).expect("a hard case's line")
     }
+    /// A line whose route is held through the points given.
+    fn through(&mut self, a: End, b: End, pts: Vec<[f64; 2]>) -> u32 {
+        let sheet = self.s;
+        self.d.apply(Op::AddLine { line: Line { sheet, a, b, kind: Kind::Major, pts, ..Line::default() } }).map(|v| v[0]).expect("a hard case's line")
+    }
     fn port(item: u32, port: u8) -> End {
         End::Port { item, port }
     }
@@ -306,6 +316,36 @@ fn four(b: &mut B) -> (u32, u32, u32, u32, u32) {
     let d = b.item("vvessel", 150.0, 190.0, 0, "V-104");
     let ab = b.line(B::port(a, 5), B::port(bb, 3), Kind::Major);
     (a, bb, c, d, ab)
+}
+
+/// How a hard case is drawn when it is not drawn as its answer: valves placed over a pipe drawn
+/// on under them, not joined to it (as many CAD drawings are).
+pub fn drawn_as(name: &str) -> Option<Project> {
+    let mut b = B::new();
+    match name {
+        // The pipe's route fixed through the valves (the router would go round them).
+        "valve over a pipe" => {
+            let a = b.item("vvessel", 40.0, 100.0, 0, "V-101");
+            let bb = b.item("vvessel", 260.0, 100.0, 0, "V-102");
+            b.item("vvessel", 150.0, 30.0, 0, "V-103");
+            b.item("vvessel", 150.0, 190.0, 0, "V-104");
+            b.item("gate", 150.0, 108.0, 0, "HV-0101");
+            b.through(B::port(a, 5), B::port(bb, 3), vec![[150.0, 108.0]]);
+        }
+        "valves over a riser" => {
+            b.item("vvessel", 40.0, 100.0, 0, "V-101");
+            b.item("vvessel", 260.0, 100.0, 0, "V-102");
+            let c = b.item("vvessel", 150.0, 30.0, 0, "V-103");
+            let d = b.item("vvessel", 150.0, 190.0, 0, "V-104");
+            let (a, bb) = (b.d.p.items[0].id, b.d.p.items[1].id);
+            b.line(B::port(a, 5), B::port(bb, 3), Kind::Major);
+            b.item("gate", 150.0, 70.0, 1, "HV-0102");
+            b.item("check", 150.0, 150.0, 1, "HV-0103");
+            b.through(B::port(c, 1), B::port(d, 0), vec![[150.0, 70.0], [150.0, 150.0]]);
+        }
+        _ => return None,
+    }
+    Some(b.d.p)
 }
 
 /// The hard cases: (name, what it tests, the project).
@@ -332,6 +372,20 @@ pub fn hard_cases() -> Vec<(&'static str, &'static str, Project)> {
     let (_, _, _, _, ab) = four(&mut b);
     b.on("gate", ab, 150.0, 108.0, "HV-0101");
     v.push(("valve on a line", "A valve splits the pipe at its two ports", b.d.p));
+    // A valve drawn over a pipe that runs on under it: the valve splits the pipe (drawn in
+    // `drawn_as`; the answer is the valve on the line).
+    let mut b = B::new();
+    let (_, _, _, _, ab) = four(&mut b);
+    b.on("gate", ab, 150.0, 108.0, "HV-0101");
+    v.push(("valve over a pipe", "A valve drawn over a pipe that runs on under it: split", b.d.p));
+    // Two valves over a vertical pipe.
+    let mut b = B::new();
+    let (_, _, c, d, _) = four(&mut b);
+    let cd = b.line(B::port(c, 1), B::port(d, 0), Kind::Major);
+    b.on("gate", cd, 150.0, 70.0, "HV-0102");
+    let lower = b.d.p.lines.iter().filter(|l| l.kind == Kind::Major).map(|l| l.id).max().unwrap_or(cd);
+    b.on("check", lower, 150.0, 150.0, "HV-0103");
+    v.push(("valves over a riser", "Two valves over a vertical pipe drawn whole: both split it", b.d.p));
     // A signal line crossing a pipe: neither joined to the other.
     let mut b = B::new();
     let (_, _, _, _, _) = four(&mut b);
@@ -432,6 +486,23 @@ mod tests {
             let s = score(name, what, &p, p.sheets[0].id);
             assert!(s.error.is_empty() && s.sym_missed + s.sym_extra + s.proc_missed + s.proc_false + s.sig_missed + s.sig_false == 0 && s.tags_ok == s.tags, "{s:?}");
         }
+    }
+
+    /// 0.11.31: a valve drawn over a pipe with a line number splits it, and both pieces keep the
+    /// number (one line through the valve, not two).
+    #[test]
+    fn a_valve_over_a_numbered_pipe_keeps_the_number_on_both_sides() {
+        let mut d = drawn_as("valve over a pipe").unwrap();
+        let l = d.lines.iter().find(|l| l.kind == Kind::Major).unwrap().obj;
+        d.obj_mut(l).unwrap().data.insert("number".into(), crate::model::Val::Text("3\"-P-1003-A1A".into()));
+        let text = crate::dxf::write(&d, &d.sheets[0]);
+        let mut q = Project::new();
+        let r = convert::scan(&text).and_then(|scan| convert::convert_as(&mut q, &text, "v.dxf", &convert::suggested(&scan), None, Look::Drawing, &mut vec![])).unwrap();
+        assert_eq!(r.split, 1);
+        let gate = q.items.iter().find(|i| i.base_key() == "gate").unwrap().id;
+        let net = crate::graph::Net::new(&q);
+        let nums: Vec<String> = q.lines.iter().filter(|l| [&l.a, &l.b].iter().any(|e| e.item().is_some_and(|x| x.0 == gate))).map(|l| net.numbers[&l.id].clone()).collect();
+        assert_eq!(nums, vec!["3\"-P-1003-A1A".to_string(); 2], "both sides of the valve");
     }
 
     /// The scorer itself: a perfect reading scores perfectly, and a false join is counted.

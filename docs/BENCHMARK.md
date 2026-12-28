@@ -18,6 +18,8 @@ Each case is a sheet drawn in Datum Schema, so its answer is known exactly. It i
 | tee | A branch from a pipe's side: joined | 4 of 4 | 0 | 4 of 4 | 3 of 3 | 0 | 0 of 0 | 0 |
 | junction | Four pipes meet at a junction: all joined | 4 of 4 | 0 | 4 of 4 | 6 of 6 | 0 | 0 of 0 | 0 |
 | valve on a line | A valve splits the pipe at its two ports | 5 of 5 | 0 | 5 of 5 | 2 of 2 | 0 | 0 of 0 | 0 |
+| valve over a pipe | A valve drawn over a pipe that runs on under it: split | 5 of 5 | 0 | 5 of 5 | 2 of 2 | 0 | 0 of 0 | 0 |
+| valves over a riser | Two valves over a vertical pipe drawn whole: both split it | 6 of 6 | 0 | 6 of 6 | 4 of 4 | 0 | 0 of 0 | 0 |
 | signal across a pipe | A signal line crosses a pipe: kept apart | 6 of 6 | 0 | 6 of 6 | 1 of 1 | 0 | 1 of 1 | 0 |
 | tags | Tags differing by zeros, unit or suffix kept apart | 4 of 4 | 0 | 4 of 4 | 0 of 0 | 0 | 0 of 0 | 0 |
 | short of a pipe | A line stops 1 mm short of a pipe: not joined | 4 of 4 | 0 | 4 of 4 | 1 of 1 | 0 | 0 of 0 | 0 |
@@ -27,7 +29,7 @@ Each case is a sheet drawn in Datum Schema, so its answer is known exactly. It i
 
 | | Found | Of | Rate | False |
 |---|---|---|---|---|
-| Symbols | 196 | 196 | 100 % | 0 extra |
-| Tags exact | 158 | 158 | 100 % | |
-| Process joins | 194 | 194 | 100 % | 0 |
+| Symbols | 207 | 207 | 100 % | 0 extra |
+| Tags exact | 169 | 169 | 100 % | |
+| Process joins | 200 | 200 | 100 % | 0 |
 | Signal joins | 22 | 22 | 100 % | 0 |
