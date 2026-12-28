@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// A problem the engineer has accepted, with a reason: kept for audit. It applies while the check
-/// still says exactly the same about the same things; if the drawing changes what the check says,
-/// the problem is open again.
+/// still says exactly the same about the same things, and (0.11.28) while those things are as they
+/// were when it was accepted: a change to their data or symbol opens it again.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct Accepted {
@@ -22,15 +22,49 @@ pub struct Accepted {
     pub reason: String,
     pub by: String,
     pub date: String,
+    /// What the problem's things were when it was accepted (`fingerprint`); empty for one
+    /// accepted before 0.11.28, which applies on its message alone.
+    pub inputs: String,
 }
 
 impl Accepted {
+    /// The same problem: rule, message and things.
     pub fn matches(&self, i: &Issue) -> bool {
         let (mut a, mut b) = (self.ids.clone(), i.ids.clone());
         a.sort_unstable();
         b.sort_unstable();
         self.rule == i.rule && self.msg == i.msg && a == b
     }
+    /// The same problem about things that have not changed since it was accepted.
+    pub fn applies(&self, p: &Project, i: &Issue) -> bool {
+        self.matches(i) && (self.inputs.is_empty() || self.inputs == fingerprint(p, &self.ids))
+    }
+}
+
+/// What a problem's symbols and lines are now: their objects' tags, classes and data, the
+/// symbols and the line types, as a short hash. A change to any of them changes it.
+pub fn fingerprint(p: &Project, ids: &[u32]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    for id in ids {
+        let obj = if let Some(it) = p.item(id) {
+            it.sym.hash(&mut h);
+            it.obj
+        } else if let Some(l) = p.line(id) {
+            format!("{:?}", l.kind).hash(&mut h);
+            l.obj
+        } else {
+            id.hash(&mut h);
+            continue;
+        };
+        if let Some(o) = p.obj(obj) {
+            (&o.tag, &o.class).hash(&mut h);
+            serde_json::to_string(&o.data).unwrap_or_default().hash(&mut h);
+        }
+    }
+    format!("{:016x}", h.finish())
 }
 
 /// Keeps the accepted problems sound: a reason each, text clipped, at most 5000, one per problem.
@@ -65,7 +99,7 @@ pub fn accepted_list(p: &Project) -> crate::lists::List {
         .accepted
         .iter()
         .map(|a| {
-            let state = if now.iter().any(|i| a.matches(i)) {
+            let state = if now.iter().any(|i| a.applies(p, i)) {
                 "Accepted"
             } else if now.iter().any(|i| i.rule == a.rule && i.ids.iter().any(|x| a.ids.contains(x))) {
                 "Changed: check it again"
@@ -91,6 +125,39 @@ pub struct Issue {
 
 /// The number of rules.
 pub const RULES: u8 = 28;
+
+/// Every rule: its number, what it finds and its level (0.11.28: the one list; the window's
+/// Options › Checks, the help and the guide show it from the engine).
+pub const RULE_LIST: [(u8, &str, &str); RULES as usize] = [
+    (1, "Duplicate tag or duplicate line number in the project, or one line number drawn in pieces that do not meet", "error"),
+    (2, "Line end not connected (open end), unless it ends at a battery limit, a drain or vent, or an off-page connector; an in-line item joined to nothing", "error"),
+    (3, "Off-page connector without a matching partner, or partners that disagree on the line number, or a paired connector with no line", "error"),
+    (4, "Size changes along a line without a reducer", "error"),
+    (5, "Pipe class changes without a spec-break mark", "warning"),
+    (6, "Line or item with a missing tag, number, size or class", "warning"),
+    (7, "Flow arrows on one line point against each other", "warning"),
+    (8, "Pump discharge without a check valve", "warning"),
+    (9, "Vessel or exchanger shell without a relief path (a safety valve or a rupture disc not behind a normally or locked closed valve; an open vent or breather for a tank or a vessel designed for at most 0.5 bar g; or a note)", "warning"),
+    (10, "Control valve without isolation valves (a bypass is optional)", "note"),
+    (11, "Controller (xIC) without a measurement and a final element of its own variable in its loop (unit prefix and number as written)", "warning"),
+    (12, "Instrument tag letters that do not match its symbol type or loop", "note"),
+    (13, "Line velocity or pressure drop outside its limits; a line with a flow whose hydraulics cannot be calculated, and why (a note)", "warning"),
+    (14, "Mass does not balance round an item on a process flow diagram (streams in and out)", "error"),
+    (15, "Heat does not balance round an item on a process flow diagram (enthalpy flows and duty)", "warning"),
+    (16, "A P&ID line's mass flow disagrees with the PFD stream it names, or names no stream", "warning"),
+    (17, "A component does not balance round an item on a PFD, or a stream's composition does not add up to 1", "warning"),
+    (18, "An instrument's range does not cover the operating value of its line", "warning"),
+    (19, "Control valve without a fail position (FO, FC or FL)", "warning"),
+    (20, "A loop whose wiring has been started has devices with wiring still missing", "note"),
+    (21, "A line's pipe class is not one of the project's pipe specs", "warning"),
+    (22, "A valve or fitting its line's pipe class does not allow at that size", "warning"),
+    (23, "A line outside its pipe class's sizes, design pressure or design temperature", "warning"),
+    (24, "A company rule (File › Options › Company rules) is not met", "set by the rule"),
+    (25, "Instrument wiring that does not add up: an unknown junction box, cable or card, a shared or missing channel, a card of the wrong kind, a full cable or box", "error"),
+    (26, "Insulation and heat tracing that do not add up: a traced line not insulated, insulation with no thickness, a hot (60 °C and over) or cold (0 °C and under) line with no insulation said", "warning"),
+    (27, "Safety analysis: a protection the equipment's class needs (high or low pressure, level or temperature, flame failure, relief) that nothing on the drawing provides", "note"),
+    (28, "A code on the drawing that the project's list of abbreviations does not have: a line's fluid code, pipe class or insulation code, an equipment tag prefix or an instrument's first letter (only for kinds the project has a list of)", "warning"),
+];
 
 const ERROR: &str = "error";
 const WARNING: &str = "warning";
@@ -153,6 +220,15 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
 
     // 1. Duplicate tags and line numbers.
     if on(1) {
+        // 0.11.28: one line number drawn in pieces that do not meet is two lines with one number
+        // (its from, to and length would be wrong).
+        for r in 0..net.runs.len() {
+            let parts = net.islands(r);
+            if parts.len() > 1 && p.obj(net.run_obj[r]).is_some_and(|o| o.class != STREAM_CLASS) {
+                let lines = &net.runs[r];
+                v.push(on_lines(1, WARNING, p, net, lines, format!("{} is drawn in {} pieces that do not meet: join them, or give each its own line number.", cap(&label(net, lines[0])), parts.len())));
+            }
+        }
         for (t, ids) in tags::duplicates(p) {
             let it = net.items[&ids[0]];
             v.push(Issue { rule: 1, level: ERROR, msg: format!("Tag {t} is used {} times.", ids.len()), ids, sheet: it.sheet, at: [it.x, it.y] });
@@ -185,8 +261,12 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
                 continue;
             }
             let used: Vec<bool> = s.ports.iter().enumerate().filter(|(_, x)| !x.signal).map(|(k, _)| !net.on_port(it.id, k as u8).is_empty()).collect();
-            if used.iter().filter(|u| **u).count() == 1 {
+            let n = used.iter().filter(|u| **u).count();
+            if n == 1 {
                 v.push(on_item(2, ERROR, it, format!("{} is joined on one side only: the other side is an open end.", cap(&name(p, it)))));
+            } else if n == 0 && !used.is_empty() && !it.virt && pid(it) && !on_a_line(net, it) {
+                // 0.11.28: an in-line item on no line at all (a valve left loose).
+                v.push(on_item(2, ERROR, it, format!("{} is joined to nothing: put it on a line.", cap(&name(p, it)))));
             }
         }
     }
@@ -196,6 +276,12 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
         for id in crate::graph::lonely_connectors(p) {
             let it = net.items[&id];
             v.push(on_item(3, ERROR, it, "This off-page connector has no partner on another sheet.".into()));
+        }
+        // 0.11.28: a connector with its partner but no line here carries nothing across.
+        for it in p.items.iter().filter(|i| i.link != 0 && !i.virt && sym(i).is_some_and(|s| s.cat == Cat::Connector)) {
+            if net.on_port(it.id, 0).is_empty() && !on_a_line(net, it) {
+                v.push(on_item(3, ERROR, it, "This off-page connector has no line on its sheet: draw the line to it.".into()));
+            }
         }
         for it in p.items.iter().filter(|i| i.link != 0 && i.id < i.link && sym(i).is_some_and(|s| s.cat == Cat::Connector)) {
             let num = |id: u32| net.on_port(id, 0).first().map(|x| net.numbers[&x.0].clone()).unwrap_or_default();
@@ -257,11 +343,15 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
         }
         for lines in &net.runs {
             let l = net.lines[&lines[0]];
-            if !text(p, l, "number").is_empty() || p.obj(l.obj).is_some_and(|o| o.class == STREAM_CLASS) {
+            if p.obj(l.obj).is_some_and(|o| o.class == STREAM_CLASS) {
                 continue;
             }
+            // A typed line number stands for the parts it is built from (sequence, fluid code),
+            // not for the data a line needs besides (0.11.28: its size and class, and any field
+            // the project marks required, are still checked).
+            let typed = !text(p, l, "number").is_empty();
             let req = crate::classes::attrs(Some(p), crate::model::LINE_CLASS);
-            let missing: Vec<String> = req.iter().filter(|a| a.required && text(p, l, &a.key).is_empty()).map(|a| a.label.to_lowercase()).collect();
+            let missing: Vec<String> = req.iter().filter(|a| a.required && !(typed && matches!(a.key.as_str(), "seq" | "fluid")) && text(p, l, &a.key).is_empty()).map(|a| a.label.to_lowercase()).collect();
             if !missing.is_empty() {
                 let m: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
                 v.push(on_lines(6, WARNING, p, net, lines, format!("{} has no {}.", cap(&label(net, l.id)), join(&m))));
@@ -357,9 +447,14 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
             if *cat != Cat::Instrument || !tags::is_controller(l) || n.is_empty() || !pid(it) {
                 continue;
             }
-            let in_loop = |f: &dyn Fn(&str, Cat) -> bool| insts.iter().any(|(o, ol, on_, oc)| o.id != it.id && on_ == n && f(ol, *oc));
+            // In its loop: the same number and the same measured variable, the first letter
+            // (0.11.28: FT-101 is not PIC-101's measurement, nor FV-101 its valve).
+            let var = l.chars().next();
+            // A multivariable controller (U…) takes any of its loop's measurements and elements.
+            let same = |ol: &str| var == Some('U') || ol.chars().next() == var;
+            let in_loop = |f: &dyn Fn(&str, Cat) -> bool| insts.iter().any(|(o, ol, on_, oc)| o.id != it.id && on_ == n && same(ol) && f(ol, *oc));
             let meas = in_loop(&|ol, oc| oc.instrument() && tags::is_measurement(ol));
-            let fin = insts.iter().any(|(o, ol, on_, _)| on_ == n && matches!(o.base_key().as_str(), "cv_pneu" | "cv_motor" | "cv_solenoid" | "regulator") && tags::is_final(ol));
+            let fin = insts.iter().any(|(o, ol, on_, _)| on_ == n && same(ol) && matches!(o.base_key().as_str(), "cv_pneu" | "cv_motor" | "cv_solenoid" | "regulator") && tags::is_final(ol));
             if !meas || !fin {
                 let what = match (meas, fin) { (false, false) => "measurement or final element", (false, true) => "measurement (a transmitter or element)", _ => "final element (a control valve)" };
                 v.push(on_item(11, WARNING, it, format!("Controller {} has no {what} in loop {n}.", p.tag_of(it))));
@@ -461,12 +556,18 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
     // Problems accepted with a reason: still listed, no longer counted.
     if !p.settings.accepted.is_empty() {
         for i in v.iter_mut() {
-            if p.settings.accepted.iter().any(|a| a.matches(i)) {
+            if p.settings.accepted.iter().any(|a| a.applies(p, i)) {
                 i.level = ACCEPTED;
             }
         }
     }
     v
+}
+
+/// An item placed on a line without being joined to it (an in-line mark drawn over the pipe).
+fn on_a_line(net: &Net, it: &Item) -> bool {
+    let s = match symbols::get(&it.sym) { Some(s) => s, None => return false };
+    (0..s.ports.len() as u8).any(|k| !net.on_port(it.id, k).is_empty())
 }
 
 /// A valve whose normal position is closed (NC, LC, or car-sealed closed): nothing flows through
@@ -490,3 +591,25 @@ fn join(v: &[&str]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod rule_list_tests {
+    /// 0.11.28: one list of rules, numbered 1 to RULES; the README and the site name as many.
+    #[test]
+    fn the_rule_list_is_whole_and_the_words_agree() {
+        let n: Vec<u8> = super::RULE_LIST.iter().map(|r| r.0).collect();
+        assert_eq!(n, (1..=super::RULES).collect::<Vec<_>>());
+        assert!(super::RULE_LIST.iter().all(|r| !r.1.is_empty() && ["error", "warning", "note", "set by the rule"].contains(&r.2)), "{:?}", super::RULE_LIST.iter().map(|r| r.2).collect::<Vec<_>>());
+        const WORDS: [&str; 41] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "twenty-one", "twenty-two", "twenty-three", "twenty-four", "twenty-five", "twenty-six", "twenty-seven", "twenty-eight", "twenty-nine", "thirty", "thirty-one", "thirty-two", "thirty-three", "thirty-four", "thirty-five", "thirty-six", "thirty-seven", "thirty-eight", "thirty-nine", "forty"];
+        let word = WORDS[super::RULES as usize];
+        for (name, text) in [("README.md", include_str!("../../../README.md")), ("docs/site.json", include_str!("../../../docs/site.json"))] {
+            let t = text.to_lowercase();
+            assert!(t.contains(&format!("{word} rules")) || t.contains(&format!("{word} checks")), "{name} should say {word} rules");
+            for (k, w) in WORDS.iter().enumerate().skip(10) {
+                if k != super::RULES as usize {
+                    assert!(!t.contains(&format!("{w} rules")) && !t.contains(&format!("{w} checks")), "{name} says {w} rules");
+                }
+            }
+        }
+    }
+}

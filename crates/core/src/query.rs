@@ -654,8 +654,22 @@ mod tests {
         let after = crate::checks::run(&d.p, &Net::new(&d.p), &crate::hydraulics::all(&d.p, &Net::new(&d.p)));
         assert!(after.iter().filter(|x| x.rule == 27 && x.ids == i.ids).all(|x| x.level != "accepted"));
         assert_eq!(crate::lists::build(&d.p, "accepted").unwrap().rows[0].cells[5], "Changed: check it again");
-        // Undo, and open it again explicitly.
         d.undo();
+        // 0.11.28: the message stays the same but what it is about changes (its design pressure):
+        // open again too, and said; changed back, accepted again.
+        d.apply(Op::SetData { ids: vec![t101], key: "design_p".into(), val: Some(Val::Num(3e5)) }).unwrap();
+        let after = crate::checks::run(&d.p, &Net::new(&d.p), &crate::hydraulics::all(&d.p, &Net::new(&d.p)));
+        let same = after.iter().find(|x| x.msg == i.msg).unwrap();
+        assert_ne!(same.level, "accepted", "the same words about changed data: open again");
+        assert_eq!(crate::lists::build(&d.p, "accepted").unwrap().rows[0].cells[5], "Changed: check it again");
+        d.undo();
+        assert_eq!(crate::checks::run(&d.p, &Net::new(&d.p), &hyd).iter().find(|x| x.msg == i.msg).unwrap().level, "accepted");
+        // One accepted before 0.11.28 (no fingerprint) applies on its words, as it did.
+        let mut old = d.p.clone();
+        old.settings.accepted[0].inputs.clear();
+        old.obj_mut(t101).unwrap().data.insert("design_p".into(), Val::Num(3e5));
+        assert_eq!(crate::checks::run(&old, &Net::new(&old), &hyd).iter().find(|x| x.msg == i.msg).unwrap().level, "accepted");
+        // Open it again explicitly.
         d.apply(Op::Unaccept { rule: i.rule, ids: i.ids.clone(), msg: i.msg.clone() }).unwrap();
         assert!(d.p.settings.accepted.is_empty());
         assert!(d.apply(Op::Unaccept { rule: i.rule, ids: i.ids.clone(), msg: i.msg.clone() }).is_err());

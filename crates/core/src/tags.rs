@@ -18,10 +18,28 @@ pub fn split(tag: &str) -> (String, Option<u64>, String) {
     (prefix, num, rest[j..].to_string())
 }
 
-/// Instrument letters and loop number from a tag ("LIC-101" → ("LIC", "101")).
+/// Instrument letters and loop number from a tag: "LIC-101" → ("LIC", "101"). The number is kept
+/// as written ("PT-0101" → "0101", another loop than PT-101), with a unit or area prefix in front
+/// ("730-PIC-101" → ("PIC", "730-101"); before 0.11.28 that read as loop 730), and a suffix
+/// left off ("PT-101A" → "101"). Letters and number may run together ("FT101").
 pub fn loop_of(tag: &str) -> (String, String) {
-    let (l, n, _) = split(tag);
-    (l.to_uppercase(), n.map(|n| n.to_string()).unwrap_or_default())
+    let toks: Vec<&str> = tag.trim().split(['-', ' ', '_', '/', '.']).filter(|t| !t.is_empty()).collect();
+    let Some(i) = toks.iter().position(|t| t.starts_with(|c: char| c.is_ascii_alphabetic())) else {
+        let (l, n, _) = split(tag);
+        return (l.to_uppercase(), n.map(|n| n.to_string()).unwrap_or_default());
+    };
+    let t = toks[i];
+    let letters: String = t.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_uppercase();
+    let digits = |s: &str| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>();
+    let mut n = digits(&t[letters.len()..]);
+    if n.is_empty() {
+        n = toks.get(i + 1).map(|x| digits(x)).unwrap_or_default();
+    }
+    let unit: Vec<&str> = toks[..i].iter().copied().filter(|x| x.chars().all(|c| c.is_ascii_alphanumeric())).collect();
+    if n.is_empty() {
+        return (letters, String::new());
+    }
+    (letters, if unit.is_empty() { n } else { format!("{}-{n}", unit.join("-")) })
 }
 
 /// How new tags are written: the prefix, a separator, then an optional fixed number (a unit or

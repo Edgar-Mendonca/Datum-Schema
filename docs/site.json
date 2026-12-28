@@ -184,7 +184,7 @@
         "0.11.25: objects not yet drawn and nozzle data carried in DEXPI; bearing and seal boxes recognised (done)",
         "0.11.26: right numbers and nothing lost: gas control valves sized correctly, files read whole, no save over a changed or damaged file, recovery with history, issued revisions kept (done)",
         "0.11.27: honest engineering checks: relief paths stop at closed valves, no assumed relieving rate, results not calculated said with the reason (done)",
-        "0.11.28: check gaps: line data with a number, loose symbols, loops with unit prefixes, accepted problems that reopen when their inputs change",
+        "0.11.28: check gaps: line data with a number, loose symbols, loops with unit prefixes, accepted problems that reopen when their inputs change (done)",
         "0.11.29: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]
     },

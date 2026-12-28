@@ -50,7 +50,7 @@ const Topic = (p: { k: string }) => {
 /** The whole guide, for the page and for print. */
 const Body = (p: { q: string }) => {
   const chapters = createMemo(() => [...CHAPTERS, MORE].map(c => ({ ...c, keys: c.keys.filter(k => HELP[k] && hit(k, p.q)) })).filter(c => c.keys.length));
-  const rules = createMemo(() => RULES.filter(r => !p.q || r[1].toLowerCase().includes(p.q)));
+  const rules = createMemo(() => RULES().filter(r => !p.q || r[1].toLowerCase().includes(p.q)));
   return (
     <div class="gbody">
       <Show when={!p.q}>

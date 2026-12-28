@@ -98,7 +98,9 @@ fn r3_offpage_partners() {
     let s2 = b.d.apply(Op::AddSheet { sheet: crate::model::Sheet::default() }).unwrap()[0];
     let c = b.d.apply(Op::AddItem { item: Item { sheet: s2, sym: "offpage".into(), x: 50.0, y: 100.0, ..Item::default() }, on: None, tag: String::new(), obj: None }).unwrap()[0];
     b.d.apply(Op::Link { a, b: c }).unwrap();
-    assert!(!b.has(3));
+    // 0.11.28: paired, but no line at either end: each says so.
+    let none: Vec<Issue> = b.issues().into_iter().filter(|i| i.rule == 3).collect();
+    assert!(none.len() == 2 && none.iter().all(|i| i.msg.contains("no line on its sheet")), "{none:?}");
     // Lines on both sides with different numbers.
     let v = b.item("vvessel", 100.0, 100.0);
     let l1 = b.line((v, 5), (a, 0));
@@ -250,6 +252,39 @@ fn r11_controller_loop() {
     let v = b.item("cv_pneu", 120.0, 100.0);
     b.tag(v, "LV-101");
     assert!(!b.has(11));
+    // 0.11.28: the same number is not enough: a flow transmitter and valve are not a pressure
+    // controller's loop; with a unit prefix, the unit counts too.
+    let mut b = B::new();
+    let c = b.item("inst_dcs", 100.0, 50.0);
+    b.tag(c, "PIC-101");
+    let t = b.item("inst_field", 80.0, 50.0);
+    b.tag(t, "FT-101");
+    let v = b.item("cv_pneu", 120.0, 100.0);
+    b.tag(v, "FV-101");
+    let i = b.issues().into_iter().find(|i| i.rule == 11).expect("not its loop");
+    assert!(i.msg.contains("measurement or final element"), "{}", i.msg);
+    b.tag(t, "PT-101");
+    b.tag(v, "PV-101");
+    assert!(!b.has(11));
+    b.tag(c, "730-PIC-101");
+    assert!(b.has(11), "unit 730's PIC-101 is another loop than PT-101");
+    b.tag(t, "730-PT-101");
+    b.tag(v, "730-PV-101");
+    assert!(!b.has(11));
+}
+
+#[test]
+fn loops_are_read_with_their_unit_and_zeros() {
+    use crate::tags::loop_of;
+    let l = |t: &str| loop_of(t);
+    assert_eq!(l("LIC-101"), ("LIC".into(), "101".into()));
+    assert_eq!(l("PT-101A"), ("PT".into(), "101".into()));
+    assert_eq!(l("PT-0101"), ("PT".into(), "0101".into()), "not the same loop as PT-101");
+    assert_eq!(l("730-PIC-101"), ("PIC".into(), "730-101".into()));
+    assert_eq!(l("10 FT 001"), ("FT".into(), "10-001".into()));
+    assert_eq!(l("FT101"), ("FT".into(), "101".into()));
+    assert_eq!(l("LIC"), ("LIC".into(), String::new()));
+    assert_eq!(l(""), (String::new(), String::new()));
 }
 
 #[test]
@@ -323,4 +358,47 @@ fn r6_required_class_attributes() {
     assert!(b.issues().iter().any(|i| i.rule == 6 && i.msg.contains("seal plan")));
     b.set(&[pm], "seal_plan", Val::Text("53B".into()));
     assert!(!b.has(6));
+}
+
+/// 0.11.28: a valve on no line at all is an error (it was passed: only one side joined was).
+#[test]
+fn r2_inline_item_on_no_line() {
+    let mut b = B::new();
+    let g = b.item("gate", 100.0, 100.0);
+    assert!(b.issues().iter().any(|i| i.rule == 2 && i.ids == vec![g] && i.msg.contains("joined to nothing")));
+    let (b2, gv, _, _) = through("gate");
+    assert!(!b2.issues().iter().any(|i| i.rule == 2 && i.ids == vec![gv]), "joined both sides: fine");
+}
+
+/// 0.11.28: a typed line number does not stand for the line's size and class.
+#[test]
+fn r6_typed_number_still_needs_size_and_class() {
+    let mut b = B::new();
+    let v1 = b.item("vvessel", 50.0, 100.0);
+    let v2 = b.item("vvessel", 250.0, 100.0);
+    let l = b.line((v1, 5), (v2, 3));
+    b.set(&[l], "number", Val::Text("3\"-P-1003-A1A".into()));
+    let i = b.issues().into_iter().find(|i| i.rule == 6 && i.ids.contains(&l)).expect("size and class missing");
+    assert!(i.msg.contains("size") && i.msg.contains("class") && !i.msg.contains("sequence") && !i.msg.contains("fluid"), "{}", i.msg);
+    b.set(&[l], "size", Val::Text("3".into()));
+    b.set(&[l], "class", Val::Text("A1A".into()));
+    assert!(!b.issues().iter().any(|i| i.rule == 6 && i.ids.contains(&l)), "{:?}", b.issues());
+}
+
+
+/// 0.11.28: one line number drawn in two pieces that do not meet is a warning; joined through
+/// a valve, it is one line.
+#[test]
+fn r1_line_number_in_pieces_that_do_not_meet() {
+    let (mut b, _, l1, l2) = through("gate");
+    assert!(!b.issues().iter().any(|i| i.rule == 1), "through a valve: one line");
+    let v3 = b.item("vvessel", 50.0, 300.0);
+    let v4 = b.item("vvessel", 250.0, 300.0);
+    let l3 = b.line((v3, 5), (v4, 3));
+    let o = b.d.p.line(l1).unwrap().obj;
+    b.d.p.lines.iter_mut().find(|l| l.id == l3).unwrap().obj = o;
+    let net = Net::new(&b.d.p);
+    assert_eq!(net.islands(net.run_of[&l1]).len(), 2);
+    let i = b.issues().into_iter().find(|i| i.rule == 1).expect("two pieces");
+    assert!(i.msg.contains("2 pieces that do not meet") && i.ids.contains(&l3) && i.ids.contains(&l2), "{i:?}");
 }

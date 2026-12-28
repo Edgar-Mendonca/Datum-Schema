@@ -941,7 +941,8 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
             if reason.trim().chars().count() < 3 {
                 return Err("Say why the problem is accepted (a few words at least).".into());
             }
-            let a = crate::checks::Accepted { rule, ids, msg, reason, by, date };
+            let inputs = crate::checks::fingerprint(p, &ids);
+            let a = crate::checks::Accepted { rule, ids, msg, reason, by, date, inputs };
             p.settings.accepted.retain(|x| !(x.rule == a.rule && x.msg == a.msg && { let (mut l, mut r) = (x.ids.clone(), a.ids.clone()); l.sort_unstable(); r.sort_unstable(); l == r }));
             p.settings.accepted.push(a);
         }

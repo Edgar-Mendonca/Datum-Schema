@@ -200,7 +200,7 @@ const ProjectSettings = () => {
   };
   return <Show when={proj()}>
     <Sec t="Checks" about="The rules the Checks panel runs on this project. Switch off any your company does not follow; the choice is saved in the project file.">
-      <div class="rules"><For each={RULES}>{([n, t, lvl]) => <label class="chk rule"><input type="checkbox" checked={!s().off.includes(n)} onChange={e => set({ off: e.currentTarget.checked ? s().off.filter(x => x !== n) : [...s().off, n] })} /><span class="mono">{n}</span><span>{t}</span><span class={`lvl ${lvl}`}>{lvl}</span></label>}</For></div>
+      <div class="rules"><For each={RULES()}>{([n, t, lvl]) => <label class="chk rule"><input type="checkbox" checked={!s().off.includes(n)} onChange={e => set({ off: e.currentTarget.checked ? s().off.filter(x => x !== n) : [...s().off, n] })} /><span class="mono">{n}</span><span>{t}</span><span class={`lvl ${lvl}`}>{lvl}</span></label>}</For></div>
     </Sec>
     <Sec t="Line numbers" about="How a line number is built from its data. Tokens: <size>, <fluid>, <seq>, <class>, <unit>, <ins> (insulation code and thickness, such as H50), <trace> (tracing code, such as ST).">
       <Opt l="Format" hint={`Default <size>-<fluid>-<seq>-<class>, e.g. 3"-P-1001-A1A.`}><Text value={s().line_format} set={v => set({ line_format: v })} /></Opt>

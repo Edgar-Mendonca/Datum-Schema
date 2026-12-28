@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.28 — 2026-12-28
+
+Checks that miss less: the last of the fixes from the outside review of 0.11.25.
+
+**Lines:**
+- A line with its number typed is still checked for its size and class (the number stands for its sequence and fluid code only); before, a typed number passed the whole check.
+- One line number drawn in pieces that do not meet is a warning: its from, to and length would be wrong. Join the pieces, or give each its own number.
+
+**Loose symbols and connectors.** A valve or other in-line item joined to nothing is an error (only one joined side was caught). An off-page connector paired with its partner but with no line on its sheet is an error.
+
+**Control loops.** A controller's measurement and final element must be of its own variable: FT-101 and FV-101 are no longer PIC-101's loop (a multivariable controller, UIC, still takes any). Loops are read with their unit prefix and number as written: 730-PIC-101 is loop 730-101 (it read as loop 730), PT-0101 and PT-101 are two loops, and FT101 reads as FT-101.
+
+**Accepted problems reopen when what they are about changes.** An accepted problem now also remembers the data of the things it is about: change one (a design pressure, a tag, a symbol) and it is open again, marked "Changed: check it again", even when the check's words stay the same. Problems accepted before keep working as they did.
+
+**One list of rules.** The rules shown in Options › Checks, the help and the guide come from the engine's own list, and a test keeps the README's and site's count of rules right.
+
 ## 0.11.27 — 2026-12-28
 
 Engineering checks that do not pass too easily, and results that say what they rest on.

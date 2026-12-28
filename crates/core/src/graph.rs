@@ -231,6 +231,59 @@ impl<'a> Net<'a> {
         }
     }
 
+    /// The run's pieces that meet (0.11.28): groups of its lines joined end to end, at a branch,
+    /// through an in-line item or across an off-page pair. One group for a run drawn whole.
+    pub fn islands(&self, run: usize) -> Vec<Vec<u32>> {
+        let lines = &self.runs[run];
+        let set: HashSet<u32> = lines.iter().copied().collect();
+        let mut root: HashMap<u32, u32> = lines.iter().map(|&l| (l, l)).collect();
+        fn find(r: &mut HashMap<u32, u32>, x: u32) -> u32 {
+            let mut y = x;
+            while r[&y] != y {
+                y = r[&y];
+            }
+            r.insert(x, y);
+            y
+        }
+        let join = |r: &mut HashMap<u32, u32>, a: u32, b: u32| {
+            let (x, y) = (find(r, a), find(r, b));
+            if x != y {
+                r.insert(x, y);
+            }
+        };
+        for &l in lines {
+            let line = self.lines[&l];
+            for e in [&line.a, &line.b] {
+                match e {
+                    End::Line { line: m, .. } if set.contains(m) => join(&mut root, l, *m),
+                    End::Port { item, port } => {
+                        let mut at: Vec<(u32, u8)> = vec![(*item, *port)];
+                        at.extend(self.through(*item, *port));
+                        for (ti, tp) in at {
+                            for &(o, _) in self.on_port(ti, tp) {
+                                if set.contains(&o) {
+                                    join(&mut root, l, o);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for &(b, _) in self.branches.get(&l).into_iter().flatten() {
+                if set.contains(&b) {
+                    join(&mut root, l, b);
+                }
+            }
+        }
+        let mut groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &l in lines {
+            let r = find(&mut root, l);
+            groups.entry(r).or_default().push(l);
+        }
+        groups.into_values().collect()
+    }
+
     /// The two ends of a run in flow order: (from, to). The ends are the line ends that are not
     /// joined to another line of the same run.
     pub fn run_ends(&self, run: usize) -> (Option<End>, Option<End>) {

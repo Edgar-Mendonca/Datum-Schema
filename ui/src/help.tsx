@@ -1,42 +1,14 @@
 // "?" help: a small button beside a tool; a click opens a short card saying what the tool is for
 // and how to use it. One place for every explanation, so the whole app teaches itself.
 import { For, Show } from "solid-js";
-import { openDialog } from "./store";
+import { lib, openDialog } from "./store";
 import { Dialog } from "./ui";
 
 export type Topic = { t: string; what: string; how?: string[]; tip?: string };
 
 /** The check rules (brief §2.4): number, what it finds, level. Keep in step with checks.rs. */
-export const RULES: [number, string, string][] = [
-  [1, "Duplicate tag or duplicate line number in the project", "error"],
-  [2, "Line end not connected (open end), unless it ends at a battery limit, a drain or vent, or an off-page connector", "error"],
-  [3, "Off-page connector without a matching partner, or partners that disagree on the line number", "error"],
-  [4, "Size changes along a line without a reducer", "error"],
-  [5, "Pipe class changes without a spec-break mark", "warning"],
-  [6, "Line or item with a missing tag, number, size or class", "warning"],
-  [7, "Flow arrows on one line point against each other", "warning"],
-  [8, "Pump discharge without a check valve", "warning"],
-  [9, "Vessel or exchanger shell without a relief path (a safety valve or a rupture disc not behind a normally or locked closed valve; an open vent or breather for a tank or a vessel designed for at most 0.5 bar g; or a note)", "warning"],
-  [10, "Control valve without isolation valves (a bypass is optional)", "note"],
-  [11, "Controller (xIC) without a measurement and a final element in its loop", "warning"],
-  [12, "Instrument tag letters that do not match its symbol type or loop", "note"],
-  [13, "Line velocity or pressure drop outside its limits; a line with a flow whose hydraulics cannot be calculated, and why (a note)", "warning"],
-  [14, "Mass does not balance round an item on a process flow diagram (streams in and out)", "error"],
-  [15, "Heat does not balance round an item on a process flow diagram (enthalpy flows and duty)", "warning"],
-  [16, "A P&ID line's mass flow disagrees with the PFD stream it names, or names no stream", "warning"],
-  [17, "A component does not balance round an item on a PFD, or a stream's composition does not add up to 1", "warning"],
-  [18, "An instrument's range does not cover the operating value of its line", "warning"],
-  [19, "Control valve without a fail position (FO, FC or FL)", "warning"],
-  [20, "A loop whose wiring has been started has devices with wiring still missing", "note"],
-  [21, "A line's pipe class is not one of the project's pipe specs", "warning"],
-  [22, "A valve or fitting its line's pipe class does not allow at that size", "warning"],
-  [23, "A line outside its pipe class's sizes, design pressure or design temperature", "warning"],
-  [24, "A company rule (File › Options › Company rules) is not met", "set by the rule"],
-  [25, "Instrument wiring that does not add up: an unknown junction box, cable or card, a shared or missing channel, a card of the wrong kind, a full cable or box", "error"],
-  [26, "Insulation and heat tracing that do not add up: a traced line not insulated, insulation with no thickness, a hot (60 °C and over) or cold (0 °C and under) line with no insulation said", "warning"],
-  [27, "Safety analysis: a protection the equipment's class needs (high or low pressure, level or temperature, flame failure, relief) that nothing on the drawing provides", "note"],
-  [28, "A code on the drawing that the project's list of abbreviations does not have: a line's fluid code, pipe class or insulation code, an equipment tag prefix or an instrument's first letter (only for kinds the project has a list of)", "warning"],
-];
+/** Every check rule (number, what it finds, level), from the engine (0.11.28). */
+export const RULES = (): [number, string, string][] => lib()?.rules ?? [];
 
 export const HELP: Record<string, Topic> = {
   workspace: { t: "Finding your way around the window", what: "One rail of icons down the left edge opens one panel beside it: Symbols (the symbols tree), Plant, Inspector and Documents; a panel you leave keeps its search and where you were in it. Below them, the rail's tools: Checks and Lists open the drawer under the drawing, Libraries opens a tab, Find a window; click a tool again to put it away. The drawer under the drawing has one row of tabs: Checks, To do and Comments, the lists (linked both ways with the drawing, for the review), Messages and the Log; it opens by itself only when a project opens with errors. ⧉ Lists in a tab moves the lists, all of them, to a Lists tab over the sheet for the paperwork; it stays (with the next project too) until you close it, and Documents › Lists opens any list in it; ↓ Under the drawing puts them back. The Selection tab, always at the end of the ribbon's tabs, holds everything you can do with what is picked; a click on something on the sheet also shows a quick bar by it with the common ones (View › Selection switches the bar off, or the Inspector opening on a pick). Nothing opens or moves on its own: the drawer opens when you ask (or when a project opens with errors), and tips and messages appear for a moment at the bottom, over the status bar. The theme is in View. The status line says what the pointer does and the keys for it. On a short window the ribbon folds to its tabs: click a tab to show it over the drawing, or press Ctrl+F1 (or the ⌃ at the end of the tabs) to keep it open or folded. On a narrow window a ribbon group that does not fit becomes one button with its name and ▾: click it for its commands.",
@@ -59,7 +31,7 @@ export const HELP: Record<string, Topic> = {
   tags: { t: "Tags", what: "New items get the next free tag for their prefix: numbers run 101, 102 … on sheet 1, 201 … on sheet 2. Instruments take their letters and the next free loop number.", how: ["Renumber numbers every tag again, per prefix and per sheet, left to right; items sharing a number with letter suffixes (P-101A, P-101B) stay together."] },
   isa: { t: "Instrument letters", what: "ISA-5.1 letter codes: the first letter is the measured variable (F flow, L level, P pressure, T temperature, A analysis, U several), the next ones what the instrument does (I indicate, T transmit, C control, V valve, A alarm, S switch, E element, H high, L low).", tip: "A loop is the instruments sharing a loop number: LT-101 measures, LIC-101 controls, LV-101 acts." },
   checks: { t: "Checks", what: "Datum Schema checks the drawing as you work. Every issue has a level (error, warning, note), a short reason, and a click that takes you to it. The status bar shows the count.",
-    how: RULES.map(r => `${r[0]}. ${r[1]} (${r[2]}).`),
+    get how() { return RULES().map(r => `${r[0]}. ${r[1]} (${r[2]}).`); },
     tip: "Each rule can be switched off in Options › Checks, to follow company practice." },
   rules: { t: "Check rules", what: "Switch each rule on or off for the open project (File › Options › Checks); the choice is saved in the project." },
   hydraulics: { t: "Line hydraulics", what: "For every line with a flow, a density and a viscosity: the inside diameter (from the size and schedule; ASME B36.10M/B36.19M dimensions), the velocity v = Q/A, the Reynolds number Re = ρvD/μ, the Darcy friction factor (the Colebrook equation for turbulent flow, 64/Re for laminar) and the pressure drop Δp = f (L/D) ρv²/2 per 100 m and over the line's length plus its fittings allowance.",
