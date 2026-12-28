@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.26 — 2026-12-28
+
+Right numbers and nothing lost: the fixes from an outside review of 0.11.25.
+
+**Gas control valves sized correctly.** A gas control valve's Cv and Kv came out 8.65 times too small: the formula used the constant meant for pressure in bar with pressure in kPa. Fixed, and tested against a hand calculation and against the liquid equation (a gas across a very small pressure drop sizes as the same liquid would). Opening a project with valves sized by an earlier version says so: size its gas valves again and write the new Cv to the datasheet.
+
+**Nothing in a project file is lost:**
+- A file is read whole. Before, only the first 200 000 rows of each table were read, so a large project (many data values, or a long history) could open without some of them and lose them when saved. A file longer than Datum Schema can hold is now refused, not opened in part.
+- Parts of a file that cannot be read (its settings, title block, symbols, comments, deleted sheets) are named when it opens, instead of quietly reset. A project that opened with parts left out cannot be saved over its own file, only under a new name, so the original stays as it was.
+- Save no longer writes over a file another window or person saved after you opened it: it says so, and Save As keeps both. Each window saving uses its own temporary file.
+- Recovery copies keep the project's history (before, recovering and saving replaced the file's history), one copy per project, so two windows no longer overwrite each other's. A copy that cannot be written is said.
+
+**Issued revisions are kept:**
+- An issued revision can no longer be replaced by issuing the same letter again.
+- A deleted sheet keeps its issued revisions in the bin, through saving, and when it is put back.
+- A sheet keeps up to 1000 issued revisions, the newest (it kept the first 60).
+
 ## 0.11.25 — 2026-12-17
 
 The whole plant in DEXPI, drawn or not yet drawn.

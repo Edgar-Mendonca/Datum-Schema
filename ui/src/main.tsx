@@ -107,7 +107,9 @@ const App = () => {
       const rec = await invoke<{ name: string; saved: string } | null>("recovery");
       if (rec) D.recoverDialog(rec.name, rec.saved, () => setBackstage(null));
       checkUpdate(true);
-      setInterval(() => { if (opts().autosave > 0) invoke("autosave").catch(() => {}); }, Math.max(1, opts().autosave) * 60000);
+      // A recovery copy that cannot be written is said once (0.11.26), not left silent.
+      let told = false;
+      setInterval(() => { if (opts().autosave > 0) invoke("autosave").then(() => { told = false; }).catch(e => { if (!told) { told = true; toast(`The recovery copy could not be written: ${e}`); } }); }, Math.max(1, opts().autosave) * 60000);
       listen("close-requested", () => D.confirmClose(() => invoke("quit")));
     } catch (e) { toast(String(e)); }
   });

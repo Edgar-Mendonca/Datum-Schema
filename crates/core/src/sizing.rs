@@ -9,6 +9,10 @@ use crate::model::{Data, Item, Project, Val};
 use serde::Serialize;
 
 const ATM: f64 = 101_325.0;
+/// IEC 60534-2-1's N6 for Kv with w in kg/h, p in kPa and ρ in kg/m³ (√10, exactly as the
+/// liquid equation gives it; the standard rounds it to 3.16). Before 0.11.26 27.3 was used here,
+/// the constant for Cv with p in bar, which made gas valves 8.65 times too small.
+const N6_KV: f64 = 3.162_277_660_168_379_5;
 
 /// One sizing: what it is, the inputs (label, value as shown), the results, what was assumed,
 /// and the values to write to the datasheet.
@@ -35,15 +39,17 @@ pub fn cv_liquid(q: f64, dp: f64, rho: f64, p1: f64, pv: Option<f64>, pc: f64, f
     (kv * 1.156, kv, choked)
 }
 
-/// Control valve, gas (IEC 60534-2-1 eq. 8 with N6 = 27.3, Fp = 1): `w` kg/s, `p1` Pa abs,
-/// `dp` Pa, `rho1` kg/m³ at the inlet; x limited to Fγ xT (choked). Returns (Cv, Kv, Y, choked).
+/// Control valve, gas (IEC 60534-2-1 eq. 8, Fp = 1): `w` kg/s, `p1` Pa abs, `dp` Pa, `rho1`
+/// kg/m³ at the inlet; x limited to Fγ xT (choked). N6 is 3.16 for Kv with kg/h, kPa and kg/m³
+/// (2.73 for Cv; 31.6 and 27.3 with bar): the constant that makes a gas at a small pressure ratio
+/// (Y near 1) size as the same flow of a liquid would. Returns (Cv, Kv, Y, choked).
 pub fn cv_gas(w: f64, p1: f64, dp: f64, rho1: f64, k: f64, xt: f64) -> (f64, f64, f64, bool) {
     let fk = k / 1.4;
     let x = dp / p1;
     let choked = x > fk * xt;
     let xs = x.min(fk * xt);
     let y = 1.0 - xs / (3.0 * fk * xt);
-    let kv = (w * 3600.0) / (27.3 * y * (xs * p1 / 1000.0 * rho1).sqrt());
+    let kv = (w * 3600.0) / (N6_KV * y * (xs * p1 / 1000.0 * rho1).sqrt());
     (kv * 1.156, kv, y, choked)
 }
 
@@ -319,7 +325,15 @@ mod tests {
         // Gas: 10 t/h at 10 bar abs, 2 bar drop, 8 kg/m³, k 1.4, xT 0.7: x 0.2, Y 0.90476.
         let (_, kv, y, ch) = cv_gas(10_000.0 / 3600.0, 1e6, 2e5, 8.0, 1.4, 0.7);
         assert!(close(y, 1.0 - 0.2 / 2.1, 1e-9) && !ch);
-        assert!(close(kv, 10_000.0 / (27.3 * y * (0.2f64 * 1000.0 * 8.0).sqrt()), 1e-9));
+        // N6 = 3.16 (Kv, kPa); Cv with N6 = 2.73: Kv 87.5, Cv 101 (by hand, not from the code).
+        assert!(close(kv, 10_000.0 / (3.16 * y * (0.2f64 * 1000.0 * 8.0).sqrt()), 1e-3), "{kv}");
+        assert!(close(kv * 1.156, 101.2, 2e-3), "Cv {}", kv * 1.156);
+        // The check the old constant failed: a gas at a tiny pressure ratio (Y ≈ 1) sizes as the
+        // same volume flow of a liquid of its density through the same drop.
+        let (w, p1, dp, rho) = (1.0, 1e7, 1e3, 50.0);
+        let (_, kg, yg, _) = cv_gas(w, p1, dp, rho, 1.4, 0.7);
+        let (_, kl, _) = cv_liquid(w / rho, dp, rho, p1, None, 22.064e6, 0.9);
+        assert!(yg > 0.9998 && close(kg, kl, 1e-3), "gas {kg}, liquid {kl}");
         // API 520's C for k = 1.4 is 0.02703 (SI).
         assert!(close(api_c(1.4), 0.02703, 2e-4));
         // Gas relief: 24 270 kg/h, 670 kPa abs, 348 K, Z 0.90, M 51, k 1.11.

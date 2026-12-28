@@ -18,7 +18,7 @@
     },
     {
       "title": "Check it as you go",
-      "text": "Twenty-seven rules run on every change: duplicate tags, open ends, size and class changes, check valves, relief paths, control loops, velocities and pressure drops, heat, mass and component balances on process flow diagrams, instrument ranges, loop wiring pipe specs, instrument wiring and your company's own rules. Click an issue to go to it, or choose one of its fixes."
+      "text": "Twenty-eight rules run on every change: duplicate tags, open ends, size and class changes, check valves, relief paths, control loops, velocities and pressure drops, heat, mass and component balances on process flow diagrams, instrument ranges, loop wiring pipe specs, instrument wiring and your company's own rules. Click an issue to go to it, or choose one of its fixes."
     },
     {
       "title": "Print the drawings and lists",
@@ -54,7 +54,7 @@
     "Process cases (normal, maximum, minimum and your own) that the hydraulics, sizing and datasheets follow",
     "Standard arrangements round equipment placed in one step, editable by your company",
     "Live line list, equipment list, instrument index, valve list and datasheet index, and reports you design yourself",
-    "Twenty-seven checks, including balances, instrument ranges, pipe specs, wiring and your own rules, each with a click to the problem",
+    "Twenty-eight checks, including balances, instrument ranges, pipe specs, wiring and your own rules, each with a click to the problem",
     "Line hydraulics: velocity, Reynolds number, Colebrook friction factor and pressure drop against limits",
     "SI and US units; DXF, SVG, PDF, Excel, CSV and DEXPI 1.3 and 2.0 (export and import, tested against the DEXPI initiative's own files)",
     "Automatic tags and loop numbers, renumbering, a legend sheet",
@@ -182,7 +182,10 @@
         "0.11.23: the package workbook (instrument index, equipment list, line list, tie-in schedule, trips and interlocks, utilities) and DEXPI 2.0 carrying the plant's data (done)",
         "0.11.24: big projects: a set of drawings converted at once, each to its own sheet, off-page connectors paired across them (done)",
         "0.11.25: objects not yet drawn and nozzle data carried in DEXPI; bearing and seal boxes recognised (done)",
-        "0.11.26: recorded steps replayed, and design variants: a working copy compared and merged back"
+        "0.11.26: right numbers and nothing lost: gas control valves sized correctly, files read whole, no save over a changed or damaged file, recovery with history, issued revisions kept (done)",
+        "0.11.27: honest engineering checks: relief paths stop at closed valves, no assumed relieving rate, results not calculated said with the reason",
+        "0.11.28: check gaps: line data with a number, loose symbols, loops with unit prefixes, accepted problems that reopen when their inputs change",
+        "0.11.29: recorded steps replayed, and design variants: a working copy compared and merged back"
       ]
     },
     {

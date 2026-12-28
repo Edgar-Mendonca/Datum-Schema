@@ -368,13 +368,14 @@ fn examples_list() -> Vec<examples::Example> {
 
 /// A new project: a worked example by id, or a blank one.
 #[tauri::command]
-fn new_project(st: State<St>, example: Option<String>) -> R<Out> {
+fn new_project(app: AppHandle, st: State<St>, example: Option<String>) -> R<Out> {
     let mut a = st.lock();
     let p = match example.as_deref() {
         Some(id) => examples::get(id).ok_or("That example does not exist.")?,
         None => Project::new(),
     };
     let p = fresh(&a, p);
+    clear_recovery(&app, &a.doc.recovery_key());
     a.doc = Doc::new(p);
     a.doc.user = user_name(&a.opts);
     Ok(out(&a))
@@ -404,6 +405,7 @@ async fn open(app: AppHandle, st: State<'_, St>, path: Option<String>) -> R<Opti
     let (d, warnings) = guard(|| Doc::open(&path))?;
     remember(&app, &path);
     let mut a = st.lock();
+    clear_recovery(&app, &a.doc.recovery_key());
     a.doc = d;
     a.doc.user = user_name(&a.opts);
     let mut o = out(&a);
@@ -807,6 +809,7 @@ async fn import_dexpi(app: AppHandle, st: State<'_, St>, path: Option<String>) -
     }
     let mut a = st.lock();
     let p = fresh(&a, p);
+    clear_recovery(&app, &a.doc.recovery_key());
     a.doc = Doc::new(p);
     a.doc.user = user_name(&a.opts);
     a.doc.dirty = true;
@@ -821,6 +824,7 @@ async fn save(app: AppHandle, st: State<'_, St>, as_new: bool) -> R<Option<Out>>
         let a = st.lock();
         (a.doc.path.clone().filter(|_| !as_new), a.doc.p.name.clone())
     };
+    let known_was_none = known.is_none();
     let path = match known {
         Some(p) => PathBuf::from(p),
         None => match app.dialog().file().add_filter("Datum Schema project", &["dschema"]).set_file_name(format!("{name}.dschema")).blocking_save_file() {
@@ -829,9 +833,12 @@ async fn save(app: AppHandle, st: State<'_, St>, as_new: bool) -> R<Option<Out>>
         },
     };
     let mut a = st.lock();
-    a.doc.save(&path)?;
+    let before = a.doc.recovery_key();
+    // A file chosen in the dialog was confirmed there; the project's own file is checked first.
+    if as_new || known_was_none { a.doc.save_as(&path)? } else { a.doc.save(&path)? }
     remember(&app, &path);
-    clear_recovery(&app);
+    clear_recovery(&app, &before);
+    clear_recovery(&app, &a.doc.recovery_key());
     Ok(Some(out(&a)))
 }
 
@@ -952,56 +959,57 @@ fn set_options(app: AppHandle, st: State<St>, opts: Options) -> Out {
     out(&a)
 }
 
-#[derive(Serialize, Deserialize)]
-struct Recovery {
-    name: String,
-    path: Option<String>,
-    saved: String,
+/// The folder of recovery copies (0.11.26: one copy per project, with its history). A copy left
+/// by an earlier version (recovery.dschema and recovery.json beside the options) is moved in.
+fn recovery_dir(app: &AppHandle) -> Option<PathBuf> {
+    let d = dir(app, true)?;
+    let r = d.join("recovery");
+    std::fs::create_dir_all(&r).ok()?;
+    for ext in ["dschema", "json"] {
+        let old = d.join(format!("recovery.{ext}"));
+        if old.exists() {
+            let _ = std::fs::rename(&old, r.join(format!("recovery.{ext}")));
+        }
+    }
+    Some(r)
 }
 
-fn recovery_files(app: &AppHandle) -> Option<(PathBuf, PathBuf)> {
-    dir(app, true).map(|d| (d.join("recovery.dschema"), d.join("recovery.json")))
-}
-
-fn clear_recovery(app: &AppHandle) {
-    if let Some((a, b)) = recovery_files(app) {
-        let _ = std::fs::remove_file(a);
-        let _ = std::fs::remove_file(b);
+/// Removes this project's recovery copy (saved, closed or discarded).
+fn clear_recovery(app: &AppHandle, key: &str) {
+    if let Some(d) = recovery_dir(app) {
+        doc::clear_recovery(&d, key);
     }
 }
 
 #[tauri::command]
-fn autosave(app: AppHandle, st: State<St>) {
+fn autosave(app: AppHandle, st: State<St>) -> R<()> {
     let a = st.lock();
-    if let (true, Some((file, meta))) = (a.doc.dirty, recovery_files(&app)) {
-        let info = Recovery { name: a.doc.p.name.clone(), path: a.doc.path.clone(), saved: chrono::Local::now().format("%d-%b-%y %H:%M").to_string() };
-        let _ = doc::write_atomic(&file, model::to_json(&a.doc.p).as_bytes());
-        let _ = doc::write_atomic(&meta, serde_json::to_string(&info).unwrap_or_default().as_bytes());
+    if !a.doc.dirty {
+        return Ok(());
     }
+    let d = recovery_dir(&app).ok_or("There is no folder for recovery copies.")?;
+    a.doc.write_recovery(&d, &chrono::Local::now().format("%d-%b-%y %H:%M").to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
-fn recovery(app: AppHandle) -> Option<Recovery> {
-    let (file, meta) = recovery_files(&app)?;
-    file.exists().then_some(())?;
-    serde_json::from_str(&doc::read_limited(&meta).ok()?).ok()
+fn recovery(app: AppHandle) -> Option<doc::Recovery> {
+    doc::recoveries(&recovery_dir(&app)?).into_iter().next()
 }
 
 #[tauri::command]
 fn recover(app: AppHandle, st: State<St>, keep: bool) -> R<Option<Out>> {
-    let info = recovery(app.clone());
-    let files = recovery_files(&app);
+    let d = recovery_dir(&app).ok_or("No recovered work was found.")?;
+    let info = doc::recoveries(&d).into_iter().next().ok_or("No recovered work was found.")?;
     if !keep {
-        clear_recovery(&app);
+        doc::clear_recovery(&d, &info.key);
         return Ok(None);
     }
-    let (file, _) = files.ok_or("No recovered drawing was found.")?;
-    let (p, warnings) = guard(|| model::from_json(&doc::read_limited(&file)?))?;
+    let (doc, warnings) = guard(|| Doc::recover(&d, &info.key))?;
     let mut a = st.lock();
-    a.doc = Doc::new(p);
+    a.doc = doc;
     a.doc.user = user_name(&a.opts);
-    a.doc.path = info.and_then(|i| i.path);
-    a.doc.dirty = true;
+    // The copy stays until the work is saved: the next autosave writes it again.
     let mut o = out(&a);
     o.warnings = warnings;
     Ok(Some(o))
@@ -1068,8 +1076,9 @@ fn version() -> &'static str {
 }
 
 #[tauri::command]
-fn quit(app: AppHandle) {
-    clear_recovery(&app);
+fn quit(app: AppHandle, st: State<St>) {
+    let key = st.lock().doc.recovery_key();
+    clear_recovery(&app, &key);
     app.exit(0);
 }
 
@@ -1203,7 +1212,8 @@ fn main() {
                     api.prevent_close();
                     let _ = w.emit("close-requested", ());
                 } else {
-                    clear_recovery(w.app_handle());
+                    let key = w.state::<St>().lock().doc.recovery_key();
+                    clear_recovery(w.app_handle(), &key);
                 }
             }
         })

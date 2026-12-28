@@ -36,7 +36,8 @@ fn sql(e: rusqlite::Error) -> String {
 
 /// Writes the project and its history to `path` as a SQLite database, atomically.
 pub fn write(path: &Path, p: &Project, history: &[Change]) -> Result<(), String> {
-    let tmp = path.with_extension("dschema.saving");
+    // A temporary file of this process's own: two windows saving at once never share one.
+    let tmp = path.with_extension(format!("dschema.saving-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let res = (|| -> Result<(), String> {
         let mut c = Connection::open(&tmp).map_err(sql)?;
@@ -68,6 +69,14 @@ pub fn write(path: &Path, p: &Project, history: &[Change]) -> Result<(), String>
             for x in &s.snaps {
                 if let Some(b) = &x.body {
                     t.execute("INSERT OR REPLACE INTO snapshots VALUES (?1, ?2, ?3)", params![s.id, x.rev, js(b.as_ref())]).map_err(sql)?;
+                }
+            }
+        }
+        // Deleted sheets keep their issued snapshots (0.11.26).
+        for b in &p.bin {
+            for x in &b.sheet.snaps {
+                if let Some(body) = &x.body {
+                    t.execute("INSERT OR REPLACE INTO snapshots VALUES (?1, ?2, ?3)", params![b.sheet.id, x.rev, js(body.as_ref())]).map_err(sql)?;
                 }
             }
         }
@@ -142,11 +151,13 @@ fn read_sqlite(path: &Path) -> Result<(Project, Vec<Change>, Vec<String>), Strin
     p.name = meta("name").unwrap_or_default();
     p.units = meta("units").unwrap_or_else(|| "SI".into());
     p.next = meta("next").and_then(|n| n.parse().ok()).unwrap_or(1);
-    p.title = meta("title").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    p.settings = meta("settings").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    p.custom_syms = meta("symbols").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    p.comments = meta("comments").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    p.bin = meta("bin").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // A part that is there but cannot be read is said (0.11.26): the project opens without it,
+    // and the file is not saved over (see `lost`).
+    p.title = meta_json(meta("title"), "title block", &mut w);
+    p.settings = meta_json(meta("settings"), "project settings (rules, specs, tag formats, accepted problems)", &mut w);
+    p.custom_syms = meta_json(meta("symbols"), "project symbols", &mut w);
+    p.comments = meta_json(meta("comments"), "review comments", &mut w);
+    p.bin = meta_json(meta("bin"), "deleted sheets", &mut w);
     // Each table on its own; rows that cannot be read are counted and left out.
     fn table<T>(c: &Connection, q: &str, what: &str, w: &mut Vec<String>, f: impl Fn(&rusqlite::Row) -> rusqlite::Result<Option<T>>) -> Vec<T> {
         let mut out = vec![];
@@ -154,7 +165,14 @@ fn read_sqlite(path: &Path) -> Result<(Project, Vec<Change>, Vec<String>), Strin
         match c.prepare(q) {
             Ok(mut st) => match st.query_map([], |r| f(r)) {
                 Ok(rows) => {
-                    for r in rows.take(model::MAX_COUNT) {
+                    // Every row, never the first so many (0.11.26): a table longer than a project
+                    // can hold refuses the file rather than open part of it.
+                    let cap = ROW_CAP.with(|c| c.get());
+                    for (n, r) in rows.enumerate() {
+                        if n >= cap {
+                            w.push(format!("{OVER} {what} than Datum Schema opens ({cap}); it was not opened, so nothing in it is lost."));
+                            break;
+                        }
                         match r {
                             Ok(Some(x)) => out.push(x),
                             _ => bad += 1,
@@ -183,6 +201,12 @@ fn read_sqlite(path: &Path) -> Result<(Project, Vec<Change>, Vec<String>), Strin
         }
     }
     p.objects = objects;
+    // Gas control valves sized before 0.11.26 came out 8.65 times too small: said on opening.
+    let older = meta("app").and_then(|a| a.rsplit(' ').next().map(version)).is_some_and(|v| v < (0, 11, 26));
+    let sized = p.objects.iter().filter(|o| o.data.contains_key("cv_required")).count();
+    if older && sized > 0 {
+        w.push(format!("{sized} control valves were sized by a version before 0.11.26, which made a gas valve's required Cv 8.65 times too small: size the gas valves again (Sizing) before using their Cv."));
+    }
     let mut sheets: Vec<(i64, Sheet)> = table(&c, "SELECT position, sheet FROM sheets", "sheets", &mut w, |r| Ok(serde_json::from_str::<Sheet>(&r.get::<_, String>(1)?).ok().map(|s| (r.get::<_, i64>(0).unwrap_or(0), s))));
     sheets.sort_by_key(|x| x.0);
     p.sheets = sheets.into_iter().map(|x| x.1).collect();
@@ -246,8 +270,54 @@ fn read_sqlite(path: &Path) -> Result<(Project, Vec<Change>, Vec<String>), Strin
     let history = table(&c, "SELECT seq, time, user, what, object, uid, name, old, new FROM history ORDER BY seq", "history entries", &mut w, |r| {
         Ok(Some(Change { seq: r.get::<_, i64>(0)?.max(0) as u64, time: r.get::<_, i64>(1)?.max(0) as u64, user: r.get(2)?, what: r.get(3)?, obj: r.get(4)?, uid: r.get(5)?, key: r.get(6)?, old: r.get(7)?, new: r.get(8)? }))
     });
+    if let Some(m) = w.iter().find(|m| m.starts_with(OVER)) {
+        return Err(m.clone());
+    }
     w.extend(p.normalize());
+    // Issued snapshots of deleted sheets (0.11.26: kept in the bin, restored with the sheet).
+    if p.bin.iter().any(|b| !b.sheet.snaps.is_empty()) && c.prepare("SELECT body FROM snapshots LIMIT 0").is_ok() {
+        let bodies: std::collections::HashMap<(u32, String), String> = table(&c, "SELECT sheet, rev, body FROM snapshots", "issued revisions", &mut w, |r| Ok(Some(((r.get(0)?, r.get(1)?), r.get(2)?)))).into_iter().collect();
+        for b in &mut p.bin {
+            for x in &mut b.sheet.snaps {
+                x.body = bodies.get(&(b.sheet.id, x.rev.clone())).and_then(|t| serde_json::from_str(t).ok()).map(std::sync::Arc::new);
+            }
+        }
+    }
     Ok((p, history, w))
+}
+
+/// "0.11.25" as (0, 11, 25); anything unreadable as 0s.
+fn version(v: &str) -> (u32, u32, u32) {
+    let mut n = v.trim().split('.').map(|x| x.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().unwrap_or(0));
+    (n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0))
+}
+
+/// The start of the message for a table longer than a project can hold.
+const OVER: &str = "The file has more";
+/// The most rows read from one table: far more than any project holds (a 200 MB file has fewer),
+/// few enough that a hostile file cannot exhaust memory.
+pub const MAX_ROWS: usize = 5_000_000;
+thread_local! {
+    /// The row limit (tests lower it to try the boundary).
+    static ROW_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_ROWS) };
+}
+
+/// A JSON part of the meta table: the default when it is not there (an older file), the default
+/// and a message when it is there but cannot be read.
+fn meta_json<T: serde::de::DeserializeOwned + Default>(raw: Option<String>, what: &str, w: &mut Vec<String>) -> T {
+    match raw {
+        None => T::default(),
+        Some(t) => serde_json::from_str(&t).unwrap_or_else(|_| {
+            w.push(format!("The file's {what} could not be read; the project opens without them."));
+            T::default()
+        }),
+    }
+}
+
+/// Whether a message from opening a file says that something in it was left out (so saving
+/// over the file would lose it), rather than put right.
+pub fn says_lost(m: &str) -> bool {
+    ["could not be read", "left out", "were kept", "was removed", "it is blank", "the defaults are used"].iter().any(|k| m.contains(k))
 }
 
 #[cfg(test)]
@@ -340,5 +410,149 @@ mod tests {
         }
         std::fs::write(&path, &g).unwrap();
         let _ = read(&path);
+    }
+
+    /// 0.11.26: every row of a long table is read (the audit's 200 020 attribute values, which
+    /// the first 200 000 rows lost), and a table longer than the limit refuses the file instead of
+    /// opening part of it.
+    #[test]
+    fn long_tables_are_read_whole_or_refused() {
+        let mut p = Project::new();
+        for k in 0..10_001u32 {
+            let o = p.new_obj("Equipment", &format!("E-{k}"));
+            let ob = p.obj_mut(o).unwrap();
+            for a in 0..20 {
+                ob.data.insert(format!("a{a}"), Val::Num(a as f64));
+            }
+        }
+        let n: usize = p.objects.iter().map(|o| o.data.len()).sum();
+        assert_eq!(n, 200_020);
+        let path = tmp("long");
+        crate::doc::Doc::new(p).save(&path).unwrap();
+        let (q, _, w) = read(&path).unwrap();
+        assert_eq!(q.objects.iter().map(|o| o.data.len()).sum::<usize>(), 200_020, "{w:?}");
+        // At the limit: opens; one row over: refused, saying why.
+        ROW_CAP.with(|c| c.set(200_020));
+        assert!(read(&path).is_ok());
+        ROW_CAP.with(|c| c.set(200_019));
+        let e = read(&path).unwrap_err();
+        ROW_CAP.with(|c| c.set(MAX_ROWS));
+        assert!(e.contains("attribute values") && e.contains("nothing in it is lost"), "{e}");
+    }
+
+    /// 0.11.26: a part of the file that cannot be read is said, and the file is never saved over:
+    /// Save As keeps the original as it was.
+    #[test]
+    fn a_damaged_file_is_not_saved_over() {
+        let path = tmp("settings");
+        crate::doc::Doc::new(crate::examples::get("pump").unwrap()).save(&path).unwrap();
+        let c = Connection::open(&path).unwrap();
+        c.execute("UPDATE meta SET value = '{not json' WHERE key = 'settings'", []).unwrap();
+        drop(c);
+        let before = std::fs::read(&path).unwrap();
+        let (mut d, w) = crate::doc::Doc::open(&path).unwrap();
+        assert!(d.damaged && w.iter().any(|m| m.contains("project settings") && says_lost(m)), "{w:?}");
+        let e = d.save(&path).unwrap_err();
+        assert!(e.contains("Save As"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the original stays as it was");
+        let other = path.with_file_name("copy.dschema");
+        d.save(&other).unwrap();
+        assert!(!d.damaged && read(&other).unwrap().2.is_empty());
+        // A file that only needed putting right (no loss) saves over itself as before.
+        let (mut ok, _) = crate::doc::Doc::open(&other).unwrap();
+        ok.save(&other).unwrap();
+    }
+
+    /// 0.11.26: two windows on one file: the second save over it is refused, Save As is not.
+    #[test]
+    fn a_file_changed_on_disk_is_not_saved_over() {
+        let path = tmp("twice");
+        crate::doc::Doc::new(crate::examples::get("pump").unwrap()).save(&path).unwrap();
+        let (mut a, _) = crate::doc::Doc::open(&path).unwrap();
+        let (mut b, _) = crate::doc::Doc::open(&path).unwrap();
+        b.p.name = "Saved by the other window".into();
+        // Make sure the modified time moves even on a coarse clock.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        b.save(&path).unwrap();
+        a.p.name = "Mine".into();
+        let e = a.save(&path).unwrap_err();
+        assert!(e.contains("changed on disk"), "{e}");
+        assert_eq!(read(&path).unwrap().0.name, "Saved by the other window");
+        a.save_as(&path).unwrap();
+        assert_eq!(read(&path).unwrap().0.name, "Mine");
+        // Saved here, it saves again without a fuss.
+        a.save(&path).unwrap();
+    }
+
+    /// 0.11.26: a recovery copy keeps the history and the file it came from, one copy per
+    /// project; a copy left by an earlier version is still found.
+    #[test]
+    fn recovery_copies_keep_their_history() {
+        let dir = tmp("rec").with_file_name("recovery");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = tmp("rec");
+        let mut d = crate::doc::Doc::new(crate::examples::get("pump").unwrap());
+        d.save(&path).unwrap();
+        let pump = d.p.objects.iter().find(|o| o.tag == "P-101A").unwrap().id;
+        d.apply(crate::doc::Op::SetData { ids: vec![pump], key: "service".into(), val: Some(Val::Text("Recovered".into())) }).unwrap();
+        let key = d.write_recovery(&dir, "now").unwrap();
+        let other = crate::doc::Doc::new(crate::examples::get("compressor").unwrap());
+        let k2 = other.write_recovery(&dir, "now").unwrap();
+        assert_ne!(key, k2, "one copy per project");
+        assert_eq!(crate::doc::recoveries(&dir).len(), 2);
+        let (r, _) = crate::doc::Doc::recover(&dir, &key).unwrap();
+        assert_eq!(r.history, d.history, "the history comes back with the work");
+        assert!(r.history.iter().any(|h| h.new == "Recovered"));
+        assert_eq!((r.path.clone(), r.stamp, r.dirty), (d.path.clone(), d.stamp, true));
+        crate::doc::clear_recovery(&dir, &key);
+        assert_eq!(crate::doc::recoveries(&dir).len(), 1);
+        // An earlier version's copy: a JSON project and what it was.
+        std::fs::write(dir.join("recovery.dschema"), model::to_json(&d.p)).unwrap();
+        std::fs::write(dir.join("recovery.json"), r#"{"name":"Old","path":null,"saved":"then"}"#).unwrap();
+        let old = crate::doc::recoveries(&dir).into_iter().find(|r| r.key == "recovery").unwrap();
+        assert_eq!(old.name, "Old");
+        assert!(crate::doc::Doc::recover(&dir, "recovery").is_ok());
+    }
+
+    /// 0.11.26: an issued revision is never replaced, and a deleted sheet keeps its issued
+    /// revisions in the bin, through a save, and when it is put back.
+    #[test]
+    fn issued_revisions_are_kept() {
+        use crate::doc::Op;
+        let mut p = crate::examples::get("pump").unwrap();
+        p.sheets.push(Sheet { id: 9000, number: "PID-002".into(), ..Sheet::default() });
+        let mut d = crate::doc::Doc::new(p);
+        let s = d.p.sheets[0].id;
+        let rev = |r: &str| model::Rev { rev: r.into(), date: "1-Jan-27".into(), desc: "Issued".into(), ..model::Rev::default() };
+        d.apply(Op::IssueRevision { sheet: s, rev: rev("A") }).unwrap();
+        let e = d.apply(Op::IssueRevision { sheet: s, rev: rev("A") }).unwrap_err();
+        assert!(e.contains("already issued"), "{e}");
+        d.apply(Op::IssueRevision { sheet: s, rev: rev("B") }).unwrap();
+        d.apply(Op::DeleteSheet { id: s }).unwrap();
+        let path = tmp("revs");
+        d.save(&path).unwrap();
+        let (mut e, w) = crate::doc::Doc::open(&path).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert!(e.p.bin[0].sheet.snaps.iter().all(|x| x.body.is_some()) && e.p.bin[0].sheet.snaps.len() == 2);
+        e.apply(Op::RestoreSheet { at: 0 }).unwrap();
+        let back = e.p.sheets.iter().find(|x| x.id == s).unwrap();
+        assert_eq!(back.snaps.iter().filter(|x| x.body.is_some()).map(|x| x.rev.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    }
+
+    /// 0.11.26: a project sized by an earlier version is told its gas valves need sizing again.
+    #[test]
+    fn old_gas_valve_sizes_are_pointed_out() {
+        let mut p = crate::examples::get("pump").unwrap();
+        let o = p.objects[0].id;
+        p.obj_mut(o).unwrap().data.insert("cv_required".into(), Val::Text("11.7".into()));
+        let path = tmp("cv");
+        crate::doc::Doc::new(p).save(&path).unwrap();
+        assert!(read(&path).unwrap().2.is_empty(), "sized by this version: nothing to say");
+        let c = Connection::open(&path).unwrap();
+        c.execute("UPDATE meta SET value = 'Datum Schema 0.11.25' WHERE key = 'app'", []).unwrap();
+        drop(c);
+        let w = read(&path).unwrap().2;
+        assert!(w.iter().any(|m| m.contains("size the gas valves again")) && !w.iter().any(|m| says_lost(m)), "{w:?}");
+        assert_eq!(version("0.11.26"), (0, 11, 26));
     }
 }

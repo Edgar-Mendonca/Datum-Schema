@@ -18,6 +18,8 @@ pub const FORMAT: u32 = 4;
 pub const MAX_COORD: f64 = 100_000.0;
 /// The most of any one kind of thing a file may hold (far more than any real drawing).
 pub const MAX_COUNT: usize = 200_000;
+/// The most issued snapshots one sheet keeps.
+pub const MAX_SNAPS: usize = 1000;
 
 /// A value in an item's or line's data: a number (SI base units) or text.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -910,7 +912,11 @@ impl Project {
             }
             // Snapshots without their contents (never issued here) are dropped; one per revision.
             s.snaps.retain(|x| x.body.is_some() && !x.rev.trim().is_empty());
-            s.snaps.truncate(60);
+            // At most MAX_SNAPS, the newest kept (0.11.26; the first 60 were kept before).
+            if s.snaps.len() > MAX_SNAPS {
+                w.push(format!("Sheet {} had {} issued revisions; the {MAX_SNAPS} newest were kept.", crate::clip(&s.number, 40), s.snaps.len()));
+                s.snaps.drain(..s.snaps.len() - MAX_SNAPS);
+            }
             let mut seen = HashSet::new();
             s.snaps.retain(|x| seen.insert(x.rev.clone()));
             for x in &mut s.snaps {

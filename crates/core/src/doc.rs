@@ -214,6 +214,27 @@ pub struct Doc {
     pub user: String,
     undo: Vec<Project>,
     redo: Vec<Project>,
+    /// The file as it was on disk when opened or last saved here (size, modified time): a save
+    /// over it is refused when another window or person has changed it since (0.11.26).
+    pub stamp: Option<Stamp>,
+    /// The file opened with parts left out: saved under its own name it would lose them, so only
+    /// Save As is allowed (0.11.26).
+    pub damaged: bool,
+}
+
+/// A file's size and modified time, to tell whether it changed on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub len: u64,
+    pub modified: u128,
+}
+
+impl Stamp {
+    pub fn of(path: &Path) -> Option<Stamp> {
+        let m = std::fs::metadata(path).ok()?;
+        let modified = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        Some(Stamp { len: m.len(), modified })
+    }
 }
 
 /// The changes to the objects between two states of a project.
@@ -268,7 +289,7 @@ pub fn diff(old: &Project, new: &Project, how: &str) -> Vec<Change> {
 
 impl Doc {
     pub fn new(p: Project) -> Self {
-        Self { p, path: None, dirty: false, history: vec![], user: String::new(), undo: vec![], redo: vec![] }
+        Self { p, path: None, dirty: false, history: vec![], user: String::new(), undo: vec![], redo: vec![], stamp: None, damaged: false }
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -381,19 +402,130 @@ impl Doc {
     }
 
     pub fn open(path: &Path) -> Result<(Self, Vec<String>), String> {
+        let stamp = Stamp::of(path);
         let (p, history, w) = crate::file::read(path)?;
         let mut d = Doc::new(p);
         d.history = history;
         d.path = Some(path.display().to_string());
+        d.stamp = stamp;
+        d.damaged = w.iter().any(|m| crate::file::says_lost(m));
         Ok((d, w))
     }
 
+    /// Saves to the project's own file, or to a new one. Over its own file it refuses when the
+    /// file opened with parts left out, or was changed on disk since it was opened or saved here:
+    /// Save As keeps both.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
+        let own = self.path.as_deref().is_some_and(|q| Path::new(q) == path);
+        if own && self.damaged {
+            return Err(format!("{} opened with parts that could not be read (the messages when it opened say which); saving over it would lose them. Save it under a new name (File › Save As), so the file stays as it was.", file_name(path)));
+        }
+        if own && self.stamp.is_some() && Stamp::of(path) != self.stamp {
+            return Err(format!("{} was changed on disk since it was opened here (another window or person saved it). Save under a new name (File › Save As), then compare the two.", file_name(path)));
+        }
+        self.write_to(path)
+    }
+
+    /// Saves to a file chosen in a dialog that asked before replacing it: no checks.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
+        self.write_to(path)
+    }
+
+    fn write_to(&mut self, path: &Path) -> Result<(), String> {
         crate::file::write(path, &self.p, &self.history)?;
         self.path = Some(path.display().to_string());
         self.dirty = false;
+        self.damaged = false;
+        self.stamp = Stamp::of(path);
         Ok(())
     }
+
+    // ------------------------------------------------------------ recovery copies (0.11.26)
+
+    /// The name of this project's recovery copy in `dir`: one per project file (one per window
+    /// for a project not saved yet), so two windows never overwrite each other's.
+    pub fn recovery_key(&self) -> String {
+        match &self.path {
+            Some(p) => {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                p.hash(&mut h);
+                format!("file-{:016x}", h.finish())
+            }
+            None => format!("new-{}", std::process::id()),
+        }
+    }
+
+    /// Writes a recovery copy, with the history, to `dir` (a project file and what it is).
+    pub fn write_recovery(&self, dir: &Path, saved: &str) -> Result<String, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not write the recovery copy: {e}"))?;
+        let key = self.recovery_key();
+        crate::file::write(&dir.join(format!("{key}.dschema")), &self.p, &self.history)?;
+        let info = Recovery { key: key.clone(), name: self.p.name.clone(), path: self.path.clone(), saved: saved.into(), stamp: self.stamp };
+        write_atomic(&dir.join(format!("{key}.json")), serde_json::to_string(&info).unwrap_or_default().as_bytes()).map_err(|e| format!("Could not write the recovery copy: {e}"))?;
+        Ok(key)
+    }
+
+    /// Opens a recovery copy: the project and its history, to be saved where it came from (the
+    /// save is refused if that file changed since the copy's work began).
+    pub fn recover(dir: &Path, key: &str) -> Result<(Self, Vec<String>), String> {
+        let info = recoveries(dir).into_iter().find(|r| r.key == key).ok_or("No recovered work was found.")?;
+        let (p, history, w) = crate::file::read(&dir.join(format!("{key}.dschema")))?;
+        let mut d = Doc::new(p);
+        d.history = history;
+        d.path = info.path;
+        d.stamp = info.stamp;
+        d.dirty = true;
+        Ok((d, w))
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// What a recovery copy is: its name in the folder, the project's name and file, when it was
+/// written, and the project file as it was on disk when its work began.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Recovery {
+    pub key: String,
+    pub name: String,
+    pub path: Option<String>,
+    pub saved: String,
+    pub stamp: Option<Stamp>,
+}
+
+/// The recovery copies in `dir`, newest first. A copy left by an earlier version (one JSON
+/// project, `recovery.dschema` with `recovery.json`) is listed as "recovery".
+pub fn recoveries(dir: &Path) -> Vec<Recovery> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let mut v: Vec<(std::time::SystemTime, Recovery)> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            let text = read_limited(&e.path()).ok()?;
+            let key = e.path().file_stem()?.to_string_lossy().into_owned();
+            let mut r: Recovery = serde_json::from_str(&text).ok().or_else(|| {
+                // An earlier version's: name, path and saved only.
+                let o: serde_json::Value = serde_json::from_str(&text).ok()?;
+                Some(Recovery { key: key.clone(), name: o["name"].as_str()?.into(), path: o["path"].as_str().map(String::from), saved: o["saved"].as_str().unwrap_or("").into(), stamp: None })
+            })?;
+            r.key = key;
+            dir.join(format!("{}.dschema", r.key)).exists().then_some(())?;
+            Some((e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), r))
+        })
+        .collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// Removes a recovery copy.
+pub fn clear_recovery(dir: &Path, key: &str) {
+    if key.is_empty() || key.contains(['/', '\\', '.']) {
+        return;
+    }
+    let _ = std::fs::remove_file(dir.join(format!("{key}.dschema")));
+    let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
 }
 
 /// The largest file Datum Schema opens.
@@ -954,6 +1086,10 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
             }
             let body = std::sync::Arc::new(crate::revs::snapshot(p, sheet));
             let s = p.sheets.iter_mut().find(|s| s.id == sheet).ok_or("That sheet no longer exists.")?;
+            // An issued revision is never replaced (0.11.26): issue the change as the next one.
+            if s.snaps.iter().any(|x| x.rev.eq_ignore_ascii_case(&r)) {
+                return Err(format!("Revision {r} of sheet {} is already issued; issue the change as the next revision.", s.number));
+            }
             s.revs.retain(|x| x.rev != r);
             s.revs.push(model::Rev { rev: r.clone(), ..rev.clone() });
             s.rev = r.clone();

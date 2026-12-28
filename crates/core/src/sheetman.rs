@@ -92,11 +92,8 @@ pub fn manager(p: &Project) -> Manager {
 /// What a sheet holds, taken before it is deleted (the objects are kept by `binned`).
 pub fn take(p: &Project, id: u32) -> Option<Binned> {
     let index = p.sheets.iter().position(|s| s.id == id)?;
-    let mut sheet = p.sheets[index].clone();
-    // Issued snapshots stay with the project's revisions, not in the bin.
-    for x in &mut sheet.snaps {
-        x.body = None;
-    }
+    // Its issued snapshots go with it (0.11.26): restored, the sheet keeps its revisions.
+    let sheet = p.sheets[index].clone();
     let items: Vec<Item> = p.items.iter().filter(|i| i.sheet == id).cloned().collect();
     let objs: std::collections::HashSet<u32> = items.iter().map(|i| i.obj).chain(p.lines.iter().filter(|l| l.sheet == id).map(|l| l.obj)).filter(|o| *o != 0).collect();
     Some(Binned {
