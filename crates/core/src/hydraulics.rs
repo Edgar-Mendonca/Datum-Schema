@@ -30,6 +30,9 @@ pub struct Hyd {
     /// 0 within limits (✓), 1 close to or just outside them (!), 2 well outside (✗).
     pub status: u8,
     pub reason: String,
+    /// What the result rests on and where it stops being right (0.11.27): no length, gas taken
+    /// as incompressible.
+    pub notes: Vec<String>,
 }
 
 /// The Darcy friction factor: 64/Re in laminar flow (Re < 2000), Colebrook otherwise (solved to
@@ -94,11 +97,16 @@ pub fn limit_for<'a>(p: &'a Project, net: &Net, run: usize, l: &Data) -> Option<
 /// the same data). None when the flow, density, viscosity or size is missing.
 pub fn run(p: &Project, net: &Net, run: usize) -> Option<Hyd> {
     let l = p.data_of(*net.run_obj.get(run)?);
+    // Two-phase flow needs its own method: not given a single-phase answer (0.11.27).
+    if text(l, "phase") == "Two-phase" {
+        return None;
+    }
     let rho = num(l, "density").filter(|x| *x > 0.0)?;
     let mu = num(l, "viscosity").filter(|x| *x > 0.0)?;
     let q = num(l, "flow").filter(|x| *x > 0.0).or_else(|| num(l, "mflow").filter(|x| *x > 0.0).map(|m| m / rho))?;
     let d = pipes::inside(&text(l, "size"), &text(l, "sched"))?;
-    let length = num(l, "length").unwrap_or(0.0).max(0.0) * (1.0 + num(l, "fittings").unwrap_or(0.0).max(0.0) / 100.0);
+    let given = num(l, "length").filter(|x| *x > 0.0);
+    let length = given.unwrap_or(0.0) * (1.0 + num(l, "fittings").unwrap_or(0.0).max(0.0) / 100.0);
     let (v, re, f, dp100, dp) = calc(d, q, rho, mu, p.settings.roughness, length);
     if !(v.is_finite() && f.is_finite()) {
         return None;
@@ -120,7 +128,63 @@ pub fn run(p: &Project, net: &Net, run: usize) -> Option<Hyd> {
         status = status.max(1);
         why.push(format!("velocity below {} m/s", crate::fmt_sig(lim.vmin, 3)));
     }
-    Some(Hyd { id: d, v, re, f, dp100, dp, length, service: lim.service.clone(), service_name: lim.name.clone(), vmin: lim.vmin, vmax: lim.vmax, dpmax: lim.dp, status, reason: why.join("; ") })
+    let mut notes = vec![];
+    if given.is_none() {
+        notes.push("No length: the drop per 100 m only; the line's total drop is not calculated.".into());
+    }
+    if (2000.0..4000.0).contains(&re) {
+        notes.push("Between laminar and turbulent flow (Re 2000–4000): the friction factor is uncertain.".into());
+    }
+    if matches!(text(l, "phase").as_str(), "Gas" | "Steam") {
+        notes.push("Gas taken as incompressible at its density: right while the drop is small beside the pressure.".into());
+        if let Some(p1) = num(l, "oper_p").map(|x| x + 101_325.0).filter(|x| *x > 0.0) {
+            if given.is_some() && dp > 0.1 * p1 {
+                notes.push(format!("The drop is {} % of the pressure: calculate it as compressible flow.", crate::fmt_sig(dp / p1 * 100.0, 2)));
+            }
+        }
+    }
+    Some(Hyd { id: d, v, re, f, dp100, dp, length, service: lim.service.clone(), service_name: lim.name.clone(), vmin: lim.vmin, vmax: lim.vmax, dpmax: lim.dp, status, reason: why.join("; "), notes })
+}
+
+/// Why a run with a flow has no hydraulics: what is missing, or why its method does not apply.
+/// Empty when it has them, or has no flow (a line not being sized).
+pub fn why_not(p: &Project, net: &Net, r: usize) -> String {
+    let Some(&obj) = net.run_obj.get(r) else { return String::new() };
+    // A process flow diagram's stream is not a pipe: not sized.
+    if p.obj(obj).is_some_and(|o| o.class == crate::model::STREAM_CLASS) {
+        return String::new();
+    }
+    let l = p.data_of(obj);
+    let flows = num(l, "flow").is_some_and(|x| x > 0.0) || num(l, "mflow").is_some_and(|x| x > 0.0);
+    if !flows || run(p, net, r).is_some() {
+        return String::new();
+    }
+    if text(l, "phase") == "Two-phase" {
+        return "two-phase flow is not calculated (this method is for one phase)".into();
+    }
+    let mut miss = vec![];
+    if num(l, "density").filter(|x| *x > 0.0).is_none() {
+        miss.push("a density");
+    }
+    if num(l, "viscosity").filter(|x| *x > 0.0).is_none() {
+        miss.push("a viscosity");
+    }
+    if pipes::inside(&text(l, "size"), &text(l, "sched")).is_none() {
+        miss.push("a size and schedule in the pipe table");
+    }
+    if miss.is_empty() {
+        return "its values give no result (check the flow, size and limits)".into();
+    }
+    let list = match miss.len() {
+        1 => miss[0].to_string(),
+        n => format!("{} and {}", miss[..n - 1].join(", "), miss[n - 1]),
+    };
+    format!("it needs {list}")
+}
+
+/// Every run's reason for having no hydraulics (empty where it has them or has no flow).
+pub fn all_why(p: &Project, net: &Net) -> Vec<String> {
+    (0..net.runs.len()).map(|r| why_not(p, net, r)).collect()
 }
 
 /// Every run's hydraulics (None where data is missing), by run index.

@@ -136,6 +136,7 @@ const LinePanel = (p: { l: Line }) => {
   const run = () => { const v = derived()?.view?.lines.find(x => x.id === p.l.id); return v?.run ?? null; };
   const ids = () => { const r = run(); return r !== null ? derived()?.runs[r] ?? [p.l.id] : [p.l.id]; };
   const hyd = () => { const r = run(); return r !== null ? derived()?.hyd[r] ?? null : null; };
+  const why = () => { const r = run(); return r !== null ? derived()?.hyd_why?.[r] ?? "" : ""; };
   const number = () => derived()?.numbers[p.l.id] ?? "";
   const process = () => ["major", "minor", "utility"].includes(p.l.kind);
   const stream = () => objOf(p.l.obj)?.class === "Stream";
@@ -156,11 +157,13 @@ const LinePanel = (p: { l: Line }) => {
           <tr><td>Reynolds number</td><td class="r">{num(h().re, 4)}</td></tr>
           <tr><td>Friction factor (Darcy)</td><td class="r">{num(h().f, 4)}</td></tr>
           <tr><td>Pressure drop</td><td class="r">{fmt("dp100", h().dp100)}</td></tr>
-          <tr><td>Over {fmt("length", h().length)}</td><td class="r">{fmt("dp", h().dp)}</td></tr>
+          <Show when={h().length > 0} fallback={<tr><td>Total drop</td><td class="r muted">no length given</td></tr>}><tr><td>Over {fmt("length", h().length)}</td><td class="r">{fmt("dp", h().dp)}</td></tr></Show>
           <tr><td>Limits</td><td class="r">{fmt("velocity", h().vmin, 2)} – {fmt("velocity", h().vmax, 2)}, {fmt("dp100", h().dpmax, 3)}</td></tr>
         </tbody></table>
+        <For each={h().notes ?? []}>{n => <p class="small warn">{n}</p>}</For>
         <p class="muted small">A sizing aid: check it as the engineer.</p>
       </>}</Show>
+      <Show when={!hyd() && why()}><h4>Hydraulics <Help k="hydraulics" /></h4><p class="small warn">Not calculated: {why()}.</p></Show>
       <h4>Data</h4>
       <For each={fields()}>{f => <FieldInput f={f} v={objOf(p.l.obj)?.data[f.key]} ids={[p.l.obj]} />}</For>
       <Show when={stream()}><p class="muted small">Enthalpy flow is the stream's heat content from your datum; the heat balance compares what goes in and out of each item with its duty.</p></Show>

@@ -310,7 +310,10 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
 
     // 9. Vessels and exchanger shells need a relief path.
     if on(9) {
-        const RELIEF: [&str; 4] = ["psv", "rupture", "breather", "vent"];
+        const RELIEF: [&str; 2] = ["psv", "rupture"];
+        // An open vent or a breather relieves a tank, or a vessel designed for at most 0.5 bar g;
+        // not a pressure vessel (0.11.27).
+        const OPEN: [&str; 2] = ["breather", "vent"];
         for it in p.items.iter().filter(|i| pid(i)) {
             let Some(s) = sym(it) else { continue };
             let ports: Vec<u8> = match s.cat {
@@ -321,9 +324,15 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
             if p.data_of(it.obj).get("relief").is_some_and(|x| !x.text().trim().is_empty()) {
                 continue;
             }
-            let found = ports.iter().any(|&k| net.reach(it.id, k, true, 10, |_, ns| ns.cat.equipment()).iter().any(|(n, _, _)| RELIEF.contains(&net.items[n].base_key().as_str())));
+            let low = it.base_key().starts_with("tank") || p.data_of(it.obj).get("design_p").and_then(|x| x.num()).is_some_and(|d| d <= 50_000.0);
+            let relieves = |k: &str| RELIEF.contains(&k) || (low && OPEN.contains(&k));
+            // A relief device behind a valve that is normally or locked closed is no relief path
+            // (0.11.27): the search stops there.
+            let found = ports.iter().any(|&k| net.reach(it.id, k, true, 10, |ni, ns| ns.cat.equipment() || closed(p, ni)).iter().any(|(n, _, _)| relieves(net.items[n].base_key().as_str())));
             if !found {
-                v.push(on_item(9, WARNING, it, format!("{} has no relief path: add a safety valve or a rupture disc, or say where relief is in its Relief path field.", cap(&name(p, it)))));
+                let behind = ports.iter().any(|&k| net.reach(it.id, k, true, 10, |_, ns| ns.cat.equipment()).iter().any(|(n, _, _)| RELIEF.contains(&net.items[n].base_key().as_str())));
+                let why = if behind { " (the safety valve or rupture disc it reaches is behind a normally or locked closed valve)" } else { "" };
+                v.push(on_item(9, WARNING, it, format!("{} has no relief path{why}: add a safety valve or a rupture disc, or say where relief is in its Relief path field.", cap(&name(p, it)))));
             }
         }
     }
@@ -381,8 +390,18 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
         }
     }
 
-    // 13. Velocity or pressure drop outside the limits.
+    // 13. Velocity or pressure drop outside the limits; a line with a flow that cannot be
+    // calculated is said, not left blank (0.11.27).
     if on(13) {
+        for r in 0..net.runs.len() {
+            if hyd.get(r).is_some_and(|h| h.is_none()) {
+                let why = crate::hydraulics::why_not(p, net, r);
+                if !why.is_empty() {
+                    let lines = &net.runs[r];
+                    v.push(on_lines(13, NOTE, p, net, lines, format!("{}: hydraulics not calculated: {why}.", cap(&label(net, lines[0])))));
+                }
+            }
+        }
         for (r, h) in hyd.iter().enumerate() {
             if let Some(h) = h.as_ref().filter(|h| h.status > 0) {
                 let lines = &net.runs[r];
@@ -448,6 +467,13 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
         }
     }
     v
+}
+
+/// A valve whose normal position is closed (NC, LC, or car-sealed closed): nothing flows through
+/// it in normal operation, so a relief path does not pass it.
+fn closed(p: &Project, it: &Item) -> bool {
+    let pos = p.data_of(it.obj).get("position").map(|v| v.text().trim().to_uppercase()).unwrap_or_default();
+    matches!(pos.as_str(), "NC" | "LC" | "CSC") || pos.contains("CLOSED")
 }
 
 fn cap(s: &str) -> String {

@@ -856,6 +856,13 @@
      "group": "Sizing"
     },
     {
+     "key": "crit_p",
+     "label": "Critical pressure (abs)",
+     "q": "press",
+     "type": "number",
+     "group": "Sizing"
+    },
+    {
      "key": "k_ratio",
      "label": "Ratio of specific heats k",
      "type": "number",

@@ -209,7 +209,17 @@ fn size_raw(p: &Project, item: u32) -> Result<Sizing, String> {
             if pv.is_none() {
                 notes.push("No vapour pressure: choked flow (cavitation) is not checked.".into());
             }
-            let (cv, kv, choked) = cv_liquid(q, dp, rho, p1, pv, 22.064e6, fl);
+            // FF needs the liquid's critical pressure: its own (Sizing › Critical pressure), else water's.
+            let pc = match num(d, "crit_p") {
+                Some(x) if x > 0.0 => x,
+                _ => {
+                    if pv.is_some() {
+                        notes.push("Critical pressure of water (220.6 bar) assumed for FF (Sizing › Critical pressure).".into());
+                    }
+                    22.064e6
+                }
+            };
+            let (cv, kv, choked) = cv_liquid(q, dp, rho, p1, pv, pc, fl);
             inputs.push(("Volume flow".into(), show(q, "flow", us)));
             if choked {
                 notes.push("The flow is choked (flashing or cavitation): the valve is sized at the choked drop; check the trim.".into());
@@ -253,10 +263,19 @@ fn size_raw(p: &Project, item: u32) -> Result<Sizing, String> {
         let set = need(num(d, "set_p"), "a set pressure")?;
         let over = num(d, "overpressure").unwrap_or(10.0);
         let p1 = set * (1.0 + over / 100.0) + ATM;
-        let w = need(num(d, "relieving_rate").or_else(|| first(&ls, "mflow")), "a relieving rate (Sizing › Relieving rate)")?;
+        // The relieving rate is the engineer's, from the relief case (fire, blocked outlet, a
+        // failed control valve…): never the line's normal flow (0.11.27).
+        let w = need(num(d, "relieving_rate"), "a relieving rate from its relief case (Sizing › Relieving rate; the line's normal flow is not used)")?;
         let mut inputs = vec![("Set pressure".to_string(), show(set, "press", us) + " g"), ("Overpressure".into(), format!("{} %", crate::fmt_num(over))), ("Relieving rate".into(), show(w, "mflow", us))];
         let (area, method) = if gas(&ls) || num(d, "mw").is_some() {
-            let t = need(num(d, "relieving_t").or_else(|| first(&ls, "oper_t")), "a relieving temperature")?;
+            let t = match num(d, "relieving_t") {
+                Some(t) => t,
+                None => {
+                    let t = need(first(&ls, "oper_t"), "a relieving temperature (Sizing › Relieving temperature)")?;
+                    notes.push("Relieving temperature: the line's operating temperature, assumed (Sizing › Relieving temperature).".into());
+                    t
+                }
+            };
             let m = need(num(d, "mw"), "a molar mass (Sizing › Molar mass)")?;
             let k = num(d, "k_ratio").unwrap_or_else(|| { notes.push("k = 1.3 assumed.".into()); 1.3 });
             let z = num(d, "z").unwrap_or(1.0);
@@ -369,6 +388,18 @@ mod tests {
         let mut q = p.clone();
         q.obj_mut(psv.obj).unwrap().data.remove("relieving_rate");
         assert!(size(&q, psv.id).unwrap_err().contains("relieving rate"));
+        // 0.11.27: never the line's normal flow instead: still refused with every line flowing.
+        for o in q.objects.iter_mut().filter(|o| o.class == crate::model::LINE_CLASS) {
+            o.data.insert("mflow".into(), Val::Num(5.0));
+        }
+        assert!(size(&q, psv.id).unwrap_err().contains("normal flow is not used"));
+        // A relieving temperature taken from the line is said to be assumed.
+        let mut q = p.clone();
+        q.obj_mut(psv.obj).unwrap().data.remove("relieving_t");
+        for o in q.objects.iter_mut().filter(|o| o.class == crate::model::LINE_CLASS) {
+            o.data.insert("oper_t".into(), Val::Num(450.0));
+        }
+        assert!(size(&q, psv.id).is_ok_and(|s| s.notes.iter().any(|n| n.contains("operating temperature, assumed"))));
         let mut q = p.clone();
         q.obj_mut(psv.obj).unwrap().data.remove("mw");
         assert!(size(&q, psv.id).is_err_and(|e| e.contains("molar mass")));

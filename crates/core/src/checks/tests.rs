@@ -202,6 +202,29 @@ fn r9_relief_path() {
     let v = c.item("hdrum", 100.0, 100.0);
     c.set(&[v], "relief", Val::Text("PSV-201 on the overhead line".into()));
     assert!(!c.has(9));
+    // 0.11.27: a safety valve behind a normally closed valve is no relief path; open, it is.
+    let mut d = B::new();
+    let v = d.item("vvessel", 100.0, 100.0);
+    let g = d.item("gate", 100.0, 70.0);
+    let s = d.item("psv", 100.0, 40.0);
+    d.line((v, 0), (g, 0));
+    d.line((g, 1), (s, 0));
+    d.set(&[d.d.p.item(g).unwrap().obj], "position", Val::Text("NC".into()));
+    let i = d.issues().into_iter().find(|i| i.rule == 9).expect("closed valve: no relief");
+    assert!(i.msg.contains("behind a normally or locked closed valve"), "{}", i.msg);
+    d.set(&[d.d.p.item(g).unwrap().obj], "position", Val::Text("LO".into()));
+    assert!(!d.has(9), "locked open: relieved");
+    // An open vent relieves a tank, not a pressure vessel (unless designed at most 0.5 bar g).
+    for (sym, design, relieved) in [("tank_flat", None, true), ("vvessel", None, false), ("vvessel", Some(30_000.0), true), ("vvessel", Some(10e5), false)] {
+        let mut e = B::new();
+        let t = e.item(sym, 100.0, 100.0);
+        let vent = e.item("vent", 100.0, 40.0);
+        e.line((t, 0), (vent, 0));
+        if let Some(dp) = design {
+            e.set(&[e.d.p.item(t).unwrap().obj], "design_p", Val::Num(dp));
+        }
+        assert_eq!(!e.has(9), relieved, "{sym} {design:?}");
+    }
 }
 
 #[test]
@@ -254,6 +277,28 @@ fn r13_hydraulic_limits() {
     assert!(!b.has(13), "1.75 m/s in 3\" is fine");
     b.set(&ids, "flow", Val::Num(80.0 / 3600.0));
     assert!(b.has(13), "4.7 m/s is too fast");
+    // 0.11.27: no length, no total drop (said); a line with a flow that cannot be calculated
+    // is a note saying why, not a blank.
+    let net = Net::new(&b.d.p);
+    let h = crate::hydraulics::all(&b.d.p, &net).into_iter().flatten().next().unwrap();
+    assert!(h.notes.iter().any(|n| n.contains("No length")));
+    b.set(&ids, "flow", Val::Num(30.0 / 3600.0));
+    b.d.apply(Op::SetData { ids: ids.to_vec(), key: "viscosity".into(), val: None }).unwrap();
+    let i = b.issues().into_iter().find(|i| i.rule == 13).expect("not calculated");
+    assert!(i.level == NOTE && i.msg.contains("needs a viscosity"), "{i:?}");
+    b.set(&ids, "viscosity", Val::Num(1e-3));
+    b.set(&ids, "phase", Val::Text("Two-phase".into()));
+    assert!(b.issues().iter().any(|i| i.rule == 13 && i.msg.contains("two-phase")));
+    // Gas: incompressible, said; a drop large beside the pressure, said louder.
+    b.set(&ids, "phase", Val::Text("Gas".into()));
+    b.set(&ids, "density", Val::Num(5.0));
+    b.set(&ids, "viscosity", Val::Num(1.2e-5));
+    b.set(&ids, "flow", Val::Num(0.15));
+    b.set(&ids, "length", Val::Num(2000.0));
+    b.set(&ids, "oper_p", Val::Num(1e5));
+    let net = Net::new(&b.d.p);
+    let h = crate::hydraulics::all(&b.d.p, &net).into_iter().flatten().next().unwrap();
+    assert!(h.notes.iter().any(|n| n.contains("incompressible")) && h.notes.iter().any(|n| n.contains("compressible flow")), "{:?} dp {}", h.notes, h.dp);
 }
 
 #[test]

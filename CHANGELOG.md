@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.27 — 2026-12-28
+
+Engineering checks that do not pass too easily, and results that say what they rest on.
+
+**Relief paths.** A safety valve or rupture disc behind a normally or locked closed valve is no longer counted as a vessel's relief path; the warning says that is why. An open vent or a breather counts only for a tank or a vessel designed for at most 0.5 bar g, not for a pressure vessel.
+
+**Relief valve sizing.** A relief valve is sized only from the relieving rate of its relief case: the line's normal flow is no longer used when none is given. A relieving temperature taken from the line is said to be assumed.
+
+**Control valve sizing.** A liquid's own critical pressure can be given (Sizing › Critical pressure) for the FF factor; water's is used otherwise, and said.
+
+**Line hydraulics say what they rest on:**
+- A line with no length shows no total drop (it showed 0), and says so.
+- A two-phase line is not given a single-phase result: it says it is not calculated.
+- A line with a flow but no density, viscosity or a size the pipe table has says what it needs, in the Inspector and as a note in Checks, instead of showing nothing.
+- Gas is said to be taken as incompressible, and a drop more than a tenth of the pressure is pointed out; flow between laminar and turbulent is said too.
+
 ## 0.11.26 — 2026-12-28
 
 Right numbers and nothing lost: the fixes from an outside review of 0.11.25.

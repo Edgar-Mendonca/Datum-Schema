@@ -82,8 +82,8 @@ export interface NoteView { id: number; kind: NoteKind; prims: Prim[]; bbox: [nu
 export interface LegendRow { sym: string | null; kind: Kind | null; x: number; y: number; name: string; code: string }
 export interface SheetView { drawing_rev?: string; id: number; number: string; title: string; w: number; h: number; legend: boolean; frame: Prim[]; items: ItemView[]; lines: LineView[]; notes: NoteView[]; legend_rows: LegendRow[]; underlay: Underlay | null; clouds: Prim[]; hazop: Prim[]; logo: [number, number, number, number] | null; pins: Pin[] }
 export interface Issue { rule: number; level: "error" | "warning" | "note" | "accepted"; msg: string; ids: number[]; sheet: number; at: Pt }
-export interface Hyd { id: number; v: number; re: number; f: number; dp100: number; dp: number; length: number; service: string; service_name: string; vmin: number; vmax: number; dpmax: number; status: number; reason: string }
-export interface Derived { view: SheetView | null; issues: Issue[]; hyd: (Hyd | null)[]; runs: number[][]; numbers: Record<string, string>; attrs: Record<string, Field[]> }
+export interface Hyd { id: number; v: number; re: number; f: number; dp100: number; dp: number; length: number; service: string; service_name: string; vmin: number; vmax: number; dpmax: number; status: number; reason: string; notes?: string[] }
+export interface Derived { view: SheetView | null; issues: Issue[]; hyd: (Hyd | null)[]; hyd_why?: string[]; runs: number[][]; numbers: Record<string, string>; attrs: Record<string, Field[]> }
 
 // ---------- library ----------
 export interface Port { x: number; y: number; dir: number; name: string; signal: boolean }

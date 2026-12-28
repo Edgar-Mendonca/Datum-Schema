@@ -856,6 +856,18 @@ const shots = process.env.SHOTS;
     const r = await project(); const n = r.objects.find(o => o.id === l.id);
     check("each case keeps its own flow", Math.abs(Number(n.data.flow) - 30 / 3600) < 1e-9 && Math.abs(Number(n.data["~case:Maximum:flow"]) - 0.0125) < 1e-12, JSON.stringify(n.data)); }
 
+  // 58b. Hydraulics not calculated are said, with the reason (0.11.27).
+  await openEx("Pump transfer");
+  { const q = await project(); const l = q.objects.find(o => o.class === "PipingNetworkSystem" && o.data.seq === "1003");
+    await inv("apply", { op: { SetData: { ids: [l.id], key: "viscosity", val: null } } });
+    const d = await inv("derived", { sheet: q.sheets[0].id });
+    check("the engine says why a line with a flow has no hydraulics", (d.hyd_why ?? []).some(w => w === "it needs a viscosity"), JSON.stringify(d.hyd_why));
+    // Undo and redo bring the change made here into the window.
+    await p.click(".canvas", { position: { x: 30, y: 30 } }); await p.keyboard.press("Control+z"); await p.waitForTimeout(300); await p.keyboard.press("Control+y"); await p.waitForTimeout(400);
+    await p.click(".rail button:has-text('Lists')").catch(() => {}); await btab('Checks'); await p.waitForTimeout(400);
+    const rows = await p.$$eval(".ctbl tbody td", els => els.map(e => e.textContent));
+    check("and the Checks panel lists it as a note", rows.some(t => t.includes("hydraulics not calculated: it needs a viscosity")), JSON.stringify(rows).slice(0, 300)); }
+
   // 59. The tag register: a tag added before it is drawn, then drawn as the same object.
   await openEx("Pump transfer");
   await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Tag Register')"); await p.waitForTimeout(300);

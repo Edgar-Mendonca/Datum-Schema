@@ -14,6 +14,8 @@ pub struct Derived {
     pub view: Option<view::SheetView>,
     pub issues: Vec<checks::Issue>,
     pub hyd: Vec<Option<hydraulics::Hyd>>,
+    /// Why a run with a flow has no hydraulics (0.11.27; empty where it has them).
+    pub hyd_why: Vec<String>,
     pub runs: Vec<Vec<u32>>,
     pub numbers: HashMap<u32, String>,
     /// The attributes of every class the project uses, with the project's own additions.
@@ -31,7 +33,8 @@ pub fn derived(p: &Project, sheet: u32) -> Derived {
             attrs.insert(c.to_string(), classes::attrs(Some(p), c));
         }
     }
-    Derived { view, issues, hyd, runs: net.runs.clone(), numbers: net.numbers.clone(), attrs }
+    let hyd_why = hydraulics::all_why(p, &net);
+    Derived { view, issues, hyd, hyd_why, runs: net.runs.clone(), numbers: net.numbers.clone(), attrs }
 }
 
 #[derive(Serialize)]
