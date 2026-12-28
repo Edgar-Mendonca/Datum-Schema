@@ -1730,7 +1730,7 @@ fn pair_offpage(p: &mut Project, conns: &[(u32, String)]) -> (usize, Vec<String>
             (Some(_), 0) => why.push(format!("{sa}: no connector on {} names this sheet back for \"{}\"", sheet_no(a.2.unwrap_or(0)), a.4)),
             (Some(t), 1) => {
                 let b = ca[0];
-                let back = info.iter().find(|x| x.0 == b).map(&cands).unwrap_or_default();
+                let back = info.iter().find(|x| x.0 == b).map(cands).unwrap_or_default();
                 if back == vec![a.0] && !used.contains(&b) {
                     used.insert(a.0);
                     used.insert(b);
