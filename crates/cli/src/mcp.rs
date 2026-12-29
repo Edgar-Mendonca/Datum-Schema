@@ -25,7 +25,7 @@ fn tools() -> Value {
         { "name": "project_info", "description": "Facts about the open project: sheets, tags, line numbers and how many checks are open.", "inputSchema": obj(json!({}), &[]) },
         { "name": "get_drawing", "description": "One sheet's symbols (id, symbol key, tag, x, y in mm) and lines (id, kind, line number, what each end connects to). Without sheet: the first P&ID.", "inputSchema": obj(json!({ "sheet": { "type": "string", "description": "sheet number, e.g. PID-100" } }), &[]) },
         { "name": "get_object", "description": "A symbol's or line's object by id or tag: its class, tag, every data value (shown in the project's units, and raw in SI base units) and where it is drawn.", "inputSchema": obj(json!({ "id": { "type": "integer" }, "tag": { "type": "string" } }), &[]) },
-        { "name": "run_checks", "description": "Every open check: rule, level (error, warning, note), sheet, the ids it is about, and the message.", "inputSchema": obj(json!({}), &[]) },
+        { "name": "run_checks", "description": "Every open check: rule, level (error, warning, note), sheet, the ids it is about, and the message. With by_rule: true, each rule's outcome instead (pass, fail, unknown: nothing wrong found but some of what it applies to lacks the data; off; none: nothing to check), with how many things it applies to and how many could not be decided, and why.", "inputSchema": obj(json!({ "by_rule": { "type": "boolean" } }), &[]) },
         { "name": "list_fixes", "description": "The fixes offered for one check (its rule and ids from run_checks); apply one with apply_operation {\"Fix\":{\"rule\":r,\"ids\":[..],\"choice\":n}}.", "inputSchema": obj(json!({ "rule": { "type": "integer" }, "ids": ids }), &["rule", "ids"]) },
         { "name": "get_list", "description": "A list as rows: lines, equipment, instruments, valves, register, safety, loads, testpacks, hazop… (see `datum-schema-cli lists`).", "inputSchema": obj(json!({ "kind": { "type": "string" } }), &["kind"]) },
         { "name": "find", "description": "Find anything with a plain query: \"control valves without a bypass\", \"lines with velocity above 3 m/s\", \"pumps without a check valve\", \"instruments without a range\", \"equipment with errors\", a tag pattern like FT-1*. Says what it understood and any words it did not.", "inputSchema": obj(json!({ "query": { "type": "string" } }), &["query"]) },
@@ -161,6 +161,11 @@ fn call(doc: &mut Option<Doc>, name: &str, a: &Value) -> Result<Value, String> {
                 "project_info" => Ok(info(&d.p)),
                 "get_drawing" => drawing(&d.p, s("sheet").as_deref()),
                 "get_object" => object(&d.p, a),
+                "run_checks" if a["by_rule"].as_bool() == Some(true) => {
+                    let net = datum_core::graph::Net::new(&d.p);
+                    let hyd = datum_core::hydraulics::all(&d.p, &net);
+                    Ok(json!(datum_core::checks::outcomes(&d.p, &net, &hyd, &datum_core::checks::run(&d.p, &net, &hyd))))
+                }
                 "run_checks" => Ok(checks_json(&d.p)),
                 "list_fixes" => {
                     let ids: Vec<u32> = a["ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect()).unwrap_or_default();

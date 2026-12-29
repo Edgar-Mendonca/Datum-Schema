@@ -198,7 +198,7 @@
         "0.12.0: every converted item remembers the file, page and spot it came from, with Show where (done)",
         "0.12.1: a conversion arrives as proposals to accept, correct or reject, added as one undo step (done)",
         "0.12.2: P&ID against line list, instrument index, equipment list and PFD, each value same, different, missing or unknown with its cell, and a review workbook (done)",
-        "0.12.3: checks that say pass, fail or unknown, and how much was checked"
+        "0.12.3: checks that say pass, fail or unknown, and how much was checked (done)"
       ]
     },
     {

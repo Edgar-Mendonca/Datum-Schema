@@ -1590,3 +1590,11 @@ button.link { background: none; border: 0; padding: 0; color: var(--blue); curso
 .xr-missing td:first-child, .chip.xr-missing.on { background: color-mix(in srgb, #ffc107 22%, transparent); }
 .xr-unknown td:first-child, .chip.xr-unknown.on { background: color-mix(in srgb, #6c757d 18%, transparent); }
 .xr-same td:first-child, .chip.xr-same.on { background: color-mix(in srgb, #28a745 16%, transparent); }
+
+/* Each rule's outcome (0.12.3). */
+.cbyrule.on { background: var(--panel2); font-weight: 600; }
+.csum { margin-left: 8px; }
+.couttbl tr.out.pass .ostat { color: #2e7d32; }
+.couttbl tr.out.fail .ostat { color: #c62828; font-weight: 600; }
+.couttbl tr.out.unknown .ostat { color: #b26a00; }
+.couttbl tr.out.off td, .couttbl tr.out.none td { opacity: .6; }

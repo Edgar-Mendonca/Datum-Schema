@@ -158,6 +158,16 @@ const shots = process.env.SHOTS;
   check("the Checks panel lists the planted faults", JSON.stringify(rules) === JSON.stringify(["1", "2", "4", "7", "8", "9", "11", "13"]), JSON.stringify(rules));
   check("the status bar counts errors and warnings", (await p.textContent(".status .sbtn")).includes("3 errors · 5 warnings"));
   await shot("faults");
+  // 10b. Each rule's outcome (0.12.3): exactly the planted faults fail; the rest pass, are
+  // unknown with the reason, or have nothing to check.
+  await p.click(".cfilter .cbyrule"); await p.waitForSelector(".couttbl");
+  { const outs = await p.$$eval(".couttbl tbody tr", trs => trs.map(t => [t.getAttribute("data-rule"), [...t.classList].find(c => c !== "out")]));
+    check("every rule has an outcome", outs.length === 28 && outs.every(o => ["pass", "fail", "unknown", "off", "none"].includes(o[1])), JSON.stringify(outs));
+    check("exactly the planted faults fail", JSON.stringify(outs.filter(o => o[1] === "fail").map(o => o[0])) === JSON.stringify(["1", "2", "4", "7", "8", "9", "11", "13"]), JSON.stringify(outs));
+    const unk = await p.$$eval(".couttbl tr.out.unknown td:last-child", els => els.map(e => e.textContent));
+    check("an unknown says what could not be decided and why", unk.length >= 1 && unk.every(t => /^\d+: \w/.test(t)), JSON.stringify(unk));
+    check("the panel says how much was decided", /\d+ pass · 8 fail · \d+ unknown · \d+ nothing to check; \d+ of \d+ things decided/.test((await p.textContent(".cfilter .csum")) ?? ""), await p.textContent(".cfilter .csum")); }
+  await p.click(".cfilter .cbyrule"); await p.waitForSelector(".ctbl:not(.couttbl)");
 
   // 11. Click the pump issue: pump B is selected; then fix it with a check valve and the issue clears.
   await p.click(".ctbl tr:has(td:text-is('8'))"); await p.waitForTimeout(500);

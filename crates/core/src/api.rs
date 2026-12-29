@@ -13,6 +13,8 @@ use std::collections::HashMap;
 pub struct Derived {
     pub view: Option<view::SheetView>,
     pub issues: Vec<checks::Issue>,
+    /// Each rule's outcome and how much it could check (0.12.3).
+    pub coverage: checks::Coverage,
     pub hyd: Vec<Option<hydraulics::Hyd>>,
     /// Why a run with a flow has no hydraulics (0.11.27; empty where it has them).
     pub hyd_why: Vec<String>,
@@ -34,7 +36,8 @@ pub fn derived(p: &Project, sheet: u32) -> Derived {
         }
     }
     let hyd_why = hydraulics::all_why(p, &net);
-    Derived { view, issues, hyd, hyd_why, runs: net.runs.clone(), numbers: net.numbers.clone(), attrs }
+    let coverage = checks::outcomes(p, &net, &hyd, &issues);
+    Derived { view, coverage, issues, hyd, hyd_why, runs: net.runs.clone(), numbers: net.numbers.clone(), attrs }
 }
 
 #[derive(Serialize)]

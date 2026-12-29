@@ -6,7 +6,7 @@ import { List, Col, Row, parseNum, Issue, Change } from "./api";
 import { sel, setPanel, panel, derived, call, out, act, proj, toast, openMenu, BOTTOM_KEYS, listKey, setListOpen, bottomKey, setBottomOpen, messages, area, drawerOpen, setDrawerOpen, listsInTab, openListsTab, listsBack } from "./store";
 import { fromU } from "./units";
 import { C } from "./cmds";
-import { Help } from "./help";
+import { Help, RULES } from "./help";
 import { openDatasheet, issueDialog, importDatasheets, importStreams, importList } from "./datasheet";
 import { CommentsPanel } from "./review";
 import { ADD, WIRING_TABS, addWiring } from "./wiring";
@@ -35,17 +35,30 @@ const Checks = () => {
   const sheetNo = (id: number) => proj()?.sheets.find(s => s.id === id)?.number ?? "";
   const go = (i: Issue) => C.goTo(i.ids, i.sheet);
   const n = (l: string) => (derived()?.issues ?? []).filter(i => i.level === l).length;
+  // Each rule's outcome (0.12.3): pass, fail, unknown (not everything had the data to decide),
+  // off, or nothing to check; and how much of what it applies to it could decide.
+  const [byRule, setByRule] = createSignal(false);
+  const cov = () => derived()?.coverage;
+  const ruleText = (n: number) => RULES().find(r => r[0] === n)?.[1] ?? "";
+  const STATUS: Record<string, string> = { pass: "Pass", fail: "Fail", unknown: "Unknown", off: "Off", none: "Nothing to check" };
+  const sum = () => { const c = cov(); return c ? `${c.pass} pass · ${c.fail} fail · ${c.unknown} unknown · ${c.none} nothing to check${c.off ? ` · ${c.off} off` : ""}; ${c.decided} of ${c.of} things decided` : ""; };
   return (
     <div class="checks">
       <div class="cfilter">
-        <For each={[["error", "Errors"], ["warning", "Warnings"], ["note", "Notes"], ["accepted", "Accepted"]]}>{([k, l]) => <label class={`chk ${k}`}><input type="checkbox" checked={show()[k]} onChange={e => setShow({ ...show(), [k]: e.currentTarget.checked })} />{n(k)} {l.toLowerCase()}</label>}</For>
-        <span class="grow" /><span class="muted small">Click a row to go to it. Rules can be switched off in Options › Checks.</span>
+        <Show when={!byRule()}><For each={[["error", "Errors"], ["warning", "Warnings"], ["note", "Notes"], ["accepted", "Accepted"]]}>{([k, l]) => <label class={`chk ${k}`}><input type="checkbox" checked={show()[k]} onChange={e => setShow({ ...show(), [k]: e.currentTarget.checked })} />{n(k)} {l.toLowerCase()}</label>}</For></Show>
+        <Show when={cov()}><button class="btn sm cbyrule" classList={{ on: byRule() }} aria-pressed={byRule()} title="Each rule's outcome: pass, fail or unknown, and how much it could check" onClick={() => setByRule(!byRule())}>By rule</button><span class="small csum">{sum()}</span></Show>
+        <span class="grow" /><span class="muted small">{byRule() ? "Unknown: the rule found nothing wrong, but some of what it applies to lacks the data to decide." : "Click a row to go to it. Rules can be switched off in Options › Checks."}</span>
       </div>
       <div class="cscroll">
-        <Show when={issues().length} fallback={<div class="cempty"><b>✓ Nothing to report</b><span class="muted">{(derived()?.issues.length ?? 0) ? "Nothing at the levels shown." : "Every check passes: no duplicate tags, no open ends, sizes and classes change where they should, pumps have check valves, vessels have relief."}</span></div>}>
+        <Show when={byRule() && cov()}>{c => <table class="tbl ctbl couttbl"><thead><tr><th style={{ width: "42px" }}>Rule</th><th style={{ width: "110px" }}>Outcome</th><th>What it checks</th><th style={{ width: "220px" }}>Checked</th><th>Not decided, because</th></tr></thead><tbody>
+          <For each={c().rules}>{o => <tr class={`out ${o.status}`} data-rule={o.rule}><td class="mono">{o.rule}</td><td class="ostat">{STATUS[o.status]}{o.failed ? ` (${o.failed})` : ""}</td><td>{ruleText(o.rule)}</td><td>{o.status === "off" ? "—" : o.of ? `${o.of - o.unknown} of ${o.of} ${o.what}` : `no ${o.what}`}</td><td class="muted">{o.why ? `${o.unknown}: ${o.why}` : ""}</td></tr>}</For>
+        </tbody></table>}</Show>
+        <Show when={!byRule()}>
+        <Show when={issues().length} fallback={<div class="cempty"><b>✓ Nothing to report</b><span class="muted">{(derived()?.issues.length ?? 0) ? "Nothing at the levels shown." : (cov()?.unknown ?? 0) ? `No problem found, but ${cov()!.unknown} ${cov()!.unknown === 1 ? "rule" : "rules"} could not check everything for lack of data: see By rule.` : "Every check passes: no duplicate tags, no open ends, sizes and classes change where they should, pumps have check valves, vessels have relief."}</span></div>}>
           <table class="tbl ctbl"><thead><tr><th style={{ width: "30px" }} /><th style={{ width: "42px" }}>Rule</th><th>What</th><th style={{ width: "90px" }}>Sheet</th><th style={{ width: "60px" }} /></tr></thead><tbody>
             <For each={issues()}>{i => <tr class={`f ${i.level}`} onClick={() => go(i)}><td class="lvl">{i.level === "error" ? "✗" : i.level === "warning" ? "!" : i.level === "accepted" ? "✓" : "i"}</td><td class="mono">{i.rule}</td><td>{i.msg}<Show when={i.level === "accepted" && acceptedOf(i)}>{a => <div class="muted small acc">Accepted by {a().by || "—"}, {a().date || "—"}: {a().reason}</div>}</Show></td><td class="mono">{sheetNo(i.sheet)}</td><td class="fixc"><button class="btn sm fixb" title="The fixes for this problem" onClick={e => { e.stopPropagation(); offerFixes(e, i); }}>Fix ▾</button></td></tr>}</For>
           </tbody></table>
+        </Show>
         </Show>
       </div>
     </div>

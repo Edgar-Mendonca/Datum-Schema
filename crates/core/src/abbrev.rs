@@ -265,7 +265,7 @@ pub fn of_kind(p: &Project, kind: &str) -> BTreeMap<String, String> {
 
 /// What the drawing uses, by kind: (kind, code as written) for line fluid, pipe class and
 /// insulation codes, equipment tag prefixes and instrument first letters.
-fn used(p: &Project) -> Vec<(&'static str, String, Vec<u32>)> {
+pub(crate) fn used(p: &Project) -> Vec<(&'static str, String, Vec<u32>)> {
     let mut v: Vec<(&'static str, String, Vec<u32>)> = vec![];
     let mut add = |k: &'static str, c: String, id: u32| {
         let c = c.trim().to_string();

@@ -14,7 +14,8 @@ mod mcp;
 const HELP: &str = "datum-schema-cli: Datum Schema on the command line
 
   info <project>                       facts: sheets, tags, lines, checks
-  check <project> [--csv]              every open check (rule, level, sheet, message)
+  check <project> [--csv] [--by-rule]  every open check (rule, level, sheet, message); --by-rule: each
+                                       rule's outcome (pass, fail, unknown) and how much it checked
   objects <project> [--csv]            every symbol and line with its id, sheet and tag
   list <project> <kind> [--csv]        a list (see `lists`), as a table or CSV
   find <project> '<query>' [--csv]     find anything: 'control valves without a bypass',
@@ -197,6 +198,15 @@ pub fn run(args: &[String]) -> Result<String, String> {
         "info" => Ok(pretty(info(&load(need(args, 1, "a project file")?)?.p))),
         "check" => {
             let d = load(need(args, 1, "a project file")?)?;
+            // 0.12.3: each rule's outcome and how much it could check.
+            if args.iter().any(|a| a == "--by-rule") {
+                let net = datum_core::graph::Net::new(&d.p);
+                let hyd = datum_core::hydraulics::all(&d.p, &net);
+                let c = datum_core::checks::outcomes(&d.p, &net, &hyd, &datum_core::checks::run(&d.p, &net, &hyd));
+                let rows: Vec<Vec<String>> = c.rules.iter().map(|o| vec![o.rule.to_string(), o.status.into(), o.failed.to_string(), format!("{} of {} {}", o.of - o.unknown, o.of, o.what), o.why.clone()]).collect();
+                let head = format!("{} pass, {} fail, {} unknown, {} nothing to check, {} off; {} of {} things decided", c.pass, c.fail, c.unknown, c.none, c.off, c.decided, c.of);
+                return Ok(if csv { table(&["RULE", "OUTCOME", "PROBLEMS", "CHECKED", "NOT DECIDED BECAUSE"], &rows, csv) } else { format!("{head}\n\n{}", table(&["RULE", "OUTCOME", "PROBLEMS", "CHECKED", "NOT DECIDED BECAUSE"], &rows, csv)) });
+            }
             let rows: Vec<Vec<String>> = issues(&d.p).into_iter().map(|i| vec![i.rule.to_string(), i.level.into(), d.p.sheet(i.sheet).map(|s| s.number.clone()).unwrap_or_default(), i.ids.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "), i.msg]).collect();
             if rows.is_empty() && !csv {
                 return Ok("No checks open.".into());
@@ -390,6 +400,10 @@ mod tests {
         assert!(load(&f("conv.dschema")).unwrap().p.items.iter().any(|i| i.sym == "pump_cent"));
         // A PDF too, its drawn bubble and valve recognised.
         std::fs::write(dir.join("old.pdf"), datum_core::pdfin::sample(true)).unwrap();
+        // 0.12.3: each rule's outcome.
+        run(&a(&["new", &f("pfd.dschema"), "--example", "pfd"])).unwrap();
+        let br = run(&a(&["check", &f("pfd.dschema"), "--by-rule"])).unwrap();
+        assert!(br.contains(" pass, ") && br.contains("nothing to check"), "{br}");
         // 0.12.2: the P&ID against its PFD, the review saved.
         run(&a(&["new", &f("pfd.dschema"), "--example", "pfd"])).unwrap();
         let x = run(&a(&["against", &f("pfd.dschema"), "--pfd", "--save", &f("review.xlsx")])).unwrap();

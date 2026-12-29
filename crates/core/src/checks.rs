@@ -610,6 +610,9 @@ fn join(v: &[&str]) -> String {
     }
 }
 
+mod outcomes;
+pub use outcomes::{outcomes, Coverage, Outcome};
+
 #[cfg(test)]
 pub(crate) mod tests;
 

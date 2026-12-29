@@ -40,7 +40,7 @@ pub fn parse_range(text: &str, q: &str, us: bool) -> Option<(f64, f64)> {
 }
 
 /// The process value an instrument measures, from its line: (quantity, SI value, the line).
-fn process_value(p: &Project, net: &Net, it: &Item, letters: &str) -> Option<(&'static str, f64, String)> {
+pub(crate) fn process_value(p: &Project, net: &Net, it: &Item, letters: &str) -> Option<(&'static str, f64, String)> {
     let (q, keys): (&str, &[&str]) = match letters.chars().next()? {
         'P' => ("press", &["oper_p"]),
         'T' => ("temp", &["oper_t"]),

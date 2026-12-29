@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.3 — 2026-12-29
+
+Every check says what it found, and how much it could check.
+
+**By rule.** The Checks panel's By rule view gives every rule one outcome. Pass: it found nothing wrong and could check everything it applies to. Fail: it found problems (how many). Unknown: it found nothing wrong, but some of what it applies to lacks the data to decide, and it says how many and why: a line with no size next to an in-line item (no telling whether a reducer is missing), a measuring instrument with no range or a line with no operating value, a line with a flow whose hydraulics cannot be worked out, a line with no design pressure or temperature against its pipe class. Nothing to check: the project has none of what the rule applies to (no PFD, no off-page connectors), so a rule never passes by having looked at nothing. Off: switched off in Options › Checks. Each rule says what it applies to and how many ("5 of 8 process lines"), and the panel counts how many of all the things the rules apply to could be decided.
+
+**No false "everything passes".** With no problem found but some rules unknown, the Checks panel says so instead of saying every check passes.
+
+**Command line and assistants.** `datum-schema-cli check project.dschema --by-rule` prints each rule's outcome; the assistant tool `run_checks` takes `by_rule: true`.
+
 ## 0.12.2 — 2026-12-29
 
 The P&ID checked against the project's other documents.

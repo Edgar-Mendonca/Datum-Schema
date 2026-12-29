@@ -38,7 +38,7 @@ fn terminals(s: &str) -> u32 {
 }
 
 /// The wired devices: each field instrument and control valve once (at its first symbol).
-fn devices(p: &Project) -> Vec<(&Item, &Obj)> {
+pub(crate) fn devices(p: &Project) -> Vec<(&Item, &Obj)> {
     let mut seen = std::collections::HashSet::new();
     p.items
         .iter()
