@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.2 — 2026-12-29
+
+The P&ID checked against the project's other documents.
+
+**Against Documents.** Check › Against Documents… compares the P&ID with a line list, instrument index or equipment list made outside Datum Schema (one or several Excel workbooks, read as File › Import › The project's lists reads them) and with the PFD. Every value is one of four: the same in both, different, missing on one side (a row not on the P&ID, an object not in the list, a value on one side only) or unknown (a placeholder such as HOLD or TBA, a column with no field here, a value that cannot be read, a tag listed twice). Each says where it came from: the worksheet and cell, or the stream and PFD sheet. The differences come first; chips show or hide each kind, typing finds a tag, and a row goes to its symbol or line on the sheet. Nothing in the project changes: it is a review aid, and the engineer decides which document is right.
+
+**With the PFD.** Each P&ID line linked to a stream is compared with it: service, phase, mass and volume flow, operating pressure and temperature, density. Equipment on the PFD but on no P&ID, or the other way round, is listed as missing.
+
+**The review workbook.** Save the Review Workbook writes a Summary (each document and kind, with how many of each outcome) and the Review (every finding with its status, document, cell, tag, field and both values, filtered, the header frozen) to send round. Text from the documents is written as text.
+
+**Command line.** `datum-schema-cli against project.dschema list.xlsx … [--pfd] [--save review.xlsx]` prints what is not the same and saves the workbook.
+
 ## 0.12.1 — 2026-12-28
 
 Nothing from an old drawing goes in until it has been reviewed.

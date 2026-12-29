@@ -16,7 +16,7 @@ pub fn pairs(p: &Project) -> Vec<(u32, u32)> {
     p.objects.iter().filter(|o| o.class == LINE_CLASS).filter_map(|o| o.data.get("~stream").and_then(|v| v.num()).map(|s| (o.id, s as u32))).filter(|(_, s)| p.obj(*s).is_some_and(|o| o.class == STREAM_CLASS)).collect()
 }
 
-fn same(a: Option<&Val>, b: Option<&Val>) -> bool {
+pub(crate) fn same(a: Option<&Val>, b: Option<&Val>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(x), Some(y)) => match (x.num(), y.num()) {
@@ -48,7 +48,7 @@ pub fn mark(p: &mut Project) {
     }
 }
 
-fn show(v: Option<&Val>, q: &str, us: bool) -> String {
+pub(crate) fn show(v: Option<&Val>, q: &str, us: bool) -> String {
     match v {
         None => "nothing".into(),
         Some(x) if !q.is_empty() => x.num().map_or(x.text(), |n| crate::units::show(n, q, us)),

@@ -571,6 +571,28 @@ const shots = process.env.SHOTS;
   await p.keyboard.press("Control+z"); await p.waitForTimeout(300);
   check("undo takes the whole read back", !(await project()).objects.some(o => o.tag === "ZT-9999"));
 
+  // 35d. The P&ID against its documents (0.12.2): an instrument index compared value by value,
+  // each finding with its cell; a row goes to its symbol; the review workbook saved.
+  await openEx("Pump transfer");
+  { const n0 = JSON.stringify(await project());
+    await p.click(".tabs button:text-is('Check')"); await rb(".ribbon button:has-text('Against Documents')"); await p.waitForSelector(".xrtbl", { timeout: 15000 });
+    const chip = async k => parseInt((await p.textContent(`.xrchips .xr-${k} b`)) ?? "0");
+    const t = (await p.textContent(".xrtbl")) ?? "";
+    check("the P&ID is compared with an instrument index, each finding with its cell", (await chip("missing")) >= 2 && (await chip("unknown")) >= 1 && t.includes("Instrument Index!B") && t.includes("ZT-9999"), JSON.stringify([await chip("missing"), await chip("unknown"), t.slice(0, 200)]));
+    check("a review changes nothing in the project", JSON.stringify(await project()) === n0);
+    const shown = (await p.$$(".xrtbl tbody tr")).length;
+    await p.click(".xrchips .xr-unknown"); await p.waitForTimeout(150);
+    check("a chip hides its findings", (await p.$$(".xrtbl tbody tr")).length === shown - (await chip("unknown")));
+    await p.fill(".xrq", "ZT-9999"); await p.waitForTimeout(150);
+    check("typing finds a tag", (await p.$$(".xrtbl tbody tr")).length === 1);
+    await p.fill(".xrq", ""); await p.click(".xrchips .xr-unknown"); await p.waitForTimeout(150);
+    await p.click(".xrtbl tbody tr.link >> nth=0"); await p.waitForTimeout(300);
+    check("a row goes to what it is about on the sheet", (await p.$$(".dsvg .it.sel, .dsvg .ln.sel, .dsvg g.sel")).length >= 1);
+    await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(500);
+    const x = (await inv("exports")).filter(e => e.kind === "crossref").pop();
+    check("the review workbook is written", !!x && parseInt(x.text) > 3000, x?.text);
+    await p.click(".dlg footer .btn:not(.pri)"); await p.waitForTimeout(200); }
+
   // 35c. The package workbook and its new lists (0.11.23).
   await openEx("Compressor package");
   await p.click(".tabs button:text-is('Lists')"); await rb(".ribbon button:has-text('Trips')"); await p.waitForTimeout(400);

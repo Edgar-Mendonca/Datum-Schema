@@ -235,6 +235,35 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             let plan = datum_core::clientlist::plan(&s.doc.p, &bytes, &maps, a["create"].as_bool().unwrap_or(false))?;
             json!(["demo-lists.xlsx", plan])
         }
+        // The P&ID against its documents (0.12.2): the window picks no file here; an instrument
+        // index made from the project's instruments, one service changed, one placeholder, one
+        // tag not drawn.
+        "cross_review" | "cross_review_save" => {
+            let mut wb = rust_xlsxwriter::Workbook::new();
+            let ws = wb.add_worksheet();
+            let e = |x: rust_xlsxwriter::XlsxError| x.to_string();
+            ws.set_name("Instrument Index").map_err(e)?;
+            for (c, h) in ["Item", "Tag No.", "Service", "Range"].iter().enumerate() {
+                ws.write_string(2, c as u16, *h).map_err(e)?;
+            }
+            let tags: Vec<String> = s.doc.p.items.iter().filter(|i| datum_core::symbols::get(&i.sym).is_some_and(|x| x.cat.instrument())).map(|i| s.doc.p.tag_of(i).to_string()).filter(|t| !t.is_empty()).collect();
+            for (k, t) in tags.iter().chain(std::iter::once(&"ZT-9999".to_string())).enumerate() {
+                let r = 3 + k as u32;
+                ws.write_string(r, 0, (k + 1).to_string()).map_err(e)?;
+                ws.write_string(r, 1, t.as_str()).map_err(e)?;
+                ws.write_string(r, 2, format!("Demo service {}", k + 1)).map_err(e)?;
+                ws.write_string(r, 3, if k == 0 { "TBA" } else { "" }).map_err(e)?;
+            }
+            let bytes = wb.save_to_buffer().map_err(e)?;
+            let pfd = a["pfd"].as_bool().unwrap_or(false);
+            let r = datum_core::crossref::review(&s.doc.p, &[("demo-index.xlsx".into(), bytes)], pfd)?;
+            if cmd == "cross_review_save" {
+                let x = datum_core::crossref::xlsx(&s.doc.p, &r)?;
+                s.exports.push(json!({ "kind": "crossref", "what": "", "text": format!("{} bytes", x.len()) }));
+                return Ok(json!("document review.xlsx"));
+            }
+            json!([["demo-index.xlsx"], r])
+        }
         "client_list_fields" => serde_json::to_value(datum_core::clientlist::fields(&s.doc.p, &str_("kind"))).unwrap(),
         "import_list" => {
             // The window picks no file here: the last list exported, with one cell changed by the test.

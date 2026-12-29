@@ -218,6 +218,41 @@ async fn import_client_list(app: AppHandle, st: State<'_, St>, path: Option<Stri
     Ok(Some((path.display().to_string(), plan)))
 }
 
+/// The P&ID against its other documents (0.12.2): the line list, instrument index or equipment
+/// list workbooks chosen (or `paths` again) and, with `pfd`, the PFD. Nothing changes.
+#[tauri::command]
+async fn cross_review(app: AppHandle, st: State<'_, St>, paths: Option<Vec<String>>, pfd: bool) -> R<Option<(Vec<String>, datum_core::crossref::Review)>> {
+    let paths: Vec<PathBuf> = match paths {
+        Some(v) => v.into_iter().map(PathBuf::from).collect(),
+        None => app.dialog().file().add_filter("Line list, instrument index or equipment list (Excel): one or several", &["xlsx"]).blocking_pick_files().unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).collect(),
+    };
+    if paths.is_empty() && !pfd {
+        return Ok(None);
+    }
+    let mut docs = vec![];
+    for path in paths.iter().take(50) {
+        let len = std::fs::metadata(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?.len();
+        if len > doc::MAX_FILE {
+            return Err(format!("{} is too large to read.", path.display()));
+        }
+        let name = path.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        docs.push((name, std::fs::read(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?));
+    }
+    let r = guard(|| datum_core::crossref::review(&st.lock().doc.p, &docs, pfd))?;
+    Ok(Some((paths.iter().map(|p| p.display().to_string()).collect(), r)))
+}
+
+/// The review as a workbook, saved where chosen (0.12.2).
+#[tauri::command]
+async fn cross_review_save(app: AppHandle, st: State<'_, St>, paths: Vec<String>, pfd: bool) -> R<Option<String>> {
+    let Some((_, r)) = cross_review(app.clone(), st.clone(), Some(paths), pfd).await? else { return Ok(None) };
+    let name = st.lock().doc.p.name.clone();
+    let Some(path) = app.dialog().file().add_filter("Excel workbook", &["xlsx"]).set_file_name(format!("{name} document review.xlsx")).blocking_save_file().and_then(|f| f.into_path().ok()) else { return Ok(None) };
+    let bytes = guard(|| datum_core::crossref::xlsx(&st.lock().doc.p, &r))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// The fields a client list's columns can fill, for the mapping editor: (key, label, quantity).
 #[tauri::command]
 fn client_list_fields(st: State<St>, kind: String) -> Vec<(String, String, String)> {
@@ -1246,7 +1281,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, import_client_list, client_list_fields, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply,
-            convert_propose, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
+            convert_propose,
+            cross_review,
+            cross_review_save, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update
         ])
         .run(tauri::generate_context!())

@@ -32,6 +32,9 @@ const HELP: &str = "datum-schema-cli: Datum Schema on the command line
                                        an old DXF, DWG or PDF P&ID as a new live sheet (blocks to symbols by
                                        their names; --map sets one, --map BLOCK= leaves it out);
                                        without --save, lists the blocks and what each becomes
+  against <project> [<list.xlsx> …] [--pfd] [--save <review.xlsx>] [--csv]
+                                       the P&ID against its line list, instrument index, equipment
+                                       list and PFD: same, different, missing or unknown, with the cell
   benchmark                            how well old drawings are read: drawings with known answers,
                                        converted back and scored (docs/BENCHMARK.md)
   examples                             the examples
@@ -247,6 +250,22 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let d = load(need(args, 1, "a project file")?)?;
             write(&d, need(args, 2, "the file to write")?, args)
         }
+        "against" => {
+            // The P&ID against its documents (0.12.2): nothing in the project changes.
+            let d = load(need(args, 1, "a project (.dschema)")?)?;
+            let skip = flag(args, "--save");
+            let mut docs = vec![];
+            for f in args.iter().skip(2).filter(|a| !a.starts_with("--") && Some(a.as_str()) != skip) {
+                let name = Path::new(f).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                docs.push((name, std::fs::read(f).map_err(|e| format!("Could not open {f}: {e}"))?));
+            }
+            let r = datum_core::crossref::review(&d.p, &docs, args.iter().any(|a| a == "--pfd"))?;
+            if let Some(out) = skip {
+                std::fs::write(out, datum_core::crossref::xlsx(&d.p, &r)?).map_err(|e| format!("Could not save {out}: {e}"))?;
+            }
+            let rows: Vec<Vec<String>> = r.findings.iter().filter(|f| f.status != "same").map(|f| vec![f.status.clone(), f.doc.clone(), f.at.clone(), f.tag.clone(), f.field.clone(), f.pid.clone(), f.other.clone(), f.note.clone()]).collect();
+            Ok(format!("{} different, {} missing, {} unknown, {} the same{}\n\n{}", r.different, r.missing, r.unknown, r.same, skip.map(|o| format!("; saved {o}")).unwrap_or_default(), table(&["STATUS", "DOCUMENT", "WHERE", "TAG", "FIELD", "P&ID", "DOCUMENT VALUE", "NOTE"], &rows, csv)))
+        }
         "benchmark" => {
             // How well old drawings are read: every case's score (docs/BENCHMARK.md).
             Ok(datum_core::bench::markdown(&datum_core::bench::run()))
@@ -371,6 +390,11 @@ mod tests {
         assert!(load(&f("conv.dschema")).unwrap().p.items.iter().any(|i| i.sym == "pump_cent"));
         // A PDF too, its drawn bubble and valve recognised.
         std::fs::write(dir.join("old.pdf"), datum_core::pdfin::sample(true)).unwrap();
+        // 0.12.2: the P&ID against its PFD, the review saved.
+        run(&a(&["new", &f("pfd.dschema"), "--example", "pfd"])).unwrap();
+        let x = run(&a(&["against", &f("pfd.dschema"), "--pfd", "--save", &f("review.xlsx")])).unwrap();
+        assert!(x.contains("different") && std::fs::metadata(f("review.xlsx")).unwrap().len() > 2000, "{x}");
+        assert!(run(&a(&["against", &f("pfd.dschema")])).is_err());
         // 0.12.1: reviewed first, then converted as decided.
         let rev: serde_json::Value = serde_json::from_str(&run(&a(&["convert", &f("old.dxf"), "--review"])).unwrap()).unwrap();
         let key = rev["symbols"][0]["key"].as_str().unwrap().to_string();

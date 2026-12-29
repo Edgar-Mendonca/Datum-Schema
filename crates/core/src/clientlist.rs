@@ -60,6 +60,8 @@ pub struct Hit {
     pub sheet: String,
     /// The worksheet row, 1 for the first.
     pub row: usize,
+    /// The column of its tag, line number or tie-in point, 0 for A (0.12.2).
+    pub col: usize,
     pub kind: String,
     /// The row's tag, line number or tie-in point as written.
     pub id: String,
@@ -105,6 +107,28 @@ pub struct Plan {
     /// Values the object already has.
     pub same: usize,
     pub rows: usize,
+    /// Every cell compared with the plant, for the cross-document review (0.12.2).
+    #[serde(skip)]
+    pub cells: Vec<Cell>,
+}
+
+/// One cell of a list compared with the plant (0.12.2): same, different, missing (one side has
+/// no value) or unknown (a placeholder, or a value that cannot be read).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cell {
+    pub sheet: String,
+    /// The worksheet row, 1 for the first, and column, 0 for A.
+    pub row: usize,
+    pub col: usize,
+    pub kind: String,
+    pub obj: u32,
+    pub tag: String,
+    pub label: String,
+    /// The value on the P&ID and in the list, as shown.
+    pub pid: String,
+    pub list: String,
+    pub status: &'static str,
+    pub note: String,
 }
 
 /// Header words to fields: (phrases, key), first hit wins. Phrases are in the words `words` makes
@@ -358,7 +382,7 @@ fn text(d: &Data, k: &str) -> String {
 }
 
 /// The attribute's label and quantity for a class, if the class has it.
-fn attr(p: &Project, class: &str, key: &str) -> Option<(String, String)> {
+pub(crate) fn attr(p: &Project, class: &str, key: &str) -> Option<(String, String)> {
     crate::classes::attrs(Some(p), class).into_iter().find(|a| a.key == key).map(|a| (a.label, a.q))
 }
 
@@ -491,7 +515,7 @@ pub fn plan(p: &Project, bytes: &[u8], maps: &[SheetMap], create: bool) -> Resul
             }
             let id = cell(row, idc);
             let excel_row = ri + 1;
-            let mut hit = Hit { sheet: sheet.clone(), row: excel_row, kind: kind.clone(), id: crate::clip(&id, 120), ..Hit::default() };
+            let mut hit = Hit { sheet: sheet.clone(), row: excel_row, col: idc, kind: kind.clone(), id: crate::clip(&id, 120), ..Hit::default() };
             if id.is_empty() {
                 continue;
             }
@@ -525,21 +549,30 @@ pub fn plan(p: &Project, bytes: &[u8], maps: &[SheetMap], create: bool) -> Resul
                         if not_applicable(&v) {
                             continue;
                         }
+                        let mut cl_ = Cell { sheet: sheet.clone(), row: excel_row, col: c.col, kind: kind.clone(), obj, tag: who.clone(), label: c.header.clone(), list: crate::clip(&v, 200), ..Cell::default() };
                         if v.is_empty() {
                             plan.open += cur.is_none() as usize;
+                            if let (Some(x), Some((label, q))) = (cur, attr(p, &class, key)) {
+                                (cl_.label, cl_.pid, cl_.status, cl_.note) = (label, shown(x, &q, us), "missing", "Blank in the list.".into());
+                                plan.cells.push(cl_);
+                            }
                             continue;
                         }
                         let Some((label, q)) = attr(p, &class, key) else {
+                            plan.cells.push(Cell { status: "unknown", note: "No field on the P&ID for this column.".into(), ..cl_ });
                             let cl = crate::classes::get(&class).map_or(class.clone(), |c| c.label.clone());
                             plan.changes.push(Change { obj, tag: who.clone(), key: key.into(), label: c.header.clone(), new: crate::clip(&v, 200), kind: "bad".into(), note: format!("{cl} has no field for “{}”.", c.header), sheet: sheet.clone(), ..Change::default() });
                             continue;
                         };
                         let old = cur.map(|x| shown(x, &q, us)).unwrap_or_default();
+                        cl_.label = label.clone();
+                        cl_.pid = old.clone();
                         let mut ch = Change { obj, tag: who.clone(), key: key.into(), label, old, new: crate::clip(&v, 200), val: None, kind: String::new(), note: String::new(), sheet: sheet.clone() };
                         if placeholder(&v) {
                             plan.open += 1;
                             ch.kind = "hold".into();
                             ch.note = if cur.is_some() { "A placeholder in the list: the value here is kept.".into() } else { "A placeholder in the list: still open.".into() };
+                            plan.cells.push(Cell { status: "unknown", note: "A placeholder in the list.".into(), ..cl_ });
                             plan.changes.push(ch);
                             continue;
                         }
@@ -552,13 +585,18 @@ pub fn plan(p: &Project, bytes: &[u8], maps: &[SheetMap], create: bool) -> Resul
                                 };
                                 if same {
                                     plan.same += 1;
+                                    plan.cells.push(Cell { status: "same", ..cl_ });
                                     continue;
                                 }
+                                plan.cells.push(if cur.is_none() { Cell { status: "missing", note: "No value on the P&ID.".into(), ..cl_ } } else { Cell { status: "different", ..cl_ } });
                                 ch.new = shown(&val, &q, us);
                                 ch.val = Some(val);
                                 ch.kind = "set".into();
                             }
-                            Err(e) => (ch.kind, ch.note) = ("bad".into(), e),
+                            Err(e) => {
+                                plan.cells.push(Cell { status: "unknown", note: e.clone(), ..cl_ });
+                                (ch.kind, ch.note) = ("bad".into(), e);
+                            }
                         }
                         plan.changes.push(ch);
                     }
