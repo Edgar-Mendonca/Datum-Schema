@@ -207,7 +207,7 @@
       "when": "Now",
       "items": [
         "0.13.0: Python inside the installer, offline, for the scan reader; a scan's words read, so Tags to Place lists its tags (done)",
-        "0.13.1: tags, symbols and lines read from scans as proposals",
+        "0.13.1: tags, symbols and lines read from scans as proposals, reviewed and added as one undo step (done)",
         "0.13.2: a symbol taught once is recognised on every drawing"
       ]
     },

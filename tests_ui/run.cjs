@@ -1211,6 +1211,23 @@ const shots = process.env.SHOTS;
   await rb(".ribbon button:has-text('Tags to Place')"); await p.waitForTimeout(500);
   check("undo takes the words back", !((await p.textContent(".dlg").catch(() => "")) ?? "").includes("PT-101"));
   await p.keyboard.press("Escape"); await p.waitForTimeout(200);
+  // 78b. The scan read as proposals (0.13.1): bubbles, tags and lines reviewed, then added as one step.
+  { const q0 = await project();
+    await rb(".ribbon button:has-text('Read the Scan'):not(:has-text('Text'))"); await p.waitForSelector(".scantbl", { timeout: 15000 });
+    const rows = await p.$$eval(".scantbl tbody tr", trs => trs.map(t => [t.getAttribute("data-what"), t.querySelector("input.scantag").value]));
+    check("a scan is read as proposals: its bubbles and tags, and its lines", rows.some(r => r[0] === "symbol" && r[1] === "PT-101") && rows.some(r => r[0] === "symbol" && r[1] === "V-201") && rows.filter(r => r[0] === "line").length === 2 && rows.some(r => r[0] === "line" && r[1] === '4"-P-1001-A1A'), JSON.stringify(rows));
+    check("a tag the project has already is not proposed", !rows.some(r => r[1] === "FIC-101") && ((await p.textContent(".dlg")) ?? "").includes("in the project already"));
+    check("nothing is added before the review", (await project()).items.length === q0.items.length);
+    await p.$eval(".scantbl tr[data-key^='s|V-201'] input[type=checkbox]", e => e.click());
+    await p.$eval(".scantbl tr[data-key^='s|PT-101'] input.scantag", e => { e.value = "PT-111"; e.dispatchEvent(new Event("input", { bubbles: true })); });
+    await p.click(".dlg footer .btn.pri"); await p.waitForTimeout(600);
+    const q = await project();
+    const tags = q.items.map(i => tagOf(q, i));
+    check("what the review kept is added, as reviewed", tags.includes("PT-111") && !tags.includes("PT-101") && !tags.includes("V-201") && q.lines.length === q0.lines.length + 2, JSON.stringify(tags.slice(-4)));
+    const it = q.items.find(i => tagOf(q, i) === "PT-111");
+    check("each remembers it was read from the scan", !!it && (q.evidence?.[String(it.id)]?.how ?? "").startsWith("read from the scan"));
+    await p.keyboard.press("Control+z"); await p.waitForTimeout(400);
+    check("one undo takes the scan's additions back", (await project()).items.length === q0.items.length && (await project()).lines.length === q0.lines.length); }
   // The scan reader on the Updates page.
   await p.click(".tabs .file"); await p.click(".bs aside button:has-text('Updates')"); await p.click(".scancard button"); await p.waitForSelector(".scancard .scanok", { timeout: 15000 });
   check("the Updates page says the scan reader is ready", ((await p.textContent(".scancard")) ?? "").includes("Ready: Python 3.12"));

@@ -302,7 +302,7 @@ pub(crate) fn tag_like(s: &str) -> bool {
 }
 
 /// Does a text look like a line number (3"-P-1003-A1A, 80-P-1003-A1A)?
-fn number_like(s: &str) -> bool {
+pub(crate) fn number_like(s: &str) -> bool {
     let t = s.trim();
     t.matches('-').count() >= 2 && t.chars().any(|c| c.is_ascii_digit()) && t.chars().any(|c| c.is_ascii_alphabetic()) && t.len() <= 40 && !t.contains(' ')
 }
@@ -1913,7 +1913,7 @@ pub struct Place {
 
 /// The symbol a tag's letters suggest: a symbol with that tag prefix, else an ISA instrument
 /// (a control valve when the letters end in V).
-fn sym_for(tag: &str) -> Option<&'static str> {
+pub(crate) fn sym_for(tag: &str) -> Option<&'static str> {
     let (letters, _, _) = crate::tags::split(tag);
     let l = letters.trim_end_matches(['-', '_', ' ']).to_uppercase();
     if l.is_empty() {

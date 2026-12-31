@@ -13,6 +13,8 @@ struct St {
     doc: Doc,
     opts: Value,
     exports: Vec<Value>,
+    /// The last scan read for review (0.13.1).
+    scan: Option<(u32, datum_core::scan::Read)>,
     /// The drawing scanned for conversion.
     pending: Option<String>,
     pending_name: String,
@@ -270,6 +272,25 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             Ok(py) => worker(&py, &json!({ "cmd": "ping" }))?,
             Err(_) => json!({ "ok": true, "python": "3.12 (recorded)", "opencv": "-", "onnxruntime": "-", "ocr": "1.4", "runtime": 1 }),
         },
+        "scan_propose" => {
+            let sheet = a["sheet"].as_u64().unwrap_or(0) as u32;
+            let url = datum_core::scan::scan_of(&s.doc.p, sheet)?.image_url().unwrap_or_default().to_string();
+            let read: datum_core::scan::Read = match std::env::var("DATUM_PYTHON") {
+                Ok(py) => serde_json::from_value(worker(&py, &json!({ "cmd": "read", "image": url, "shapes": true }))?).map_err(|e| e.to_string())?,
+                Err(_) => datum_core::scan::sample(),
+            };
+            let read = read.checked()?;
+            let prop = datum_core::scan::propose(&s.doc.p, sheet, &read)?;
+            s.scan = Some((sheet, read));
+            serde_json::to_value(prop).unwrap()
+        }
+        "scan_apply" => {
+            let sheet = a["sheet"].as_u64().unwrap_or(0) as u32;
+            let read = s.scan.clone().filter(|x| x.0 == sheet).map(|x| x.1).ok_or("Read the scan first.")?;
+            let decisions: datum_core::convert::Decisions = serde_json::from_value(a["decisions"].clone()).map_err(|e| e.to_string())?;
+            let created = s.doc.apply(datum_core::doc::Op::ScanApply { sheet, read, decisions, base: a["base"].as_u64().unwrap_or(0) as u32 })?;
+            json!(out(s, created, vec![]))
+        }
         "scan_read" => {
             let sheet = a["sheet"].as_u64().unwrap_or(0) as u32;
             let url = datum_core::scan::scan_of(&s.doc.p, sheet)?.image_url().unwrap_or_default().to_string();
@@ -498,7 +519,7 @@ fn main() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist");
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("port in use");
     let opts = json!({ "autosave": 0, "beta": false, "theme": "light", "openLast": false, "units": "SI", "grid": true, "paper": "sheet", "company": "", "defaults": null });
-    let mut st = St { doc: Doc::new(Project::new()), opts, exports: vec![], pending: None, pending_name: String::new(), pick: None, many: vec![] };
+    let mut st = St { doc: Doc::new(Project::new()), opts, exports: vec![], pending: None, pending_name: String::new(), pick: None, many: vec![], scan: None };
     println!("ready on {port}");
     for stream in listener.incoming().flatten() {
         let mut r = BufReader::new(&stream);

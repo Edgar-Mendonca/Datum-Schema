@@ -644,6 +644,45 @@ async fn scan_read(app: AppHandle, st: State<'_, St>, sheet: u32) -> R<(Out, usi
     })
 }
 
+/// The last scan read for review (0.13.1): its sheet and what the reader found.
+static PENDING_SCAN: Mutex<Option<(u32, datum_core::scan::Read)>> = Mutex::new(None);
+
+/// Reads the scan behind a sheet (words, strokes, circles) and proposes what it holds, for review;
+/// nothing changes until `scan_apply`.
+#[tauri::command]
+async fn scan_propose(app: AppHandle, st: State<'_, St>, sheet: u32) -> R<datum_core::scan::Proposal> {
+    let url = datum_core::scan::scan_of(&st.lock().doc.p, sheet)?.image_url().unwrap_or_default().to_string();
+    doing(&app, Some("reading the scan"));
+    let a2 = app.clone();
+    let got = tauri::async_runtime::spawn_blocking(move || {
+        let s = a2.state::<ScanEngine>();
+        let mut py = s.0.lock().unwrap_or_else(|e| e.into_inner());
+        py.ask(&a2, &serde_json::json!({ "cmd": "read", "image": url, "shapes": true }))
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    doing(&app, None);
+    let read: datum_core::scan::Read = serde_json::from_value(got?).map_err(|e| format!("The scan reader's answer could not be read: {e}"))?;
+    let read = read.checked()?;
+    let prop = guard(|| datum_core::scan::propose(&st.lock().doc.p, sheet, &read))?;
+    *PENDING_SCAN.lock().unwrap_or_else(|e| e.into_inner()) = Some((sheet, read));
+    Ok(prop)
+}
+
+/// Adds what the review kept from the scan last read (Op::ScanApply, one undo step).
+#[tauri::command]
+fn scan_apply(st: State<St>, sheet: u32, decisions: datum_core::convert::Decisions, base: u32) -> R<Out> {
+    let read = PENDING_SCAN.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|x| x.0 == sheet).map(|x| x.1).ok_or("Read the scan first.")?;
+    guard(|| {
+        let mut a = st.lock();
+        let created = a.doc.apply(Op::ScanApply { sheet, read, decisions, base })?;
+        let mut o = out(&a);
+        o.created = created;
+        Ok(o)
+    })
+}
+
 /// Stops a conversion between pages; nothing is converted.
 #[tauri::command]
 fn convert_cancel() {
@@ -1333,6 +1372,8 @@ fn main() {
             convert_propose,
             scan_engine,
             scan_read,
+            scan_propose,
+            scan_apply,
             cross_review,
             cross_review_save, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update

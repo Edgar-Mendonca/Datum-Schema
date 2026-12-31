@@ -1600,3 +1600,9 @@ button.link { background: none; border: 0; padding: 0; color: var(--blue); curso
 .couttbl tr.out.off td, .couttbl tr.out.none td { opacity: .6; }
 .scancard { margin-top: 14px; max-width: 560px; }
 .scancard .scanok { color: #2e7d32; }
+
+/* A scan read as proposals (0.13.1). */
+.scanrev { max-height: 52vh; overflow: auto; }
+.scantbl select { max-width: 240px; }
+.scantbl input.scantag { width: 12em; }
+.scantbl tr.off td { opacity: .5; }

@@ -141,6 +141,9 @@ pub enum Op {
     ConvertReviewed { convert: Box<Op>, #[serde(default)] decisions: crate::convert::Decisions, base: u32 },
     /// The words the scan reader found in the scan behind a sheet, kept with it (0.13.0).
     ScanText { sheet: u32, read: crate::scan::Read },
+    /// What a scan was read to hold, as reviewed (0.13.1): every proposal not left out, with the
+    /// tags and symbols decided, onto the project as it was reviewed (`base`, its next id).
+    ScanApply { sheet: u32, read: crate::scan::Read, #[serde(default)] decisions: crate::convert::Decisions, base: u32 },
     ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default, skip_serializing_if = "Option::is_none")] pages: Option<Vec<usize>>, #[serde(default)] look: crate::convert::Look },
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
@@ -974,6 +977,9 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
         }
         Op::ScanText { sheet, read } => {
             crate::scan::set_words(p, sheet, read)?;
+        }
+        Op::ScanApply { sheet, read, decisions, base } => {
+            crate::scan::apply(p, sheet, read, &decisions, base, created)?;
         }
         Op::ConvertDxf { text, name, map, pages, look } => {
             crate::convert::convert_as(p, &text, &name, &map, pages.as_deref(), look, created)?;

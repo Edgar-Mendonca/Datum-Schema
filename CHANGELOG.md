@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.1 — 2026-12-31
+
+A scanned P&ID read as proposals: its bubbles, tags and lines.
+
+**Read the Scan.** Sheets › Read the Scan reads the scan behind a sheet with the scan reader (offline) and proposes what it holds: instrument bubbles (a circle with the letters over the number inside) as instruments with their tags, tags written beside equipment and valves as the symbols their letters suggest, and straight lines as process lines (a dashed line read in pieces as one signal line), each numbered from a line number written along it. Strokes along the frame, shorter than 8 mm, or belonging to a bubble's outline are left out, and so are tags the project has already; the message says how many.
+
+**Reviewed before it goes in.** The proposals come as a list, those to look at first: a word read with low confidence, or a symbol placed at its tag rather than its drawing (a tag beside equipment says what it names, not where its outline is: move the symbol onto it). Untick one to leave it out, type another tag or line number, or choose another symbol; Add puts them all in as one step, and one undo takes them back. Lines' ends are joined to the symbols and lines they meet. If the project changed since the scan was read, nothing is added and you are asked to read it again.
+
+**Where it came from.** Each symbol and line added remembers it was read from the scan: the Inspector's Converted from says how (a bubble with PT over 101, a drawn line with its line number beside it), and Show where outlines the spot on the scan.
+
+A scan can be read wrongly: check the sheet against the picture before issuing it.
+
 ## 0.13.0 — 2026-12-31
 
 The scan reader: Python inside the installer, with no internet needed.
