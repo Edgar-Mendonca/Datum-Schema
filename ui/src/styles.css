@@ -1598,3 +1598,5 @@ button.link { background: none; border: 0; padding: 0; color: var(--blue); curso
 .couttbl tr.out.fail .ostat { color: #c62828; font-weight: 600; }
 .couttbl tr.out.unknown .ostat { color: #b26a00; }
 .couttbl tr.out.off td, .couttbl tr.out.none td { opacity: .6; }
+.scancard { margin-top: 14px; max-width: 560px; }
+.scancard .scanok { color: #2e7d32; }

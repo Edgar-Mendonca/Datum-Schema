@@ -63,6 +63,7 @@ pub mod register;
 pub mod reports;
 pub mod rules;
 pub mod safety;
+pub mod scan;
 pub mod sizing;
 pub mod specs;
 pub mod streamsin;

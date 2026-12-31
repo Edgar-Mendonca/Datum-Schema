@@ -12,6 +12,18 @@ multiversion_no_op (each MIT or Apache-2.0). Converted drawings are identified b
 an SQLite database (SQLite is in the public domain, https://sqlite.org/copyright.html), read and written
 with rusqlite (MIT), which builds SQLite into the app.
 
+The Windows installer bundles the scan reader (0.13.0): a Python runtime and these libraries,
+each under its own licence, used unmodified and run on the computer with no internet:
+- CPython 3.12, embeddable (Python Software Foundation License, https://www.python.org)
+- RapidOCR for ONNX Runtime, rapidocr_onnxruntime (Apache-2.0, https://github.com/RapidAI/RapidOCR),
+  with the text detection and recognition models it ships (PaddleOCR models, Apache-2.0)
+- ONNX Runtime (MIT, https://onnxruntime.ai), with flatbuffers (Apache-2.0), protobuf
+  (BSD-3-Clause) and packaging (Apache-2.0 or BSD-2-Clause)
+- OpenCV, headless build (Apache-2.0, https://opencv.org)
+- NumPy (BSD-3-Clause, with parts under 0BSD, MIT and CC0-1.0, https://numpy.org)
+- pyclipper (MIT), Shapely (BSD-3-Clause), six (MIT), PyYAML (MIT), tqdm (MPL-2.0 and MIT)
+- Pillow (MIT-CMU, the historical PIL permissive licence, https://python-pillow.org)
+
 The symbols are Datum Schema's own vector drawings, following the conventions of the public
 symbol standards ISO 10628-2 (equipment, valves, fittings and lines) and ISA-5.1 (instrument
 bubbles and letter codes). No symbol library from other software is copied.

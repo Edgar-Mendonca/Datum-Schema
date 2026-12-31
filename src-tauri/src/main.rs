@@ -1,6 +1,8 @@
 //! Datum Schema desktop shell: owns the open project, files, options and recovery, and talks to
 //! the window. All calculation is in `datum-core`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod py;
+mod runtime;
 mod update;
 
 use datum_core::doc::{self, Doc, Op};
@@ -45,6 +47,9 @@ struct App {
 }
 
 struct St(Mutex<App>);
+
+/// The scan reader's Python worker (0.13.0), started when first asked.
+struct ScanEngine(Mutex<py::Py>);
 
 impl St {
     /// A command that panicked must not lock every later one out, so a poisoned lock is reused.
@@ -594,6 +599,49 @@ async fn convert_propose(app: AppHandle, st: State<'_, St>, map: std::collection
     datum_core::convert::on_progress(None);
     doing(&app, None);
     job.map_err(|e| e.to_string()).and_then(|r| r)
+}
+
+/// The scan reader (0.13.0): started (and, the first time, unpacked) if it is not running, then
+/// its versions; or why it cannot run.
+#[tauri::command]
+async fn scan_engine(app: AppHandle) -> R<serde_json::Value> {
+    let a2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = a2.state::<ScanEngine>();
+        let mut py = s.0.lock().unwrap_or_else(|e| e.into_inner());
+        py.ask(&a2, &serde_json::json!({ "cmd": "ping" })).map(|mut v| {
+            v["runtime"] = serde_json::json!(runtime::number());
+            v
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Reads the words of the scan behind a sheet with the scan reader and keeps them with it
+/// (Op::ScanText, one undo step): Tags to Place then lists the tags the project lacks.
+#[tauri::command]
+async fn scan_read(app: AppHandle, st: State<'_, St>, sheet: u32) -> R<(Out, usize)> {
+    let url = datum_core::scan::scan_of(&st.lock().doc.p, sheet)?.image_url().unwrap_or_default().to_string();
+    doing(&app, Some("reading the scan"));
+    let a2 = app.clone();
+    let got = tauri::async_runtime::spawn_blocking(move || {
+        let s = a2.state::<ScanEngine>();
+        let mut py = s.0.lock().unwrap_or_else(|e| e.into_inner());
+        py.ask(&a2, &serde_json::json!({ "cmd": "read", "image": url, "shapes": false }))
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    doing(&app, None);
+    let read: datum_core::scan::Read = serde_json::from_value(got?).map_err(|e| format!("The scan reader's answer could not be read: {e}"))?;
+    let read = read.checked()?;
+    let n = read.words.len();
+    guard(|| {
+        let mut a = st.lock();
+        a.doc.apply(Op::ScanText { sheet, read })?;
+        Ok((out(&a), n))
+    })
 }
 
 /// Stops a conversion between pages; nothing is converted.
@@ -1266,6 +1314,7 @@ fn main() {
             let mut doc = Doc::new(p);
             doc.user = a.doc.user.clone();
             app.manage(St(Mutex::new(App { doc, ..a })));
+            app.manage(ScanEngine(Mutex::new(py::Py::default())));
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -1282,6 +1331,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             state, apply, history, changes, datasheet, datasheets_all, import_datasheets, import_streams, import_list, import_client_list, client_list_fields, fixes, nozzles, sheet_manager, isolation, test_packs, handover_summary, convert_scan, convert_apply,
             convert_propose,
+            scan_engine,
+            scan_read,
             cross_review,
             cross_review_save, convert_cancel, report_sources, report_preview, arrangement_starter, register_read, register_file, loops, loop_diagram, layout_rows, cause_effect, import_dexpi, libraries, builtin_sets, legend_scan, library_save, codes_saved, codes_save, codes_delete, codes_read, library_validate, symbol_draw, symbol_svg, library_delete, library_export, library_import, port_at, symbol_like, underlay_import, underlay_svg, underlay_rest, sheet_drawing, pick_shape, drawing_shapes, draft_snap, draft_preview, tags_to_place, send, sheet_compare, title_preview, title_standard, spec_starter, specs_csv, todo, calc_sheets, sizing, comments_import, derived, list, views, examples_list, new_project, library, unit_table, open, save, save_file, export,
             options, set_options, autosave, recovery, recover, recent, startup_file, open_url, version, quit, check_update, install_update

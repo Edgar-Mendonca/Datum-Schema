@@ -139,6 +139,8 @@ pub enum Op {
     /// A conversion reviewed before it goes in (0.12.1): `convert` (ConvertDxf or ConvertMany)
     /// with the engineer's decisions, onto the project as it was reviewed (`base`, its next id).
     ConvertReviewed { convert: Box<Op>, #[serde(default)] decisions: crate::convert::Decisions, base: u32 },
+    /// The words the scan reader found in the scan behind a sheet, kept with it (0.13.0).
+    ScanText { sheet: u32, read: crate::scan::Read },
     ConvertDxf { text: String, #[serde(default)] name: String, #[serde(default)] map: std::collections::BTreeMap<String, String>, #[serde(default, skip_serializing_if = "Option::is_none")] pages: Option<Vec<usize>>, #[serde(default)] look: crate::convert::Look },
     /// Place the tags read from the old drawing behind a sheet that the project lacks (only those
     /// named; none: all), each as the symbol its letters suggest.
@@ -969,6 +971,9 @@ fn exec(p: &mut Project, op: Op, created: &mut Vec<u32>) -> Result<(), String> {
                 return Err("Only a conversion can be reviewed.".into());
             }
             crate::convert::with_decisions(&decisions, || exec(p, *convert, created))?;
+        }
+        Op::ScanText { sheet, read } => {
+            crate::scan::set_words(p, sheet, read)?;
         }
         Op::ConvertDxf { text, name, map, pages, look } => {
             crate::convert::convert_as(p, &text, &name, &map, pages.as_deref(), look, created)?;

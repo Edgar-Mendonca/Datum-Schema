@@ -264,6 +264,24 @@ fn call(s: &mut St, cmd: &str, a: &Value) -> Result<Value, String> {
             }
             json!([["demo-index.xlsx"], r])
         }
+        // The scan reader (0.13.0): the real worker when DATUM_PYTHON names a Python with its
+        // libraries, else a recorded reading of the test drawing.
+        "scan_engine" => match std::env::var("DATUM_PYTHON") {
+            Ok(py) => worker(&py, &json!({ "cmd": "ping" }))?,
+            Err(_) => json!({ "ok": true, "python": "3.12 (recorded)", "opencv": "-", "onnxruntime": "-", "ocr": "1.4", "runtime": 1 }),
+        },
+        "scan_read" => {
+            let sheet = a["sheet"].as_u64().unwrap_or(0) as u32;
+            let url = datum_core::scan::scan_of(&s.doc.p, sheet)?.image_url().unwrap_or_default().to_string();
+            let read: datum_core::scan::Read = match std::env::var("DATUM_PYTHON") {
+                Ok(py) => serde_json::from_value(worker(&py, &json!({ "cmd": "read", "image": url, "shapes": false }))?).map_err(|e| e.to_string())?,
+                Err(_) => datum_core::scan::sample(),
+            };
+            let read = read.checked()?;
+            let n = read.words.len();
+            let created = s.doc.apply(datum_core::doc::Op::ScanText { sheet, read })?;
+            json!([out(s, created, vec![]), n])
+        }
         "client_list_fields" => serde_json::to_value(datum_core::clientlist::fields(&s.doc.p, &str_("kind"))).unwrap(),
         "import_list" => {
             // The window picks no file here: the last list exported, with one cell changed by the test.
@@ -520,4 +538,16 @@ fn main() {
         let _ = write!(w, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
         let _ = w.write_all(&bytes);
     }
+}
+
+/// One request to the scan reader worker (py/worker.py) with the Python named: its answer.
+fn worker(python: &str, q: &Value) -> Result<Value, String> {
+    use std::io::{BufRead, Write};
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../py/worker.py");
+    let mut c = std::process::Command::new(python).arg("-X").arg("utf8").arg(script).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    writeln!(c.stdin.take().ok_or("no stdin")?, "{q}").map_err(|e| e.to_string())?;
+    let lines: Vec<String> = std::io::BufReader::new(c.stdout.take().ok_or("no stdout")?).lines().map_while(Result::ok).collect();
+    let _ = c.wait();
+    let r: Value = serde_json::from_str(lines.get(1).ok_or("the scan reader gave no answer")?).map_err(|e| e.to_string())?;
+    if r["ok"] == true { Ok(r) } else { Err(r["error"].as_str().unwrap_or("failed").to_string()) }
 }

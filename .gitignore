@@ -5,3 +5,6 @@
 /tests_ui/fixture.json
 /tests_ui/shots
 .claude/worktrees/
+src-tauri/runtime.zip
+__pycache__/
+*.pyc

@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "resources": {
+      "../py/worker.py": "py/worker.py",
+      "../py/datum_scan/*.py": "py/datum_scan/",
+      "runtime.zip": "runtime.zip"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "displayLanguageSelector": false,
+        "compression": "lzma"
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+# Bundled with Datum Schema's scan reader (pinned; the release workflow installs these into the
+# embedded Python 3.12, with no internet needed afterwards). Bump py/runtime.txt whenever this
+# list changes. The OCR package is installed without its own dependency list (it names the
+# desktop OpenCV build; the headless one below is the same library without a window system).
+rapidocr_onnxruntime==1.4.4
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.6.0
+pyclipper==1.4.0
+shapely==2.2.0
+six==1.17.0
+pyyaml==6.0.5
+pillow==13.0.0
+tqdm==4.70.2
+flatbuffers==26.12.11
+packaging==26.4
+protobuf==7.37.1

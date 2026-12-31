@@ -105,6 +105,24 @@ jobs:
           cargo build -q -p datum-core --example cadjson
           python3 scripts/dxf_render_check.py cad-files/out
 
+  # The scan reader (0.13.0): the pinned libraries on Python 3.12, as the installer bundles them,
+  # read the test drawing; with no network once installed.
+  scanreader:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: "The pinned libraries (the OCR package without its own list, which names the desktop OpenCV)"
+        run: |
+          python -m pip install --only-binary=:all: --no-deps rapidocr_onnxruntime==$(grep -m1 '^rapidocr_onnxruntime==' py/requirements.txt | cut -d= -f3)
+          grep -v '^rapidocr_onnxruntime==' py/requirements.txt > rest.txt
+          python -m pip install --only-binary=:all: -r rest.txt
+      - name: "Read the test drawing, with no network"
+        # Sockets are taken away first: the OCR models must load from the package, never a download.
+        run: HOME=/nonexistent python -X utf8 -c "import socket; socket.socket = socket.create_connection = None; import runpy; runpy.run_path('py/tests/test_read.py', run_name='__main__')"
+
   # Licences, security advisories and crate sources (deny.toml).
   deny:
     runs-on: ubuntu-latest

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.13.0 — 2026-12-31
+
+The scan reader: Python inside the installer, with no internet needed.
+
+**The scan reader.** The installer now carries a Python runtime (embeddable CPython 3.12) with an OCR library and its models, OpenCV and NumPy. It is unpacked once on your computer, the first time a scan is read (a moment, with a progress message), and never downloads anything: it works with no internet. A reinstall or update unpacks it again only when its libraries change. The engine stays in Rust: the reader only finds words, straight strokes and circles in the picture, and the engine checks everything it sends back before using it.
+
+**Read the Scan's Text.** Sheets › Read the Scan's Text reads the words in the scan behind a sheet and keeps them with it, as one undo step. Tags to Place then lists the scan's tags the project lacks (an instrument bubble's letters and number joined), as it does for a PDF page, to place as the symbols their letters suggest. Reading again replaces the words. Words read from a scan can be wrong: check each tag against the picture before placing it.
+
+**The Updates page** says whether the scan reader is ready, with its Python and library versions (Check the scan reader).
+
+**Tested.** A CI job installs the pinned libraries on Python 3.12 and reads a test drawing with sockets taken away, so the models must load from the package; the release build does the same with the very Python it ships. The engine's tests read the reader's recorded answer, and hostile answers (text with separators, positions outside the picture, no size) are cleaned or refused.
+
+The installer is larger than before (the runtime is about 300 MB unpacked).
+
 ## 0.12.3 — 2026-12-29
 
 Every check says what it found, and how much it could check.

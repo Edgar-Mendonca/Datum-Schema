@@ -1,5 +1,6 @@
 // File (backstage): home with examples and recent projects, export, print, options (including the
 // check rules and hydraulic limits), roadmap, updates. From Datum Plan by way of Datum Pipe.
+import { ScanCard } from "./scan";
 import { LibrariesPage, StandardSec } from "./libraries";
 import { LayoutSec } from "./datasheet";
 import { TitleBlockSec } from "./titleblock";
@@ -318,7 +319,7 @@ export const Backstage = () => (
       <Show when={backstage() === "roadmap"}><RoadmapPage /></Show>
       <Show when={backstage() === "libraries"}><LibrariesPage /></Show>
       <Show when={backstage() === "guide"}><GuidePage /></Show>
-      <Show when={backstage() === "about"}><div class="about"><h1>Updates</h1><UpdateCard /><p><button class="btn" onClick={() => D.shortcuts()}>Keyboard shortcuts</button></p></div></Show>
+      <Show when={backstage() === "about"}><div class="about"><h1>Updates</h1><UpdateCard /><ScanCard /><p><button class="btn" onClick={() => D.shortcuts()}>Keyboard shortcuts</button></p></div></Show>
     </section>
   </div>
 );

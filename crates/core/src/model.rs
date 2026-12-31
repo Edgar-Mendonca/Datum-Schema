@@ -256,6 +256,10 @@ impl Underlay {
         }
         format!("{h:016x}")
     }
+    /// A picture underlay's data URL (0.13.0: what the scan reader reads).
+    pub fn image_url(&self) -> Option<&str> {
+        image_parts(&self.draw).map(|x| x.0)
+    }
     /// A scanned drawing (a picture) rather than shapes.
     pub fn is_image(&self) -> bool {
         self.draw.starts_with(IMAGE)

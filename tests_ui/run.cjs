@@ -1200,6 +1200,21 @@ const shots = process.env.SHOTS;
   await p.waitForSelector(".dsvg .underlay image");
   check("a scan goes behind the sheet as a picture", ((await p.getAttribute(".dsvg .underlay image", "href")) ?? "").startsWith("data:image/png;base64,"));
   await p.keyboard.press("Escape"); await p.waitForTimeout(200);
+  // 78a. The scan's words read (0.13.0): kept with it, Tags to Place lists its tags; one undo.
+  await rb(".ribbon button:has-text(\"Read the Scan's Text\")"); await p.waitForSelector(".dlg table", { timeout: 15000 });
+  { const t = (await p.textContent(".dlg table")) ?? "";
+    check("a scan's words are read, and Tags to Place lists its tags", ["PT-101", "V-201"].every(x => t.includes(x)), t.slice(0, 200));
+    check("a tag the project has already (FIC-101, placed above) is not listed again", !t.includes("FIC-101"));
+    check("the picture stays behind the sheet", ((await p.getAttribute(".dsvg .underlay image", "href")) ?? "").startsWith("data:image/png;base64,")); }
+  await p.click(".dlg footer .btn:not(.pri)"); await p.waitForTimeout(200);
+  await p.keyboard.press("Control+z"); await p.waitForTimeout(400);
+  await rb(".ribbon button:has-text('Tags to Place')"); await p.waitForTimeout(500);
+  check("undo takes the words back", !((await p.textContent(".dlg").catch(() => "")) ?? "").includes("PT-101"));
+  await p.keyboard.press("Escape"); await p.waitForTimeout(200);
+  // The scan reader on the Updates page.
+  await p.click(".tabs .file"); await p.click(".bs aside button:has-text('Updates')"); await p.click(".scancard button"); await p.waitForSelector(".scancard .scanok", { timeout: 15000 });
+  check("the Updates page says the scan reader is ready", ((await p.textContent(".scancard")) ?? "").includes("Ready: Python 3.12"));
+  await p.click(".bs .back"); await p.waitForTimeout(300);
 
   // 79. The layout (0.11.3): one rail on the left opening one panel at a time, nothing on the right;
   // the lists under the drawing linked both ways with it; a list moved to its own tab and back; the
