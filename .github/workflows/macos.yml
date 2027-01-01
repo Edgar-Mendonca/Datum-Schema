@@ -1,0 +1,24 @@
+name: macOS
+# The engine and the app build and pass their tests on macOS too. Kept out of CI (ci.yml) because
+# macOS runners are often not free: a job left waiting is cancelled and marked the push failed with
+# nothing wrong. Runs weekly, and from the Actions tab (Run workflow) whenever wanted.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ui
+      - run: cargo test --workspace

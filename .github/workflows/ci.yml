@@ -135,7 +135,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # macOS runs in macos.yml (weekly and on demand): its runners are often not free, and a
+        # job left waiting is cancelled, which marked every push red with nothing wrong (0.13.1).
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
