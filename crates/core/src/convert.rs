@@ -1078,6 +1078,15 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         }
         let drawn_tag = tag.is_some() || same.is_some();
         if exec_op(p, Op::AddItem { item, on: None, tag: tag.unwrap_or_default(), obj: same }, &mut o).is_ok() {
+            // A conversion reads tags, never makes them up (0.13.2): a symbol with no tag on the
+            // drawing has none here, not the next free number.
+            if !drawn_tag {
+                if let Some(obj) = o.first().and_then(|id| p.item(*id)).map(|it| it.obj) {
+                    if let Some(ob) = p.obj_mut(obj) {
+                        ob.tag.clear();
+                    }
+                }
+            }
             rep.symbols += 1;
             if let Some(it) = o.first().and_then(|id| p.item(*id)) {
                 let how = if block.starts_with(crate::recognise::SHAPE) { "a shape drawn as lines, recognised by its form".to_string() } else { format!("the block {}", crate::clip(block, 80)) };
@@ -1145,7 +1154,18 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         if ["BOUNDARY", "ZONE", "LIMIT", "MATCH LINE"].iter().any(|w| up.contains(w)) {
             continue;
         }
-        let kind = if ["SIGNAL", "ELECTRIC", "SOFTWARE", "DATA LINK"].iter().any(|w| up.contains(w)) { if up.contains("PNEUMATIC") { Kind::Pneumatic } else { Kind::Electric } } else { kind_of(layer) };
+        let mut kind = if ["SIGNAL", "ELECTRIC", "SOFTWARE", "DATA LINK"].iter().any(|w| up.contains(w)) { if up.contains("PNEUMATIC") { Kind::Pneumatic } else { Kind::Electric } } else { kind_of(layer) };
+        // Its line type, where neither the legend nor the layer says (0.13.2): dashes are an
+        // electrical signal (ISA-5.1); a dash with dots between (a boundary, a centre line) is
+        // not a line of the plant.
+        let dash = &d.style(i).dash;
+        if service.is_none() && kind == Kind::Major && !dash.is_empty() && !["PROCESS", "PIPE", "MAJOR"].iter().any(|w| layer.to_uppercase().contains(w)) {
+            let longest = dash.iter().fold(0.0_f32, |a, v| a.max(v.abs()));
+            if dash.iter().any(|v| v.abs() < 0.2 * longest) {
+                continue;
+            }
+            kind = Kind::Electric;
+        }
         let pts: Vec<[f64; 2]> = simplify(&pts.iter().map(|q| to(*q)).collect::<Vec<_>>());
         if pts.len() >= 2 {
             if let Some(sv) = service.filter(|_| kind.process()) {
@@ -1206,7 +1226,17 @@ fn convert_one(p: &mut Project, mut d: dxfin::Dxf, mut notes: Vec<String>, name:
         let ends = |c: &[[f64; 2]]| [c[0], c[c.len() - 1]];
         // An end on the edge of equipment drawn as a box is a pipe to it too.
         let on_box = |e: [f64; 2]| boxes.iter().any(|(_, b)| { let m = 1.5; e[0] > b[0] - m && e[0] < b[2] + m && e[1] > b[1] - m && e[1] < b[3] + m && (e[0] - b[0]).abs().min((e[0] - b[2]).abs()).min((e[1] - b[1]).abs()).min((e[1] - b[3]).abs()) < m });
-        let mut ok: Vec<bool> = chains.iter().map(|c| ends(&c.0).iter().any(|e| ports.iter().any(|(q, m)| on_axis(*e, *q, *m)) || on_box(*e)) || numbers.iter().any(|q| near_seg(&c.0, *q, 6.0))).collect();
+        // A package's boundary (a dash-dot outline, 0.13.2): a pipe ending on it enters the package.
+        let bounds: Vec<Vec<[f64; 2]>> = d.ents.iter().enumerate().filter_map(|(i, e)| match e {
+            Ent::Poly { pts, closed, .. } if pts.len() >= 2 => {
+                let dash = &d.style(i).dash;
+                let longest = dash.iter().fold(0.0_f32, |a, v| a.max(v.abs()));
+                (!dash.is_empty() && dash.iter().any(|v| v.abs() < 0.2 * longest)).then(|| { let mut q: Vec<[f64; 2]> = pts.iter().map(|x| to(*x)).collect(); if *closed { q.push(q[0]); } q })
+            }
+            _ => None,
+        }).collect();
+        let on_bound = |e: [f64; 2]| bounds.iter().any(|b| near_seg(b, e, 1.5));
+        let mut ok: Vec<bool> = chains.iter().map(|c| ends(&c.0).iter().any(|e| ports.iter().any(|(q, m)| on_axis(*e, *q, *m)) || on_box(*e) || on_bound(*e)) || numbers.iter().any(|q| near_seg(&c.0, *q, 6.0))).collect();
         // Spread from the accepted ones: an end on an accepted pipe's side or end.
         let cell = |q: [f64; 2]| ((q[0] / 8.0).floor() as i64, (q[1] / 8.0).floor() as i64);
         let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();

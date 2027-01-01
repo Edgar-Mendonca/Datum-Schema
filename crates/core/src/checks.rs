@@ -428,6 +428,8 @@ pub fn run(p: &Project, net: &Net, hyd: &[Option<Hyd>]) -> Vec<Issue> {
         for it in p.items.iter().filter(|i| pid(i)) {
             let Some(s) = sym(it) else { continue };
             let ports: Vec<u8> = match s.cat {
+                // Equipment whose kind is not set (a plain box, 0.13.2): no telling what it needs.
+                Cat::Vessel if it.base_key() == "equip_box" => continue,
                 Cat::Vessel => (0..s.ports.len() as u8).collect(),
                 Cat::Heat if it.base_key().starts_with("hx_") || it.base_key() == "jacketed" => s.ports.iter().enumerate().filter(|(_, x)| x.name.starts_with("shell") || x.name.starts_with("vapour") || x.name.starts_with("liquid") || !it.base_key().starts_with("hx_")).map(|(k, _)| k as u8).collect(),
                 _ => continue,

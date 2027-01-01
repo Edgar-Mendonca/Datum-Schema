@@ -203,41 +203,55 @@
     },
     {
       "v": "0.13",
-      "title": "Reading scans",
+      "title": "Recognition",
       "when": "Now",
       "items": [
         "0.13.0: Python inside the installer, offline, for the scan reader; a scan's words read, so Tags to Place lists its tags (done)",
         "0.13.1: tags, symbols and lines read from scans as proposals, reviewed and added as one undo step (done)",
-        "0.13.2: a symbol taught once is recognised on every drawing"
+        "0.13.2: drawings made of plain lines read right: equipment drawn as boxes, pipes to package boundaries, dashed signals, tie-in connections, off-page arrows joined, no tag or sheet number made up (done)",
+        "0.13.3: the scan reader on real scans: large sheets read in tiles, text written along pipes, skewed and faint scans cleaned first",
+        "0.13.4: more read from drawings and scans: sloped lines, junction dots, crossings and flow arrows on scans, scanned PDFs, equipment drawn as any outline",
+        "0.13.5: a symbol taught once is recognised on every drawing and scan; progress and Cancel while reading, and the command line"
       ]
     },
     {
       "v": "0.14",
-      "title": "The family and safety studies",
+      "title": "CAD first",
       "when": "Later",
       "items": [
-        "0.14.0: the whole plant sent to Datum Sim for operator screens and simulation",
-        "0.14.1: HAZOP as a full study with its team, risk matrix and actions",
-        "0.14.2: DEXPI compared by meaning, with a report of anything not carried"
+        "0.14.0: every DXF, DWG and PDF opens exactly as drawn, with its layers, nothing converted until asked",
+        "0.14.1: simple CAD editing for small jobs: select, move, copy, delete, stretch, edit text, layers, snaps, undo"
       ]
     },
     {
       "v": "0.15",
-      "title": "Ready for 3D",
+      "title": "Create Environment",
       "when": "Later",
       "items": [
-        "0.15.0: recorded steps replayed, and design variants: a working copy compared and merged back",
-        "0.15.1: a plant package for 3D modelling: equipment with its datasheet values and nozzles, each line with its ends, size, spec, insulation and components in order, in an open, documented format",
-        "0.15.2: a P&ID compared with a 3D model's or isometric's data: missing items, sizes and order along each line, and how much is modelled"
+        "0.15.0: Create Environment for a project (tag and line-number rules, codes, pipe specs, title block, line types, required data), saved as a seed to start the next project from",
+        "0.15.1: the client's legend taught into the environment: each symbol, what it is and where it connects",
+        "0.15.2: the client's tag lists loaded into the environment, so the plant exists before it is drawn"
       ]
     },
     {
       "v": "0.16",
-      "title": "Teams",
+      "title": "Convert step by step, lists and AI Link",
       "when": "Later",
       "items": [
-        "0.16.0: document status (for review, approval, construction), approvals and transmittals",
-        "0.16.1: working together with no server, no login and no telemetry: sheets claimed and tag ranges reserved in a shared folder, changes sent as packages and merged with a preview"
+        "0.16.0: convert an area or a sheet with the environment: done, not done and in doubt shown in colour",
+        "0.16.1: every list as a spreadsheet tab, with formulas, read live from the drawing",
+        "0.16.2: lists and empty templates to Excel and back by their headings, with a preview",
+        "0.16.3: AI Link: any MCP assistant works on the open project, one undo step per change, installed from one file"
+      ]
+    },
+    {
+      "v": "0.17",
+      "title": "The family, safety, 3D and teams",
+      "when": "Later",
+      "items": [
+        "the whole plant sent to Datum Sim; HAZOP as a full study; DEXPI compared by meaning",
+        "recorded steps and design variants; a plant package for 3D modelling; a P&ID compared with 3D data",
+        "document status, approvals and transmittals; working together through a shared folder"
       ]
     },
     {

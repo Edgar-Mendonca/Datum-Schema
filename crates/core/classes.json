@@ -17,6 +17,9 @@
    "name": "Equipment",
    "label": "Equipment",
    "parent": "PlantItem",
+   "symbols": [
+    "equip_box"
+   ],
    "attributes": [
     {
      "key": "service",

@@ -801,8 +801,19 @@ pub fn recognise(d: &mut Dxf) -> usize {
         label.iter().for_each(|t| gone[t.0] = true);
         // A line leaving from the point goes on: the connector's port at the point (its own
         // drawing points along +x), or at its back when the line comes in to the back.
-        let ang = ax[1].atan2(ax[0]).to_degrees();
-        let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+        let mut ang = ax[1].atan2(ax[0]).to_degrees();
+        let mut centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+        // 0.13.2: the symbol is smaller than a long drawn arrow; placed so that its connection
+        // is where the line touching the arrow ends (at its point or its back), it joins it.
+        let on_arrow = |q: [f64; 2]| q[0] > x0 - 2.0 && q[0] < x1 + 2.0 && q[1] > y0 - 2.0 && q[1] < y1 + 2.0;
+        let touching = opens.iter().filter(|(i, pts)| !gone[*i] && pts.len() >= 2).flat_map(|(_, pts)| [(pts[0], pts[1]), (pts[pts.len() - 1], pts[pts.len() - 2])]).filter(|(e, next)| on_arrow(*e) && !on_arrow(*next)).min_by(|a, b| dist(a.0, centre).total_cmp(&dist(b.0, centre)));
+        if let Some((e, _)) = touching {
+            let dir = unit(sub(centre, e));
+            if dir[0].is_finite() && dir[1].is_finite() && (dir[0] != 0.0 || dir[1] != 0.0) {
+                centre = [e[0] + 7.0 * dir[0], e[1] + 7.0 * dir[1]];
+                ang = dir[1].atan2(dir[0]).to_degrees();
+            }
+        }
         found.push(ins("offpage", centre, ang, Some(("REF", reference))));
     }
 
@@ -858,6 +869,47 @@ pub fn recognise(d: &mut Dxf) -> usize {
         found.push(Ent::Insert { name: format!("{SHAPE}{sym}"), p: [(r[0] + r[2]) / 2.0 / mm, (r[1] + r[3]) / 2.0 / mm], sx: k, sy: k, rot: 0.0, attribs });
     }
 
+    // Equipment drawn as a plain box with its tag beside it (0.13.2): no words inside naming it,
+    // but a tag just outside (or inside) and a line ending on its edge: equipment whose kind is
+    // not set, a box with a connection on each side.
+    for (ri, r) in &rects {
+        let (w, h) = (r[2] - r[0], r[3] - r[1]);
+        if gone[*ri] || w < 8.0 || h < 6.0 || w > 260.0 || h > 200.0 {
+            continue;
+        }
+        let busy = found.iter().any(|f| matches!(f, Ent::Insert { p, .. } if p[0] * mm > r[0] && p[0] * mm < r[2] && p[1] * mm > r[1] && p[1] * mm < r[3]));
+        if busy {
+            continue;
+        }
+        // Words inside other than a tag make it something else (a table cell, a note's box).
+        let inside: Vec<&(usize, [f64; 2], String)> = texts.iter().filter(|t| !gone[t.0] && t.1[0] > r[0] && t.1[0] < r[2] && t.1[1] > r[1] && t.1[1] < r[3]).collect();
+        if inside.iter().any(|t| !crate::convert::tag_like(&t.2)) || inside.len() > 1 {
+            continue;
+        }
+        // The tag: inside, else the nearest tag-like text within a little of the box's edge.
+        let gap = |q: [f64; 2]| { let dx = (r[0] - q[0]).max(q[0] - r[2]).max(0.0); let dy = (r[1] - q[1]).max(q[1] - r[3]).max(0.0); dx.hypot(dy) };
+        let tag = inside.first().map(|t| t.2.trim().to_string()).or_else(|| {
+            texts.iter().filter(|t| !gone[t.0] && crate::convert::tag_like(&t.2) && gap(t.1) <= 6.0_f64.max(0.5 * h)).min_by(|a, b| gap(a.1).total_cmp(&gap(b.1))).map(|t| t.2.trim().to_string())
+        });
+        let Some(tag) = tag else { continue };
+        // A line ends on its edge: it is connected, not a frame or a legend's box.
+        let edge = |q: [f64; 2]| { let m = 1.5; q[0] > r[0] - m && q[0] < r[2] + m && q[1] > r[1] - m && q[1] < r[3] + m && (q[0] - r[0]).abs().min((q[0] - r[2]).abs()).min((q[1] - r[1]).abs()).min((q[1] - r[3]).abs()) < m };
+        if !opens.iter().any(|(i, pts)| !gone[*i] && pts.len() >= 2 && (edge(pts[0]) || edge(pts[pts.len() - 1]))) {
+            continue;
+        }
+        // The drawing shows a box: a box it is, its connections on its edges. What its letters
+        // suggest ("V-201" a vessel) is a guess, kept for the review, not drawn.
+        let sym = "equip_box";
+        let def = symbols::get(sym).map_or((24.0, 16.0), |s| (s.w, s.h));
+        let k = (w / def.0).min(h / def.1).clamp(0.3, 6.0);
+        gone[*ri] = true;
+        let attribs = vec![
+            Attrib { tag: "BOX".into(), value: format!("{} {} {} {}", r[0] / mm, r[1] / mm, r[2] / mm, r[3] / mm), p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false },
+            Attrib { tag: "TAG".into(), value: tag, p: [r[0] / mm, r[1] / mm], h: 2.5 / mm, visible: false },
+        ];
+        found.push(Ent::Insert { name: format!("{SHAPE}{sym}"), p: [(r[0] + r[2]) / 2.0 / mm, (r[1] + r[3]) / 2.0 / mm], sx: k, sy: k, rot: 0.0, attribs });
+    }
+
     // Orifice plates: two short parallel bars close together across a line (the plate between
     // its flanges), the line passing through their middle.
     {
@@ -896,7 +948,20 @@ pub fn recognise(d: &mut Dxf) -> usize {
             gone[segs[b].0] = true;
             // The symbol along the line: bars across x (vertical) mean a line along x.
             let rot = if ua[1].abs() > ua[0].abs() { 0.0 } else { 90.0 };
-            found.push(ins("orifice", c, rot, None));
+            // Two bars across a line with a bracketed number beside them ("(5021B)") are a
+            // connection, a tie-in point numbered in brackets (0.13.2), not an orifice plate.
+            let tp = texts.iter().filter(|t| !gone[t.0] && dist(t.1, c) < 12.0).filter_map(|t| {
+                let v = t.2.trim();
+                let inner = v.strip_prefix('(')?.strip_suffix(')')?.trim();
+                ((2..=16).contains(&inner.len()) && inner.chars().any(|ch| ch.is_ascii_digit() || ch == 'X') && inner.chars().all(|ch| ch.is_ascii_alphanumeric() || "-/ ".contains(ch))).then(|| (t.0, inner.to_string(), dist(t.1, c)))
+            }).min_by(|a, b| a.2.total_cmp(&b.2));
+            match tp {
+                Some((ti, number, _)) => {
+                    gone[ti] = true;
+                    found.push(ins("tiein", c, rot, Some(("TAG", number))));
+                }
+                None => found.push(ins("orifice", c, rot, None)),
+            }
         }
     }
 

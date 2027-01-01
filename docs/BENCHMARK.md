@@ -24,12 +24,18 @@ Each case is a sheet drawn in Datum Schema, so its answer is known exactly. It i
 | tags | Tags differing by zeros, unit or suffix kept apart | 4 of 4 | 0 | 4 of 4 | 0 of 0 | 0 | 0 of 0 | 0 |
 | short of a pipe | A line stops 1 mm short of a pipe: not joined | 4 of 4 | 0 | 4 of 4 | 1 of 1 | 0 | 0 of 0 | 0 |
 | gap between ends | Two pipe ends 3 mm apart: not joined | 2 of 2 | 0 | 2 of 2 | 0 of 0 | 0 | 0 of 0 | 0 |
+| loose crossing | Drawn as plain lines: boxes with tags beside them, two pipes crossing with no dot: not joined | 4 of 4 | 0 | 4 of 4 | 2 of 2 | 0 | 0 of 0 | 0 |
+| loose junction | Drawn as plain lines: two pipes crossing at a junction dot: all joined | 4 of 4 | 0 | 4 of 4 | 6 of 6 | 0 | 0 of 0 | 0 |
+| loose tee | Drawn as plain lines: a branch to a pipe's side at a dot: joined | 3 of 3 | 0 | 3 of 3 | 3 of 3 | 0 | 0 of 0 | 0 |
+| loose valve | Drawn as plain lines: a bow-tie over a pipe that runs on under it: a valve splitting it | 3 of 3 | 0 | 3 of 3 | 2 of 2 | 0 | 0 of 0 | 0 |
+| loose signal | Drawn as plain lines: a dashed line between two bubbles: a signal, not a pipe | 4 of 4 | 0 | 4 of 4 | 1 of 1 | 0 | 1 of 1 | 0 |
+| loose tags | Drawn as plain lines: bubbles whose tags differ by a zero or a suffix: kept apart | 3 of 3 | 0 | 3 of 3 | 0 of 0 | 0 | 0 of 0 | 0 |
 
 ## In all
 
 | | Found | Of | Rate | False |
 |---|---|---|---|---|
-| Symbols | 207 | 207 | 100 % | 0 extra |
-| Tags exact | 169 | 169 | 100 % | |
-| Process joins | 200 | 200 | 100 % | 0 |
-| Signal joins | 22 | 22 | 100 % | 0 |
+| Symbols | 228 | 228 | 100 % | 0 extra |
+| Tags exact | 190 | 190 | 100 % | |
+| Process joins | 214 | 214 | 100 % | 0 |
+| Signal joins | 23 | 23 | 100 % | 0 |

@@ -77,7 +77,11 @@ pub fn outcomes(p: &Project, net: &Net, hyd: &[Option<Hyd>], issues: &[Issue]) -
                 let unknown = pumps.iter().filter(|it| sym(it).and_then(|s| s.ports.iter().position(|x| x.name == "discharge")).is_none_or(|k| net.on_port(it.id, k as u8).is_empty())).count();
                 ("pumps", pumps.len(), unknown, if unknown > 0 { "no line drawn on the discharge".into() } else { String::new() })
             }
-            9 => ("vessels and exchangers", items.iter().filter(|i| pid(i) && sym(i).is_some_and(|s| s.cat == Cat::Vessel || (s.cat == Cat::Heat && (i.base_key().starts_with("hx_") || i.base_key() == "jacketed")))).count(), 0, String::new()),
+            9 => {
+                let all: Vec<&&Item> = items.iter().filter(|i| pid(i) && sym(i).is_some_and(|s| s.cat == Cat::Vessel || (s.cat == Cat::Heat && (i.base_key().starts_with("hx_") || i.base_key() == "jacketed")))).collect();
+                let unknown = all.iter().filter(|i| i.base_key() == "equip_box").count();
+                ("vessels and exchangers", all.len(), unknown, if unknown > 0 { "equipment whose kind is not set (a plain box)".into() } else { String::new() })
+            }
             10 | 19 => ("control valves", cvs.len(), 0, String::new()),
             11 => ("controllers", insts.iter().filter(|i| { let (l, n) = tags::loop_of(p.tag_of(i)); tags::is_controller(&l) && !n.is_empty() }).count(), 0, String::new()),
             12 => {

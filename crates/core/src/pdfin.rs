@@ -633,7 +633,9 @@ pub fn title_block(d: &Dxf, w: f64, h: f64) -> TitleBlock {
         .or_else(|| best(&num_labels, &number_like))
         // No label: the text most like a drawing number (several parts, not a tag or tie-in such as
         // "TP-0101"), then the largest.
-        .or_else(|| texts.iter().filter(|t| number_like(&t.2)).max_by(|a, b| drawing_number_like(&a.2).cmp(&drawing_number_like(&b.2)).then(a.1.total_cmp(&b.1)).then(a.2.len().cmp(&b.2.len()))).map(|t| t.2.clone()))
+        // 0.13.2: never a tag's shape ("PT-101A", "TP-0101"): a sheet with no drawing number
+        // is numbered CNV-nnn rather than named after one of its tags.
+        .or_else(|| texts.iter().filter(|t| number_like(&t.2) && drawing_number_like(&t.2) > 0 && !crate::convert::tag_like(&t.2)).max_by(|a, b| drawing_number_like(&a.2).cmp(&drawing_number_like(&b.2)).then(a.1.total_cmp(&b.1)).then(a.2.len().cmp(&b.2.len()))).map(|t| t.2.clone()))
         .unwrap_or_default();
     let rev_labels: Vec<&T> = texts.iter().filter(|t| { let u = up(&t.2); (u.starts_with("REV") && u.len() <= 9) || u.starts_with("REVISION:") }).collect();
     // A revision written in another field's text ("DWG NO: X-1   REV: A (DRAFT)").
@@ -890,7 +892,9 @@ pub(crate) mod tests {
         let mut d = Dxf { ents: vec![t(700.0, 60.0, 9.0, "TP-0101"), t(720.0, 40.0, 7.0, "PCV-1201"), t(700.0, 20.0, 4.0, "AB-100-PID-0007")], layers: vec![String::new(); 3], ..Dxf::default() };
         assert_eq!(title_block(&d, 842.0, 595.0).number, "AB-100-PID-0007");
         d.ents.truncate(2);
-        assert_eq!(title_block(&d, 842.0, 595.0).number, "TP-0101", "with nothing better, the largest");
+        assert_eq!(title_block(&d, 842.0, 595.0).number, "", "with nothing shaped like a drawing number, none: never a tag (0.13.2)");
+        let lone = Dxf { ents: vec![t(700.0, 20.0, 4.0, "PT-101A")], layers: vec![String::new()], ..Dxf::default() };
+        assert_eq!(title_block(&lone, 842.0, 595.0).number, "");
         assert_eq!((drawing_number_like("X-1-2"), drawing_number_like("TP-0101"), drawing_number_like("100.200")), (2, 0, 1));
     }
 }

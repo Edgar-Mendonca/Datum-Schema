@@ -77,9 +77,10 @@ pub fn score(name: &str, what: &str, p: &Project, sheet: u32) -> Score {
     };
     // A case may be drawn otherwise than its answer (a pipe drawn on under a valve).
     let drawn = drawn_as(name);
-    let text = match &drawn {
-        Some(d) => crate::dxf::write(d, &d.sheets[0]),
-        None => crate::dxf::write(p, s),
+    let text = match (loose(name), &drawn) {
+        (Some(t), _) => t,
+        (None, Some(d)) => crate::dxf::write(d, &d.sheets[0]),
+        (None, None) => crate::dxf::write(p, s),
     };
     let mut q = Project::new();
     let r = convert::scan(&text).and_then(|scan| convert::convert_as(&mut q, &text, "benchmark.dxf", &convert::suggested(&scan), None, Look::Drawing, &mut vec![]));
@@ -348,6 +349,160 @@ pub fn drawn_as(name: &str) -> Option<Project> {
     Some(b.d.p)
 }
 
+/// A drawing made of plain lines, circles and texts, as old CAD drawings often are: no blocks,
+/// equipment a box with its tag beside it (0.13.2). Written in sheet millimetres, y down; the DXF
+/// has y up.
+struct Raw(Vec<String>);
+
+impl Raw {
+    const H: f64 = 297.0;
+    fn poly(&mut self, pts: &[[f64; 2]], closed: bool, dashed: bool, width: f64, bulge: bool) {
+        let mut e = format!("0\nPOLYLINE\n8\n0\n6\n{}\n66\n1\n70\n{}\n40\n{width}\n41\n{width}\n", if dashed { "DASHED" } else { "CONTINUOUS" }, closed as u8);
+        for q in pts {
+            e += &format!("0\nVERTEX\n8\n0\n10\n{:.3}\n20\n{:.3}\n", q[0], Self::H - q[1]);
+            if bulge {
+                e += "42\n1.0\n";
+            }
+        }
+        e += "0\nSEQEND\n8\n0\n";
+        self.0.push(e);
+    }
+    fn line(&mut self, pts: &[[f64; 2]]) {
+        self.poly(pts, false, false, 0.0, false);
+    }
+    fn dashed(&mut self, pts: &[[f64; 2]]) {
+        self.poly(pts, false, true, 0.0, false);
+    }
+    /// A box of equipment, its tag 3 mm above it.
+    fn equipment(&mut self, c: [f64; 2], tag: &str) {
+        let (x0, y0, x1, y1) = (c[0] - 12.0, c[1] - 8.0, c[0] + 12.0, c[1] + 8.0);
+        self.poly(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], true, false, 0.0, false);
+        self.text([c[0], y0 - 3.0], 3.0, tag);
+    }
+    fn circle(&mut self, c: [f64; 2], r: f64) {
+        self.0.push(format!("0\nCIRCLE\n8\n0\n10\n{}\n20\n{}\n40\n{r}\n", c[0], Self::H - c[1]));
+    }
+    /// A junction dot: a closed polyline as wide as the dot.
+    fn dot(&mut self, c: [f64; 2]) {
+        self.poly(&[[c[0] - 0.35, c[1]], [c[0] + 0.35, c[1]]], true, false, 0.7, true);
+    }
+    fn text(&mut self, at: [f64; 2], h: f64, s: &str) {
+        self.0.push(format!("0\nTEXT\n8\n0\n10\n{0}\n20\n{1}\n40\n{h}\n1\n{s}\n72\n1\n11\n{0}\n21\n{1}\n", at[0], Self::H - at[1]));
+    }
+    fn bubble(&mut self, c: [f64; 2], tag: &str) {
+        self.circle(c, 6.0);
+        self.text([c[0], c[1] + 0.9], 2.2, tag);
+    }
+    fn dxf(self) -> String {
+        let mut t = String::from("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n2\n0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid\n72\n65\n73\n0\n40\n0.0\n0\nLTYPE\n2\nDASHED\n70\n0\n3\nDashed\n72\n65\n73\n2\n40\n4.0\n49\n2.0\n49\n-2.0\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        for e in self.0 {
+            t += &e;
+        }
+        t + "0\nENDSEC\n0\nEOF\n"
+    }
+}
+
+/// Four boxes of equipment: A and B joined across, C above and D below the middle (x = 150).
+const LA: [f64; 2] = [40.0, 100.0];
+const LB: [f64; 2] = [260.0, 100.0];
+const LC: [f64; 2] = [150.0, 30.0];
+const LD: [f64; 2] = [150.0, 170.0];
+
+/// How a loose case is drawn (0.13.2): plain geometry, no blocks.
+pub fn loose(name: &str) -> Option<String> {
+    let mut r = Raw(vec![]);
+    let ab = |r: &mut Raw| r.line(&[[52.0, 100.0], [248.0, 100.0]]);
+    match name {
+        "loose crossing" | "loose junction" => {
+            for (c, t) in [(LA, "A-001"), (LB, "B-001"), (LC, "C-001"), (LD, "D-001")] {
+                r.equipment(c, t);
+            }
+            ab(&mut r);
+            r.line(&[[150.0, 38.0], [150.0, 162.0]]);
+            if name == "loose junction" {
+                r.dot([150.0, 100.0]);
+            }
+        }
+        "loose tee" => {
+            for (c, t) in [(LA, "A-001"), (LB, "B-001"), (LC, "C-001")] {
+                r.equipment(c, t);
+            }
+            ab(&mut r);
+            r.line(&[[150.0, 38.0], [150.0, 100.0]]);
+            r.dot([150.0, 100.0]);
+        }
+        "loose valve" => {
+            r.equipment(LA, "A-001");
+            r.equipment(LB, "B-001");
+            ab(&mut r);
+            // A bow-tie drawn as one closed line over the pipe, its tag above.
+            r.poly(&[[145.0, 96.0], [155.0, 104.0], [155.0, 96.0], [145.0, 104.0]], true, false, 0.0, false);
+            r.text([150.0, 93.0], 2.2, "XV-0101");
+        }
+        "loose signal" => {
+            r.equipment(LA, "A-001");
+            r.equipment(LB, "B-001");
+            ab(&mut r);
+            r.bubble([110.0, 50.0], "PT-0101");
+            r.bubble([190.0, 50.0], "PIC-0101");
+            r.dashed(&[[116.0, 50.0], [184.0, 50.0]]);
+        }
+        "loose tags" => {
+            for (k, t) in ["PT-0101", "PT-101", "PT-101A"].iter().enumerate() {
+                r.bubble([60.0 + 60.0 * k as f64, 80.0], t);
+            }
+            r.text([120.0, 40.0], 3.0, "UNIT 210");
+        }
+        _ => return None,
+    }
+    Some(r.dxf())
+}
+
+/// The answers to the loose cases.
+fn loose_cases() -> Vec<(&'static str, &'static str, Project)> {
+    let mut v = vec![];
+    let boxes = |b: &mut B, c: bool, d: bool| {
+        let a = b.item("equip_box", LA[0], LA[1], 0, "A-001");
+        let bb = b.item("equip_box", LB[0], LB[1], 0, "B-001");
+        let ab = b.line(B::port(a, 1), B::port(bb, 0), Kind::Major);
+        let c = c.then(|| b.item("equip_box", LC[0], LC[1], 0, "C-001"));
+        let d = d.then(|| b.item("equip_box", LD[0], LD[1], 0, "D-001"));
+        (ab, c, d)
+    };
+    let mut b = B::new();
+    if let (_, Some(c), Some(d)) = boxes(&mut b, true, true) {
+        b.line(B::port(c, 3), B::port(d, 2), Kind::Major);
+    }
+    v.push(("loose crossing", "Drawn as plain lines: boxes with tags beside them, two pipes crossing with no dot: not joined", b.d.p));
+    let mut b = B::new();
+    if let (ab, Some(c), Some(d)) = boxes(&mut b, true, true) {
+        b.line(B::port(c, 3), End::Line { line: ab, x: 150.0, y: 100.0 }, Kind::Major);
+        b.line(B::port(d, 2), End::Line { line: ab, x: 150.0, y: 100.0 }, Kind::Major);
+    }
+    v.push(("loose junction", "Drawn as plain lines: two pipes crossing at a junction dot: all joined", b.d.p));
+    let mut b = B::new();
+    if let (ab, Some(c), _) = boxes(&mut b, true, false) {
+        b.line(B::port(c, 3), End::Line { line: ab, x: 150.0, y: 100.0 }, Kind::Major);
+    }
+    v.push(("loose tee", "Drawn as plain lines: a branch to a pipe's side at a dot: joined", b.d.p));
+    let mut b = B::new();
+    let (ab, _, _) = boxes(&mut b, false, false);
+    b.on("gate", ab, 150.0, 100.0, "XV-0101");
+    v.push(("loose valve", "Drawn as plain lines: a bow-tie over a pipe that runs on under it: a valve splitting it", b.d.p));
+    let mut b = B::new();
+    boxes(&mut b, false, false);
+    let pt = b.item("inst_field", 110.0, 50.0, 0, "PT-0101");
+    let pic = b.item("inst_field", 190.0, 50.0, 0, "PIC-0101");
+    b.line(B::port(pt, 3), B::port(pic, 2), Kind::Electric);
+    v.push(("loose signal", "Drawn as plain lines: a dashed line between two bubbles: a signal, not a pipe", b.d.p));
+    let mut b = B::new();
+    for (k, t) in ["PT-0101", "PT-101", "PT-101A"].iter().enumerate() {
+        b.item("inst_field", 60.0 + 60.0 * k as f64, 80.0, 0, t);
+    }
+    v.push(("loose tags", "Drawn as plain lines: bubbles whose tags differ by a zero or a suffix: kept apart", b.d.p));
+    v
+}
+
 /// The hard cases: (name, what it tests, the project).
 pub fn hard_cases() -> Vec<(&'static str, &'static str, Project)> {
     let mut v = vec![];
@@ -411,6 +566,7 @@ pub fn hard_cases() -> Vec<(&'static str, &'static str, Project)> {
     b.line(B::port(a, 5), End::Free { x: 148.5, y: 108.0 }, Kind::Major);
     b.line(End::Free { x: 151.5, y: 108.0 }, B::port(bb, 3), Kind::Major);
     v.push(("gap between ends", "Two pipe ends 3 mm apart: not joined", b.d.p));
+    v.extend(loose_cases());
     v
 }
 
@@ -482,10 +638,63 @@ mod tests {
     /// join as drawn, a signal line stays off the pipe it crosses, and tags come back exactly.
     #[test]
     fn what_reads_right_stays_right() {
-        for (name, what, p) in hard_cases().into_iter().filter(|c| ["crossing", "tee", "valve on a line", "signal across a pipe", "tags"].contains(&c.0)) {
+        for (name, what, p) in hard_cases().into_iter().filter(|c| ["crossing", "tee", "valve on a line", "signal across a pipe", "tags"].contains(&c.0) || c.0.starts_with("loose ")) {
             let s = score(name, what, &p, p.sheets[0].id);
             assert!(s.error.is_empty() && s.sym_missed + s.sym_extra + s.proc_missed + s.proc_false + s.sig_missed + s.sig_false == 0 && s.tags_ok == s.tags, "{s:?}");
         }
+    }
+
+    /// 0.13.2: a dash-dot line (a boundary, a centre line) is not a line of the plant, a dashed
+    /// one is a signal, and a box with a tag but nothing joined to it is not equipment (a note's box).
+    #[test]
+    fn line_types_and_lone_boxes() {
+        let mut r = Raw(vec![]);
+        r.equipment(LA, "A-001");
+        r.equipment(LB, "B-001");
+        r.line(&[[52.0, 100.0], [248.0, 100.0]]);
+        r.0.push("0\nPOLYLINE\n8\n0\n6\nPHANTOM\n66\n1\n70\n0\n0\nVERTEX\n8\n0\n10\n20\n20\n250\n0\nVERTEX\n8\n0\n10\n280\n20\n250\n0\nSEQEND\n8\n0\n".into());
+        r.equipment([150.0, 200.0], "N-001");
+        let text = r.dxf().replace("0\nENDTAB", "0\nLTYPE\n2\nPHANTOM\n70\n0\n3\nPhantom\n72\n65\n73\n4\n40\n9.0\n49\n6.0\n49\n-1.0\n49\n0.0\n49\n-2.0\n0\nENDTAB");
+        let mut q = Project::new();
+        let rep = convert::scan(&text).and_then(|scan| convert::convert_as(&mut q, &text, "t.dxf", &convert::suggested(&scan), None, Look::Drawing, &mut vec![])).unwrap();
+        assert_eq!(q.lines.len(), 1, "the pipe only, not the boundary: {:?}", q.lines);
+        let tags: Vec<&str> = q.items.iter().map(|i| q.tag_of(i)).collect();
+        assert!(tags.contains(&"A-001") && tags.contains(&"B-001") && !tags.contains(&"N-001"), "{tags:?} {:?}", rep.notes);
+    }
+
+    /// 0.13.2: two bars across a pipe with a bracketed number beside them are a tie-in point of
+    /// that number; without one, an orifice plate with no tag (a conversion never makes one up);
+    /// a pipe from a box to a package's dash-dot boundary is a pipe.
+    #[test]
+    fn connections_plates_and_boundaries() {
+        let convert = |r: Raw| {
+            let text = r.dxf().replace("0\nENDTAB", "0\nLTYPE\n2\nPHANTOM\n70\n0\n3\nPhantom\n72\n65\n73\n4\n40\n9.0\n49\n6.0\n49\n-1.0\n49\n0.0\n49\n-2.0\n0\nENDTAB");
+            let mut q = Project::new();
+            convert::scan(&text).and_then(|scan| convert::convert_as(&mut q, &text, "t.dxf", &convert::suggested(&scan), None, Look::Drawing, &mut vec![])).unwrap();
+            q
+        };
+        let bars = |r: &mut Raw, x: f64| {
+            r.line(&[[x - 0.6, 97.0], [x - 0.6, 103.0]]);
+            r.line(&[[x + 0.6, 97.0], [x + 0.6, 103.0]]);
+        };
+        let mut r = Raw(vec![]);
+        r.equipment(LA, "A-001");
+        r.equipment(LB, "B-001");
+        r.line(&[[52.0, 100.0], [248.0, 100.0]]);
+        bars(&mut r, 110.0);
+        r.text([110.0, 92.0], 2.2, "(5021B)");
+        bars(&mut r, 190.0);
+        let q = convert(r);
+        let tags: Vec<(String, String)> = q.items.iter().map(|i| (i.base_key(), q.tag_of(i).to_string())).collect();
+        assert!(tags.contains(&("tiein".into(), "5021B".into())), "{tags:?}");
+        assert!(tags.contains(&("orifice".into(), String::new())), "no tag made up: {tags:?}");
+        // A pipe from a box to a package's boundary.
+        let mut r = Raw(vec![]);
+        r.equipment(LA, "A-001");
+        r.line(&[[52.0, 100.0], [200.0, 100.0]]);
+        r.0.push("0\nPOLYLINE\n8\n0\n6\nPHANTOM\n66\n1\n70\n1\n0\nVERTEX\n8\n0\n10\n200\n20\n250\n0\nVERTEX\n8\n0\n10\n280\n20\n250\n0\nVERTEX\n8\n0\n10\n280\n20\n140\n0\nVERTEX\n8\n0\n10\n200\n20\n140\n0\nSEQEND\n8\n0\n".into());
+        let q = convert(r);
+        assert_eq!(q.lines.iter().filter(|l| l.kind.process()).count(), 1, "the pipe into the package: {:?}", q.lines);
     }
 
     /// 0.11.31: a valve drawn over a pipe with a line number splits it, and both pieces keep the

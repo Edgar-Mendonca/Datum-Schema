@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.13.2 — 2027-01-01
+
+Drawings made of plain lines read right.
+
+Many old P&IDs are drawn without blocks: equipment as a plain box with its tag beside it, packages as dash-dot boundaries, tie-ins as marks with a number in brackets. Converting them left most lines as drawing and made up tags. This release fixes what that showed.
+
+**Equipment drawn as a box.** A plain box with a tag beside it (or inside it) and a line ending on its edge becomes equipment: a box with a connection on each side, its kind not set, so the pipes meeting it are joined to it. Its kind is not guessed from its letters; choose its symbol with Swap Symbol. The relief-path check leaves it alone, and the checks' By rule view counts it as unknown.
+
+**Pipes made from what the drawing shows.** A line ending on a package's dash-dot boundary is a pipe entering the package. A dashed line, where the legend and its layer say nothing, is an electrical signal line; a dash-dot line (a boundary, a centre line) is not a line of the plant.
+
+**Tie-in connections.** Two short bars across a line with a number in brackets beside them ("(5021B)") are a tie-in point of that number, not an orifice plate.
+
+**Off-page arrows joined.** An off-page connector drawn as a long arrow is placed with its connection where the line touching it ends, so the line joins it.
+
+**Nothing made up.** A converted symbol with no tag on the drawing has no tag, instead of the next free number; a sheet with no drawing number in its title block is numbered CNV-nnn, never after one of its tags.
+
+**Measured.** The drawing-reading benchmark gains six cases drawn as plain lines with no blocks (pipes crossing with and without a dot, a tee, a valve drawn over a pipe, a dashed signal between bubbles, tags differing by a zero or a suffix); all 24 cases read without a fault. On real interconnection sheets the tags read went from almost none to most, the pipes made roughly doubled or tripled, and the open ends fell by about a third.
+
+**The roadmap** is now: recognition (this and the next three releases), then CAD first (open as drawn, simple editing), then Create Environment (with Save as Seed), converting step by step, lists as spreadsheets with Excel templates, and an AI Link.
+
 ## 0.13.1 — 2026-12-31
 
 A scanned P&ID read as proposals: its bubbles, tags and lines.

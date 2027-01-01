@@ -143,6 +143,9 @@ fn defs() -> Vec<(Def, Vec<Port>)> {
         (Def("hdrum", "Horizontal drum", Vessel, 42.0, 18.0, "l -16 -9 16 -9; l -16 9 16 9; e -16 0 5 9 90 270; e 16 0 5 9 -90 90", "V", 0), hport.clone()),
         (Def("tank_cone", "Tank, cone roof", Vessel, 36.0, 30.0, "l -18 -10 -18 15 18 15 18 -10; l -18 -10 0 -15 18 -10", "T", 0), tport.clone()),
         (Def("tank_flat", "Tank, flat roof", Vessel, 36.0, 30.0, "p -18 -15 18 -15 18 15 -18 15", "T", 0), tport),
+        // Equipment drawn as a plain box with its tag beside it, its kind not said (0.13.2): a box
+        // with a connection on each side; choose its real symbol when known (Swap Symbol).
+        (Def("equip_box", "Equipment, kind not set (box)", Vessel, 24.0, 16.0, "r -12 -8 24 16", "", 0), vec![p(-12.0, 0.0, 2, "left"), p(12.0, 0.0, 0, "right"), p(0.0, -8.0, 3, "top"), p(0.0, 8.0, 1, "bottom")]),
         (Def("column_trays", "Column with trays", Vessel, 16.0, 72.0, "l -8 -32 -8 32; l 8 -32 8 32; e 0 -32 8 4 180 360; e 0 32 8 4 0 180; d -8 -24 4 -24; d -4 -16 8 -16; d -8 -8 4 -8; d -4 8 8 8; d -8 16 4 16; d -4 24 8 24", "C", 0), cport.clone()),
         (Def("column_packed", "Column with packing", Vessel, 16.0, 72.0, "l -8 -32 -8 32; l 8 -32 8 32; e 0 -32 8 4 180 360; e 0 32 8 4 0 180; l -8 -26 8 -26; l -8 -6 8 -6; l -8 -26 8 -6; l 8 -26 -8 -6; l -8 6 8 6; l -8 26 8 26; l -8 6 8 26; l 8 6 -8 26", "C", 0), cport),
         (Def("separator", "Separator with boot", Vessel, 42.0, 38.0, "l -16 -9 16 -9; l -16 9 -4 9; l 4 9 16 9; e -16 0 5 9 90 270; e 16 0 5 9 -90 90; l -4 9 -4 16; l 4 9 4 16; e 0 16 4 2.5 0 180; d 6 -9 6 9", "V", 0),
